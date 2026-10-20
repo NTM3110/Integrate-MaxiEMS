@@ -19,6 +19,18 @@ if [[ "${5:-}" == '--reuse-backend' ]]; then
     printf 'Reusing existing backend: %s\n' "$backend_jar"
 fi
 "$here/publish-linux.sh" "$output"
+if [[ "$arch" == arm64 ]]; then
+    arm64_publish=$(/usr/bin/mktemp -d)
+    trap '/usr/bin/rm -rf -- "$arm64_publish"' EXIT
+    dotnet publish "$here/src/Maxiems.Deployer.Cli/Maxiems.Deployer.Cli.csproj" \
+        --configuration Release --runtime linux-arm64 --self-contained true \
+        -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true \
+        --output "$arm64_publish"
+    /usr/bin/install --mode=0755 -- "$arm64_publish/maxiems-deployer" \
+        "$output/maxiems-deployer-arm64"
+    /usr/bin/rm -rf -- "$arm64_publish"
+    trap - EXIT
+fi
 python3 "$here/build-bms-payload.py" "${backend_args[@]}" --ui-dist "$ui" \
     --packages "$packages" --architecture "$arch" --output "$output/payload.zip"
 jq -r '"releaseId=\(.releaseId)\nbuildTimestampUtc=\(.buildTimestampUtc)\ngitRevision=\(.gitRevision)\npayloadHash=\(.payloadHash)"' \

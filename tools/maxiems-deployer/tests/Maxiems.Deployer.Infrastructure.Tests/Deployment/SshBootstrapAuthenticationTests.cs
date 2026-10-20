@@ -36,7 +36,7 @@ public sealed class SshBootstrapAuthenticationTests
     {
         const string staging = "/tmp/maxiems-bootstrap-0123456789abcdef0123456789abcdef";
         Assert.AreEqual(
-            $"/run/maxiems-local-bootstrap-helper install-layout {staging}",
+            $"/usr/local/libexec/maxiems-local-bootstrap-helper install-layout {staging}",
             SshBootstrapSession.BuildBootstrapHelperCommand(staging, localBootstrap: true));
         Assert.AreEqual(
             $"{staging}/maxiems-bootstrap-helper install-layout {staging}",

@@ -4,42 +4,65 @@ set -euo pipefail
 
 fifo=/var/lib/maxiems/kbd/kbd-command
 keyboard=/opt/maxiems/current/helpers/wvkbd-mobintl
+keyboard_mode=
 [[ -x "$keyboard" ]] || { echo "Keyboard binary is missing: $keyboard" >&2; exit 1; }
 rm -f "$fifo"
 mkfifo -m 0620 "$fifo"
 chgrp openems "$fifo"
 
-keyboard_pid=''
-keyboard_layout=''
-stop_keyboard() {
-    if [[ -n "$keyboard_pid" ]] && kill -0 "$keyboard_pid" 2>/dev/null; then
-        kill "$keyboard_pid" 2>/dev/null || true
-        wait "$keyboard_pid" 2>/dev/null || true
-    fi
-    keyboard_pid=''
-    keyboard_layout=''
+keyboard_pids() {
+    # Match the exact MAXiEMS executable path and this Sway user's processes.
+    # This also finds keyboards left behind by an older controller process.
+    /usr/bin/pgrep -u "$EUID" -f "^${keyboard}([[:space:]]|$)" || true
 }
-trap 'stop_keyboard; rm -f "$fifo"' EXIT INT TERM
+
+stop_keyboard() {
+    local pids=() attempt
+    keyboard_mode=
+    mapfile -t pids < <(keyboard_pids)
+    if (( ${#pids[@]} == 0 )); then
+        return 0
+    fi
+    kill -- "${pids[@]}" 2>/dev/null || true
+    # Never wait on wvkbd: it may keep polling Wayland after SIGTERM.
+    for ((attempt = 0; attempt < 10; attempt++)); do
+        mapfile -t pids < <(keyboard_pids)
+        (( ${#pids[@]} == 0 )) && return 0
+        sleep 0.05
+    done
+    echo "Keyboard processes did not stop after SIGTERM; sending SIGKILL" >&2
+    kill -KILL -- "${pids[@]}" 2>/dev/null || true
+    for ((attempt = 0; attempt < 10; attempt++)); do
+        mapfile -t pids < <(keyboard_pids)
+        (( ${#pids[@]} == 0 )) && return 0
+        sleep 0.05
+    done
+    echo "Keyboard processes are still running; refusing to start another" >&2
+    return 1
+}
+trap 'stop_keyboard || true; rm -f "$fifo"' EXIT INT TERM
 
 while true; do
     IFS= read -r action < "$fifo" || continue
     case "$action" in
         normal)
-            if [[ "$keyboard_layout" == normal && -n "$keyboard_pid" ]] && kill -0 "$keyboard_pid" 2>/dev/null; then
+            if [[ "$keyboard_mode" == normal && -n "$(keyboard_pids)" ]]; then
                 continue
             fi
-            stop_keyboard
-            "$keyboard" --non-exclusive & keyboard_pid=$!
-            keyboard_layout=normal
+            if stop_keyboard; then
+                "$keyboard" --non-exclusive &
+                keyboard_mode=normal
+            fi
             ;;
         dialer)
-            if [[ "$keyboard_layout" == dialer && -n "$keyboard_pid" ]] && kill -0 "$keyboard_pid" 2>/dev/null; then
+            if [[ "$keyboard_mode" == dialer && -n "$(keyboard_pids)" ]]; then
                 continue
             fi
-            stop_keyboard
-            "$keyboard" --non-exclusive -l dialer & keyboard_pid=$!
-            keyboard_layout=dialer
+            if stop_keyboard; then
+                "$keyboard" --non-exclusive -l dialer &
+                keyboard_mode=dialer
+            fi
             ;;
-        hide) stop_keyboard ;;
+        hide) stop_keyboard || true ;;
     esac
 done

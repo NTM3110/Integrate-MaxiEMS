@@ -1,10 +1,17 @@
 # Tạo release và deploy OpenEMS BMS
 
-Quy trình này chạy từ máy build/control Linux x64 tới Ubuntu 24.04 appliance.
-Deployer trong thư mục chứa file này là source of truth. Không dùng pipeline
-OpenMUC cũ trong `deploy/`, `releases/` hoặc `scripts/create-deploy-release.sh`.
+Đây là guide thao tác đầy đủ cho release hiện tại. Build trên máy Linux x64,
+sau đó cài trên Ubuntu 24.04 ARM64 bằng SSH hoặc copy nguyên thư mục release
+sang thiết bị để cài local. Source of truth là thư mục chứa file này. Pipeline
+OpenMUC cũ trong `deploy/`, `releases/` và `scripts/create-deploy-release.sh`
+không tạo release BMS hiện tại.
 
 Ví dụ dùng target hiện tại: Ubuntu 24.04 ARM64 tại `192.168.4.127`.
+
+Nếu muốn hiểu từng bước deploy hoặc đang gặp lỗi, đọc
+[Hiểu quy trình deploy và tìm lỗi](BMS_DEPLOYMENT_TROUBLESHOOTING_GUIDE.md).
+Tài liệu đó hướng dẫn đọc phase, report, log trên thiết bị và trace về source,
+kèm ví dụ lỗi nâng cấp Sway kiosk thực tế.
 
 ## 1. Khai báo thông tin
 
@@ -18,12 +25,12 @@ export OFFLINE_CACHE="$DEPLOYER/artifacts/offline-ubuntu-24.04"
 
 export TARGET_HOST='192.168.4.127'
 export TARGET_PORT='22'
-export BOOTSTRAP_USER='<linux-ssh-user>'
+export BOOTSTRAP_USER='admin'
 export DEPLOY_KEY="$HOME/.local/share/maxiems-deployer/keys/bms-deploy-key"
 ```
 
-Thay `<linux-ssh-user>` bằng tài khoản Linux thật trên appliance. Kiểm tra tài
-khoản đó trên appliance:
+Ví dụ dùng `admin` trên appliance `192.168.4.127`. Nếu thiết bị khác dùng tài
+khoản Linux khác, đổi `BOOTSTRAP_USER`. Kiểm tra trên appliance:
 
 ```bash
 id
@@ -52,7 +59,7 @@ lại offline package cache.
 
 ```bash
 cd "$WORKSPACE/maxicom-frontend"
-npm ci
+# Chạy npm ci trước lệnh dưới khi chưa có node_modules hoặc lockfile đã đổi.
 npm run check
 npm run build
 
@@ -134,8 +141,21 @@ export RELEASE_DIR="$DEPLOYER/artifacts/bms-ubuntu24.04-arm64-$(date -u +%Y%m%d%
   "$RELEASE_DIR"
 ```
 
-Builder build deployer, BMS service/API và BMSApp, rồi tạo `payload.zip` và
-checksum. Nó không giải nén toàn bộ `BMSApp.jar`.
+Builder publish deployer, build/export BMSApp từ source hiện tại, rồi đóng
+frontend, helpers, systemd/Sway templates và offline packages vào `payload.zip`.
+Nó không giải nén toàn bộ `BMSApp.jar`. Vì frontend mới được build ở bước 2 và
+keyboard controller nằm trong source deployer, release kế tiếp sẽ chứa cả hai.
+
+Chỉ khi **không sửa Java hoặc `BMSApp.bndrun`** và JAR đã được build/export từ
+source cần phát hành, có thể bỏ bước build backend bằng argument thứ năm:
+
+```bash
+export RELEASE_DIR="$DEPLOYER/artifacts/bms-ubuntu24.04-arm64-$(date -u +%Y%m%d%H%M%S)"
+./build-bms-release.sh "$UI_DIST" "$OFFLINE_CACHE" arm64 "$RELEASE_DIR" --reuse-backend
+```
+
+Mode này vẫn publish CLI, đóng frontend/helpers hiện tại, tạo `install.sh`,
+manifest và checksum mới. Dùng lệnh bốn argument ở trên cho release đầy đủ.
 
 ## 5. Kiểm tra release
 
@@ -202,7 +222,7 @@ Mode `local` cài phần tối thiểu `sudo`/OpenSSH từ repository `.deb` đ�
 trong payload nếu image chưa có, sau đó tạo bootstrap user, khóa key bằng
 `from="127.0.0.1,::1",restrict`, và dùng sudoers ngắn hạn. Sudoers chỉ cho
 `/usr/bin/true` và helper root-owned cố định tại
-`/run/maxiems-local-bootstrap-helper`; source staging vẫn bị giới hạn bởi format
+`/usr/local/libexec/maxiems-local-bootstrap-helper`; source staging vẫn bị giới hạn bởi format
 `/tmp/maxiems-bootstrap-<32 hex>`. Trap dọn user, private/public key, helper và
 sudoers khi thành công, lỗi hoặc nhận signal. Drop-in OpenSSH tạm bắt buộc
 public-key authentication và tắt password/keyboard-interactive cho user này;
@@ -364,14 +384,13 @@ mutate target. Xác minh nguyên nhân và key mới trước khi sửa trust re
 
 ```bash
 cd "$RELEASE_DIR"
-
-./maxiems-deployer deploy \
+./install.sh ssh \
   --host "$TARGET_HOST" \
   --port "$TARGET_PORT" \
   --user "$BOOTSTRAP_USER" \
-  --payload ./payload.zip \
   --identity "$DEPLOY_KEY" \
-  --deploy-option real
+  --deploy-option real \
+  --kiosk managed
 ```
 
 Fresh `real` mapping:
@@ -386,15 +405,19 @@ Fresh `real` mapping:
 
 ```bash
 cd "$RELEASE_DIR"
-
-./maxiems-deployer deploy \
+./install.sh ssh \
   --host "$TARGET_HOST" \
   --port "$TARGET_PORT" \
   --user "$BOOTSTRAP_USER" \
-  --payload ./payload.zip \
   --identity "$DEPLOY_KEY" \
-  --deploy-option demo
+  --deploy-option demo \
+  --kiosk managed
 ```
+
+Nếu chạy release đã copy lên chính appliance, thay command tương ứng bằng
+`sudo ./install.sh local --deploy-option real --kiosk managed` hoặc dùng `demo`.
+Ở cả hai mode, `install.sh` luôn kiểm tra `SHA256SUMS` và tự chọn `payload.zip`
+cùng thư mục; không truyền `--payload`.
 
 ### Kiosk trên thiết bị đã có giao diện tự khởi động
 
@@ -418,18 +441,18 @@ và bootstrap cài constrained helper `/usr/local/sbin/maxiems-keyboard`
 với ba sudo action exact. Sau deploy/reboot, focus input text/password phải mở
 normal layout; number/tel/inputmode numeric phải mở dialer.
 
-`maxiems-kiosk.service` giữ `PrivateTmp=true` nhưng không dùng
-`NoNewPrivileges`; Snap Chromium cần privilege transition của launcher/user
-namespace rồi browser vẫn chạy dưới `User=admin`. Supervisor ưu tiên
-`/snap/bin/chromium` khi có.
+`maxiems-kiosk.service` dùng `PrivateTmp=false` để Snap Chromium thấy socket
+Xwayland tại `/tmp/.X11-unix`. Trên appliance ARM64, Snap Chromium crash khi
+dùng Wayland trực tiếp và chạy ổn định với Xwayland. Service không dùng
+`NoNewPrivileges`; launcher Snap cần privilege transition rồi browser vẫn chạy
+dưới `User=admin`.
 
 ```bash
 cd "$RELEASE_DIR"
-./maxiems-deployer deploy \
+./install.sh ssh \
   --host "$TARGET_HOST" \
   --port "$TARGET_PORT" \
   --user "$BOOTSTRAP_USER" \
-  --payload ./payload.zip \
   --identity "$DEPLOY_KEY" \
   --deploy-option demo \
   --kiosk preserve
@@ -442,8 +465,9 @@ kiosk tự tạo có hoạt động hay không; operator kiểm tra nó sau depl
 riêng trỏ vào `/opt/maxiems/current`, lần tự khởi động tiếp theo của nó có thể
 đọc UI từ release mới.
 
-CLI có `--kiosk` yêu cầu payload mới chứa helper protocol tương ứng. Hãy build
-full release; dùng CLI mới với `payload.zip` cũ sẽ bị chặn trước khi SSH.
+`--kiosk` yêu cầu payload mới chứa helper protocol tương ứng. Build một full
+release mới khi đổi helper, sudoers hoặc kiosk assets. `install.sh` không cho
+ghép CLI mới với payload cũ.
 
 Fresh `demo` mapping:
 
@@ -510,6 +534,7 @@ ssh -p "$TARGET_PORT" "$BOOTSTRAP_USER@$TARGET_HOST"
 sudo systemctl status maxiems-edge nginx postgresql --no-pager
 sudo journalctl -u maxiems-edge -n 100 --no-pager
 readlink -f /opt/maxiems/current
+cat /opt/maxiems/current/release.txt
 curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1/
 sudo -u openems sudo -n /usr/local/sbin/maxiems-time-helper status
 sudo ss -ltnp | grep -E ':(8080|8084|8085)\\b'
@@ -522,6 +547,24 @@ Mở `http://192.168.4.127` và xác nhận:
 3. `Serial & TCP` không báo lỗi RTS JSON-RPC.
 4. Serial list và TCP tab load được.
 5. Ba bridge khớp profile đã chọn.
+
+Nếu chọn `--kiosk managed`, xác minh đường khởi động màn hình và bàn phím:
+
+```bash
+sudo systemctl is-enabled maxiems-kiosk.service
+sudo systemctl status maxiems-kiosk.service getty@tty1.service --no-pager
+sudo journalctl -u maxiems-kiosk.service -n 80 --no-pager
+pgrep -a -u admin -f 'chromium|sway|maxiems-keyboard-controller|wvkbd-mobintl'
+cat /home/admin/.config/sway/config.d/maxiems-kiosk.conf
+sudo -u admin test -p /var/lib/maxiems/kbd/kbd-command
+```
+
+Trang `http://localhost:80` phải mở trong Chromium trên màn hình. Sway include
+đặt `DSI-1 transform 270` và touch
+`calibration_matrix 0 -1 1 1 0 0` cho panel hiện tại. Chạm input text/password
+mở bàn phím thường, input số mở dialer; click lặp lại cùng layout không được làm
+bàn phím chớp tắt. Frontend chỉ gửi lệnh mở trong 300 ms sau focus.
+Thiết bị có kiosk riêng và chọn `--kiosk preserve` cần kiểm tra kiosk đó riêng.
 
 Frontend dùng `ws://192.168.4.127/websocket`; nginx proxy tới
 `127.0.0.1:8085`.
@@ -564,13 +607,14 @@ mới tiếp tục chạy; transaction lock còn mở để giữ khả năng ro
 Ví dụ với release dùng để inspect và profile demo:
 
 ```bash
-cd "$DEPLOYER/artifacts/bms-ubuntu24.04-arm64-20261005081656-healthcheck"
-./maxiems-deployer deploy \
-  --host 192.168.4.127 \
-  --user admin \
-  --payload ./payload.zip \
+cd "$RELEASE_DIR"
+./install.sh ssh \
+  --host "$TARGET_HOST" \
+  --port "$TARGET_PORT" \
+  --user "$BOOTSTRAP_USER" \
   --identity "$DEPLOY_KEY" \
   --deploy-option demo \
+  --kiosk managed \
   --keep-failed-release
 ```
 
@@ -635,7 +679,9 @@ configure response là synchronized.
 | Deploy option mismatch | Dùng profile đã chọn lúc fresh install |
 | `RolledBack`/`Failed` | Đọc block `FailureDiagnostics` ngay trước `Rollback`, rồi mở report để đối chiếu phase đầu tiên lỗi |
 | `port 8080/8085 is not listening` dù `ss` hiện `*:PORT` | Payload cũ lọc `ss -4` và bỏ sót dual-stack wildcard. Build payload mới; helper đọc `ss` cả hai family rồi thử TCP IPv4 tới port đó. |
-| UI thiếu NTP/Serial & TCP | Kiểm tra active config trong `payload.zip` theo bước 5 |
+| UI thiếu trang BMS mới | Build lại `maxicom-frontend`, tạo release mới và kiểm tra active config trong `payload.zip` theo bước 5 |
+| `maxiems-kiosk.service` active nhưng màn hình trống | Kiểm tra Nginx HTTP 200, socket Wayland của `admin`, journal kiosk và tty1 theo bước 11 |
+| Bàn phím ảo nhấp nháy hoặc không hiện | Kiểm tra release có frontend mới và `helpers/maxiems-keyboard-controller`; kiểm tra FIFO, process `wvkbd-mobintl` và focus trên trang |
 | NTP không đổi sau deploy | Đây là expected; cấu hình qua page/API time configure |
 
 Quy tắc cuối:
@@ -646,7 +692,7 @@ Quy tắc cuối:
 - Dùng output directory mới cho mỗi release và giữ report theo release ID.
 
 
-## Kiểm tra nhanh khi chỉ sửa deployer (2026-10-05)
+## Kiểm tra nhanh khi chỉ sửa deployer
 
 Chạy test đúng project và filter; script compile source hiện tại bằng incremental
 build, mặc định không restore và không load WPF hoặc build Java/frontend:

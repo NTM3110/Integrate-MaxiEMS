@@ -205,10 +205,14 @@ public static class BootstrapPayloadAssets
         compatible = compatible
             && keyboardController.Contains("/var/lib/maxiems/kbd/kbd-command", StringComparison.Ordinal)
             && keyboardController.Contains("helpers/wvkbd-mobintl", StringComparison.Ordinal)
+            && ContainsExecutableLine(keyboardController, "stop_keyboard() {")
+            && ContainsExecutableLine(keyboardController, "if stop_keyboard; then")
             && ContainsExecutableLine(keyboardController,
-                "\"$keyboard\" --non-exclusive & keyboard_pid=$!")
+                "kill -KILL -- \"${pids[@]}\" 2>/dev/null || true")
             && ContainsExecutableLine(keyboardController,
-                "\"$keyboard\" --non-exclusive -l dialer & keyboard_pid=$!")
+                "\"$keyboard\" --non-exclusive &")
+            && ContainsExecutableLine(keyboardController,
+                "\"$keyboard\" --non-exclusive -l dialer &")
             && keyboardHelper.Contains("normal|dialer|hide", StringComparison.Ordinal)
             && keyboardSudoers;
 

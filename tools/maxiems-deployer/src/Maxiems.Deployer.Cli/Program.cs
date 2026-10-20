@@ -16,6 +16,20 @@ internal static class Program
             Console.WriteLine(CliOptions.Usage);
             return 0;
         }
+        if (args is ["verify-payload", var payloadPath])
+        {
+            try
+            {
+                BootstrapPayloadAssets.ValidateCompatibility(payloadPath);
+                Console.WriteLine("Payload bootstrap protocol: OK");
+                return 0;
+            }
+            catch (Exception exception) when (exception is IOException or ArgumentException)
+            {
+                Console.Error.WriteLine(exception.Message);
+                return 2;
+            }
+        }
         if (!OperatingSystem.IsLinux())
         {
             Console.Error.WriteLine("This CLI requires Linux.");

@@ -16,6 +16,18 @@ spec.loader.exec_module(payload)
 
 
 class BmsPayloadTest(unittest.TestCase):
+    def test_mixed_sveltekit_build_is_rejected_before_packaging(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            ui = Path(temporary)
+            script = ui / '_app/immutable/chunks/runtime.js'
+            script.parent.mkdir(parents=True)
+            (ui / 'index.html').write_text(
+                '<script>__sveltekit_old = {base:""};</script>'
+                '<link href="/_app/immutable/chunks/runtime.js" rel="modulepreload">')
+            script.write_text('globalThis.__sveltekit_new.data = {};')
+            with self.assertRaisesRegex(ValueError, 'different SvelteKit bootstrap keys'):
+                payload.validate_ui_bootstrap(ui)
+
     def test_release_text_is_derived_from_verified_manifest_on_build_and_target(self):
         builder = (ROOT / 'build-bms-release.sh').read_text()
         target = (ROOT / 'remote/usr/local/libexec/maxiems-deploy-ops').read_text()
@@ -57,7 +69,12 @@ class BmsPayloadTest(unittest.TestCase):
                     archive.writestr(f'jar/io.openems.edge.{bundle}.jar', inner.getvalue())
             ui = root / 'ui'
             (ui / 'config').mkdir(parents=True)
-            (ui / 'index.html').write_text('<html>BMS</html>')
+            (ui / '_app/immutable/chunks').mkdir(parents=True)
+            (ui / 'index.html').write_text(
+                '<html><script>__sveltekit_test = {base:""};</script>'
+                '<link href="/_app/immutable/chunks/runtime.js" rel="modulepreload"></html>')
+            (ui / '_app/immutable/chunks/runtime.js').write_text(
+                'globalThis.__sveltekit_test.data = {};')
             (ui / 'config/device-config.json').write_text('{"device":{"product":"unified"}}')
             (ui / 'config/device-config.bms.example.json').write_text(json.dumps({
                 'device': {'product': 'bms'},
@@ -112,10 +129,11 @@ class BmsPayloadTest(unittest.TestCase):
                 self.assertIn('calibration_matrix 0 -1 1 1 0 0', sway)
                 keyboard_controller = archive.read(
                     'helpers/maxiems-keyboard-controller').decode()
-                self.assertIn('"$keyboard" --non-exclusive & keyboard_pid=$!',
-                              keyboard_controller)
-                self.assertIn('"$keyboard" --non-exclusive -l dialer & keyboard_pid=$!',
-                              keyboard_controller)
+                self.assertIn('pgrep -u "$EUID" -f', keyboard_controller)
+                self.assertIn('if stop_keyboard; then', keyboard_controller)
+                self.assertIn('"$keyboard" --non-exclusive &', keyboard_controller)
+                self.assertIn('"$keyboard" --non-exclusive -l dialer &', keyboard_controller)
+                self.assertNotIn('wait "$keyboard_pid"', keyboard_controller)
                 keyboard = archive.read('helpers/wvkbd-mobintl')
                 self.assertEqual(b'\x7fELF\x02\x01', keyboard[:6])
                 self.assertEqual(183, int.from_bytes(keyboard[18:20], 'little'))

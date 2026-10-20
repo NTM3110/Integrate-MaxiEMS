@@ -24,7 +24,7 @@ Wait until the REST controller, IEC bridge and A1700 component are active. Keep
 this terminal open.
 
 ## Read current values
-
+V
 ```bash
 curl -sS -X POST http://127.0.0.1:8084/rest/jsonrpc \
   -H 'Content-Type: application/json' \

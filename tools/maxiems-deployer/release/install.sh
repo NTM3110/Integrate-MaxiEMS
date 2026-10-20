@@ -46,9 +46,17 @@ reject_local_connection_override() {
 }
 
 verify_release() {
+	local mode="$1"
 	release_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 	payload="$release_root/payload.zip"
 	deployer="$release_root/maxiems-deployer"
+	if [[ "$mode" == local ]]; then
+		case "$(/usr/bin/uname -m)" in
+			aarch64|arm64) deployer="$release_root/maxiems-deployer-arm64" ;;
+			x86_64) ;;
+			*) die 'Local installer does not support this CPU architecture.' ;;
+		esac
+	fi
 	local checksums="$release_root/SHA256SUMS"
 	local bootstrap_helper="$release_root/maxiems-local-bootstrap-helper"
 	[[ -f "$payload" && ! -L "$payload" ]] || die "Missing regular sibling payload: $payload"
@@ -173,7 +181,7 @@ create_local_bootstrap() {
 	/usr/bin/install -o "$temporary_user" -g "$temporary_user" -m 0600 \
 		"$temporary_root/authorized_keys" "$temporary_home/.ssh/authorized_keys"
 	temporary_sudoers="/etc/sudoers.d/maxiems-local-${token:0:12}"
-	temporary_helper='/run/maxiems-local-bootstrap-helper'
+	temporary_helper='/usr/local/libexec/maxiems-local-bootstrap-helper'
 	[[ ! -e "$temporary_helper" ]] || die "Refusing existing local bootstrap helper: $temporary_helper"
 	[[ ! -e "$temporary_sudoers" ]] || die "Refusing existing local bootstrap sudoers: $temporary_sudoers"
 	/usr/bin/install -o root -g root -m 0700 \
@@ -182,7 +190,7 @@ create_local_bootstrap() {
 	{
 		printf 'Defaults:%s secure_path=/usr/sbin:/usr/bin:/sbin:/bin\n' "$temporary_user"
 		printf '%s ALL=(root) NOPASSWD: /usr/bin/true, ' "$temporary_user"
-		printf '/run/maxiems-local-bootstrap-helper install-layout '
+		printf '/usr/local/libexec/maxiems-local-bootstrap-helper install-layout '
 		printf '/tmp/maxiems-bootstrap-????????????????????????????????\n'
 	} > "$temporary_root/sudoers"
 	/usr/bin/install -o root -g root -m 0440 "$temporary_root/sudoers" "$temporary_sudoers"
@@ -230,7 +238,7 @@ main() {
 	local mode="$1"
 	shift
 	reject_payload_override "$@"
-	verify_release
+	verify_release "$mode"
 	case "$mode" in
 	ssh) exec "$deployer" deploy --payload "$payload" "$@" ;;
 	local) run_local "$@" ;;

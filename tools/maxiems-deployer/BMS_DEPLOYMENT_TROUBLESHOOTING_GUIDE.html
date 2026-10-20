@@ -1,0 +1,304 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Deploy BMS: hiểu từng bước và biết lỗi nằm ở đâu</title>
+<style>
+:root { color-scheme: light; --ink:#243446; --muted:#526578; --line:#dbe4eb; --blue:#175b94; --teal:#146b64; }
+* { box-sizing:border-box; }
+html { scroll-behavior:smooth; scroll-padding-top:24px; }
+body { margin:0; background:#f8fafc; color:var(--ink); font:16px/1.7 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; overflow-wrap:anywhere; }
+a { color:var(--blue); text-underline-offset:3px; }
+a:hover { color:var(--teal); }
+button,a,summary { -webkit-tap-highlight-color:transparent; }
+:focus-visible { outline:3px solid #5b9bd0; outline-offset:4px; }
+.skip { position:absolute; top:-100px; left:16px; background:white; padding:8px 16px; z-index:10; }
+.skip:focus { top:10px; }
+.page { max-width:1140px; margin:0 auto; padding:48px 32px 80px; display:grid; grid-template-columns:220px minmax(0,760px); gap:52px; align-items:start; }
+.page:has(.navigation[hidden]) { grid-template-columns:minmax(0,760px); justify-content:center; }
+.navigation { position:sticky; top:30px; max-height:calc(100vh - 60px); overflow:auto; padding-right:12px; font-size:14px; line-height:1.55; }
+.navigation-label { color:var(--muted); font-weight:650; margin:0 0 14px; }
+.toc ul { padding:0; list-style:none; margin:0; }
+.toc li { margin:0 0 9px; }
+.toc li ul { margin:9px 0 12px 12px; padding-left:12px; border-left:1px solid var(--line); font-size:13px; }
+.toc a { display:block; text-decoration:none; color:var(--muted); padding:2px 0; }
+.toc a:hover,.toc a[aria-current="location"] { color:var(--blue); }
+main { min-width:0; background:#fff; padding:0 0 24px; }
+body:has(main) { background:linear-gradient(90deg,#f8fafc,#fff 40%); }
+.subtitle { font-size:14px; color:var(--teal); margin:0 0 12px; }
+.subtitle:empty { display:none; }
+h1,h2,h3,h4 { color:#193c59; font-weight:650; line-height:1.35; }
+h1 { font-size:30px; letter-spacing:-.6px; margin:0 0 24px; }
+h2 { font-size:23px; margin:48px 0 16px; padding-top:20px; border-top:1px solid var(--line); }
+h3 { font-size:19px; margin:30px 0 12px; }
+h4 { font-size:17px; margin:24px 0 10px; }
+p { margin:0 0 18px; }
+ul,ol { padding-left:26px; margin:0 0 20px; }
+li { margin-bottom:8px; }
+li > p { margin-bottom:8px; }
+strong { font-weight:650; }
+code { font: .9em/1.55 ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace; background:#eef3f7; padding:2px 5px; border-radius:4px; }
+pre { position:relative; margin:16px 0 22px; padding:16px 18px; max-width:100%; overflow:auto; border:1px solid var(--line); border-radius:8px; background:#f5f8fb; line-height:1.6; overflow-wrap:normal; }
+pre code { background:none; padding:0; border-radius:0; font-size:14px; white-space:pre; }
+.code-tools { display:flex; justify-content:flex-end; margin:-8px 0 8px; position:sticky; left:0; }
+.copy { color:var(--blue); border:1px solid #cbd9e5; border-radius:5px; background:#fff; font:500 12px/1.5 system-ui,sans-serif; padding:5px 10px; cursor:pointer; min-width:68px; }
+.copy:hover { background:#edf5fc; }
+.command { margin:22px 0; border-left:3px solid #67a49a; padding-left:16px; }
+.command::before { content:attr(data-host); display:block; font-size:12px; font-weight:700; letter-spacing:.03em; color:var(--teal); margin-bottom:6px; }
+.command pre { margin:8px 0 12px; }
+blockquote { margin:22px 0; padding:12px 18px; border-left:3px solid #82a8c8; background:#f0f6fa; color:#35566f; }
+blockquote p:last-child { margin-bottom:0; }
+table { display:block; width:max-content; max-width:100%; overflow-x:auto; border-collapse:collapse; font-size:14px; margin:20px 0 26px; }
+th,td { padding:11px 14px; border:1px solid var(--line); text-align:left; vertical-align:top; min-width:100px; }
+th { background:#f0f5f9; font-weight:650; }
+td { background:white; }
+details { margin:24px 0; border:1px solid var(--line); border-radius:7px; padding:12px 18px; }
+summary { cursor:pointer; font-weight:600; color:var(--blue); }
+details[open] summary { margin-bottom:16px; }
+details > :last-child { margin-bottom:0; }
+img,svg,video { max-width:100%; height:auto; }
+hr { border:0; border-top:1px solid var(--line); margin:32px 0; }
+.footer { margin-top:48px; padding-top:16px; border-top:1px solid var(--line); color:var(--muted); font-size:12px; }
+@media(max-width:900px) {
+ .page { display:block; padding:28px 24px 48px; max-width:808px; }
+ .navigation { position:static; max-height:none; margin-bottom:28px; padding:0 0 20px; border-bottom:1px solid var(--line); }
+ .navigation .toc { max-height:220px; overflow:auto; }
+ body:has(main) { background:#fff; }
+ h1 { font-size:27px; }
+}
+@media(max-width:480px) {
+ .page { padding:24px 18px 40px; }
+ h1 { font-size:25px; }
+ h2 { font-size:21px; margin-top:36px; }
+ pre { padding:14px 12px; }
+ .command { padding-left:11px; }
+ th,td { padding:9px 11px; }
+}
+@media(prefers-reduced-motion:reduce) { html { scroll-behavior:auto; } }
+@media print {
+ @page { margin:18mm; }
+ body,body:has(main) { background:white; font-size:11pt; color:#111; }
+ .page { display:block; max-width:none; padding:0; }
+ .navigation,.skip,.code-tools,.footer { display:none; }
+ h1 { font-size:23pt; } h2 { font-size:17pt; break-after:avoid; } h3 { font-size:13pt; break-after:avoid; }
+ pre { white-space:pre-wrap; overflow:visible; break-inside:avoid; }
+ pre code { white-space:pre-wrap; overflow-wrap:anywhere; font-size:9pt; }
+ table { display:table; width:100%; font-size:9pt; }
+ th,td { min-width:0; }
+ a { color:inherit; }
+ .command,blockquote { break-inside:avoid; }
+}
+</style>
+</head>
+<body>
+<a class="skip" href="#content">Đến nội dung</a>
+<div class="page">
+<nav class="navigation" aria-label="Mục lục">
+<p class="navigation-label">Trong tài liệu này</p>
+<div class="toc">
+<ul>
+<li><a href="#khi-ban-chay-installsh-chuyen-gi-xay-ra">Khi bạn chạy install.sh, chuyện gì xảy ra?</a></li>
+<li><a href="#cac-buoc-o-chia-thanh-bon-oan">Các bước đó chia thành bốn đoạn</a></li>
+<li><a href="#oc-loi-sway-vua-roi-nhu-the-nao">Đọc lỗi Sway vừa rồi như thế nào?</a></li>
+<li><a href="#sau-loi-thiet-bi-con-chay-ban-nao">Sau lỗi, thiết bị còn chạy bản nào?</a></li>
+<li><a href="#mo-report-e-khong-phai-tim-lai-ca-terminal">Mở report để không phải tìm lại cả terminal</a></li>
+<li><a href="#khi-can-xem-app-tren-thiet-bi-bat-au-bang-hai-lenh">Khi cần xem app trên thiết bị, bắt đầu bằng hai lệnh</a></li>
+<li><a href="#khi-can-i-sau-hon">Khi cần đi sâu hơn</a></li>
+</ul>
+</div>
+
+</nav>
+<main id="content">
+<p class="subtitle">Đọc luồng deploy qua một ví dụ thật, rồi kiểm tra đúng nơi khi gặp lỗi.</p>
+<h1 id="deploy-bms-hieu-tung-buoc-va-biet-loi-nam-o-au">Deploy BMS: hiểu từng bước và biết lỗi nằm ở đâu</h1>
+<p>Khi deploy báo lỗi, bạn cần biết ba điều: bước nào dừng, vì sao nó dừng,
+và sau đó thiết bị đang chạy bản nào. Mình sẽ giải thích bằng chính lần deploy
+bị lỗi Sway vừa rồi.</p>
+<h2 id="khi-ban-chay-installsh-chuyen-gi-xay-ra">Khi bạn chạy <code>install.sh</code>, chuyện gì xảy ra?</h2>
+<p>Giả sử bạn đã build xong một release folder trên laptop. Folder này có
+<code>install.sh</code>, chương trình <code>maxiems-deployer</code> và gói <code>payload.zip</code>.
+Trong ZIP là backend, frontend, helper, cấu hình service và các gói cài offline.</p>
+<p>Khi bạn chạy <code>install.sh ssh</code>, script kiểm tra checksum của các file trong
+release rồi gọi deployer. Deployer kết nối vào thiết bị để cài gói đó.
+Mỗi tên như <code>StageRelease</code> hoặc <code>ActivateRelease</code> trên terminal là một bước
+trong quá trình này.</p>
+<pre><code class="language-text">Laptop kiểm tra release
+        ↓
+Kết nối và chuẩn bị thiết bị
+        ↓
+Chuyển gói sang thiết bị
+        ↓
+Áp dụng cấu hình → restart → kiểm tra app
+        ↓
+Chấp nhận bản mới, hoặc xử lý lỗi và rollback
+</code></pre>
+<p>Một dòng <code>Passed</code> chỉ nói bước đó đã xong. Bạn cần chờ kết quả cuối
+<code>Succeeded</code> để biết deployment đã thành công.</p>
+<h2 id="cac-buoc-o-chia-thanh-bon-oan">Các bước đó chia thành bốn đoạn</h2>
+<p><strong>Đầu tiên, deployer kiểm tra và kết nối.</strong> <code>ValidateInput</code> kiểm tra input;
+<code>ConnectBootstrap</code> đăng nhập bằng user bạn chọn, thường là <code>admin</code>;
+<code>Preflight</code> kiểm tra thiết bị có đáp ứng điều kiện cài đặt không.</p>
+<p>Sau đó, <code>ProvisionIdentity</code> chuẩn bị helper và tài khoản <code>maxiems-deploy</code>.
+<code>ReconnectRestricted</code> kết nối lại bằng tài khoản đó và deploy key. Vì vậy
+đăng nhập SSH ban đầu thành công vẫn chưa đảm bảo lần kết nối bằng deploy key
+sau đó thành công.</p>
+<p><strong>Tiếp theo, deployer chuẩn bị và chuyển gói.</strong> <code>InstallPrerequisites</code> cài
+dependency cần thiết. <code>StageRelease</code> mở transaction, lưu trạng thái cần phục hồi,
+upload và kiểm tra payload. <code>VerifyRemotePayload</code> báo bước kiểm tra gói đã xong.</p>
+<p>Ở đây, “transaction” có nghĩa là deployer ghi lại những gì cần khôi phục nếu
+cài bản mới thất bại. Nó không phải bản sao của toàn bộ hệ điều hành.</p>
+<p><strong>Đến <code>ActivateRelease</code>, deployer chọn bản mới và áp dụng cấu hình.</strong> Nó đổi
+symlink <code>/opt/maxiems/current</code>, cập nhật runtime config, xử lý kiosk nếu chọn
+<code>managed</code>, rồi thực hiện bootstrap/setup cần thiết. Bước <code>StartServices</code> sau
+đó mới restart backend và reload nginx.</p>
+<p><strong>Cuối cùng, deployer kiểm tra bản mới.</strong> <code>ConfigureTailscale</code> xử lý yêu cầu
+Tailscale nếu có; <code>ReconcileComponents</code> cập nhật các component properties mà
+release quản lý; <code>HealthCheck</code> kiểm tra service và API. Khi đạt, transaction
+được commit và CLI báo <code>Succeeded</code>.</p>
+<blockquote>
+<p><strong>Điểm dễ nhầm:</strong> đổi <code>/opt/maxiems/current</code> chưa có nghĩa Java mới đã chạy.
+Nếu lỗi trước <code>StartServices</code>, process Java cũ vẫn có thể đang chạy và in log.</p>
+</blockquote>
+<h2 id="oc-loi-sway-vua-roi-nhu-the-nao">Đọc lỗi Sway vừa rồi như thế nào?</h2>
+<p>Trong log của bạn có đoạn này:</p>
+<pre><code class="language-text">ActivateRelease: Failed
+Deployment helper operation 'runtime-config' failed with exit 65
+...
+Unknown Sway kiosk include; refusing to replace its launcher
+</code></pre>
+<p>Đọc từ trên xuống: deployer đang ở <strong>ActivateRelease</strong>, đang gọi operation
+<strong>runtime-config</strong>, và operation đó dừng vì <strong>không nhận diện được Sway include</strong>.</p>
+<p><code>runtime-config</code> là một nhóm việc: cập nhật systemd/nginx, rồi cập nhật kiosk
+nếu mode là <code>managed</code>. Lỗi này nằm ở phần kiosk. File liên quan trên thiết bị là:</p>
+<pre><code class="language-text">/home/admin/.config/sway/config.d/maxiems-kiosk.conf
+</code></pre>
+<p>Khi nâng cấp, installer muốn ghi phiên bản mới vào file Sway này. Trước khi ghi,
+nó đọc nội dung đang có: nếu file giống bản mới hoặc khớp một kiểu cấu hình
+MAXiEMS cũ đã biết, installer mới cho phép thay thế. Việc kiểm tra này tránh
+ghi đè một file Sway có lệnh riêng mà operator đã thêm.</p>
+<p>Trong lần deploy này, file đang có là kiểu MAXiEMS <strong>system service</strong> đã cài
+trước đó: Sway chỉ chạy keyboard controller; service systemd phụ trách mở
+Chromium. Nhưng bản installer đang chạy chưa nhận diện kiểu file ấy. Nó tưởng
+đây là một cấu hình chưa biết và dừng ở <code>ActivateRelease</code> trước khi thay file.
+Vậy lỗi nằm ở quy tắc nhận diện của installer, không có nghĩa file Sway bị hỏng
+hay Chromium của bản mới đã chạy lỗi. Source installer hiện đã có quy tắc nhận
+diện kiểu system service này; cần đóng gói nó vào release mới để thử nâng cấp.</p>
+<p>Các dòng <code>pppoe.service ... Proceeding anyway</code> phía trên là cảnh báo;
+dòng <code>nginx ... test is successful</code> nói kiểm tra nginx đã đạt. Chúng không phải
+nguyên nhân làm lần deploy này dừng.</p>
+<p>Sau lỗi còn có block <code>FailureDiagnostics</code>, trong đó có log đọc 111 component
+thành công và cảnh báo <code>MODE_NOT_GPIO</code>. Đây là log thu thập từ app đang chạy.
+Nó giúp kiểm tra thiết bị, nhưng không thay đổi nguyên nhân lỗi Sway ở trên.</p>
+<h2 id="sau-loi-thiet-bi-con-chay-ban-nao">Sau lỗi, thiết bị còn chạy bản nào?</h2>
+<p>Nhìn kết quả cuối terminal. Với lần này, deployer báo:</p>
+<pre><code class="language-text">Rollback: RolledBack
+Release and managed component state rolled back and verified.
+</code></pre>
+<p>Nghĩa là bản mới không được chấp nhận và deployer báo đã phục hồi trạng thái
+được quản lý. Report xác nhận bản thử deploy là <code>20261019070659-b12b5f653ded</code>,
+còn bản được phục hồi là <code>20261019022028-2c8b51363b12</code>.</p>
+<p>Để kiểm tra tại thiết bị, SSH vào rồi chạy hai lệnh sau.</p>
+<div class="command" data-host="Thiết bị · sau khi SSH">
+<pre><code class="language-bash">readlink -f /opt/maxiems/current
+cat /opt/maxiems/current/release.txt
+</code></pre>
+</div>
+<p>Lệnh đầu cho biết folder đang được chọn. Lệnh thứ hai cho biết release ID,
+thời gian build và hash. Sau rollback của ví dụ, bạn cần thấy ID của bản cũ.
+Nếu kết quả khác, giữ lại output và kiểm tra report trước khi deploy tiếp.</p>
+<p>Nếu kết quả cuối chỉ là <code>Failed</code>, chưa thể kết luận máy đang chạy bản nào.
+Cần đọc thông tin rollback trong report và kiểm tra <code>current</code> như trên.</p>
+<h2 id="mo-report-e-khong-phai-tim-lai-ca-terminal">Mở report để không phải tìm lại cả terminal</h2>
+<p>Report nằm trên <strong>máy chạy deployer</strong>. Với SSH deploy từ laptop, đó là laptop;
+với local install, đó là thiết bị. CLI in đường dẫn JSON và HTML ở cuối lần chạy.</p>
+<p>Ví dụ này dùng đúng report lỗi Sway. Bạn có thể mở bản HTML để đọc:</p>
+<div class="command" data-host="Laptop">
+<pre><code class="language-bash">export REPORT=&quot;$HOME/.local/share/maxiems-deployer/reports/deployment-275a39ea51fa4ae6acfa4373c1cf5a68.json&quot;
+xdg-open &quot;${REPORT%.json}.html&quot;
+</code></pre>
+</div>
+<p>Khi xem một lần deploy khác, thay đường dẫn bằng report mà lần đó in ra.
+Trong report, tìm phase <code>failed</code>, đọc <code>operatorMessage</code>, rồi đọc <code>finalState</code>
+và <code>rollback</code>. <code>deploymentId</code> là ID lần chạy; <code>releaseId</code> là ID gói được cài.</p>
+<details>
+<summary>Muốn đọc phần quan trọng bằng terminal thay vì mở HTML</summary>
+<p>Laptop cần có <code>jq</code>. Dùng biến <code>REPORT</code> đã đặt ở trên:</p>
+<pre><code class="language-bash">jq '{releaseId: .releaseId.value, finalState, rollback}' &quot;$REPORT&quot;
+jq -r '.phases[] | select(.outcome == &quot;failed&quot;) |
+  &quot;Phase: \(.phase)\nError: \(.operatorMessage)\n&quot;' &quot;$REPORT&quot;
+</code></pre>
+<p>Report viết <code>activateRelease</code>, terminal viết <code>ActivateRelease</code>; đó là cùng bước.</p>
+</details>
+<h2 id="khi-can-xem-app-tren-thiet-bi-bat-au-bang-hai-lenh">Khi cần xem app trên thiết bị, bắt đầu bằng hai lệnh</h2>
+<p>Sau khi biết lỗi nằm ở đâu, mới mở log service liên quan. Với backend BMS:</p>
+<div class="command" data-host="Thiết bị · sau khi SSH">
+<pre><code class="language-bash">sudo systemctl status maxiems-edge.service --no-pager --full
+sudo journalctl -u maxiems-edge.service -n 100 --no-pager
+</code></pre>
+</div>
+<p>Lệnh đầu cho biết process có sống không và chạy từ lúc nào. Lệnh thứ hai
+hiện log gần nhất. Nếu thời điểm bắt đầu service có trước lần deploy lỗi,
+đừng coi log đó là bằng chứng backend mới đã được khởi động.</p>
+<p>Với lỗi màn hình/kiosk, thay <code>maxiems-edge.service</code> bằng
+<code>maxiems-kiosk.service</code>. Kiosk hiện là <strong>system service</strong>, nên dùng
+<code>sudo systemctl</code>, không dùng <code>systemctl --user</code> để kiểm tra service này.</p>
+<blockquote>
+<p><strong><code>active</code> chưa đủ:</strong> backend có thể sống nhưng API chưa sẵn sàng;
+kiosk supervisor có thể sống nhưng đang chờ Sway hoặc trang BMS.
+Cần đọc log và kiểm tra chức năng thực tế.</p>
+</blockquote>
+<h2 id="khi-can-i-sau-hon">Khi cần đi sâu hơn</h2>
+<p>Bạn không cần đọc hết source để tìm lỗi. Giữ lại bốn thứ: <strong>release ID,
+dòng <code>Failed</code>, thông báo operation, và kết quả rollback</strong>. Từ đó mới chọn
+đúng file hoặc service để kiểm tra.</p>
+<p><a href="BMS_DEPLOYMENT_REFERENCE.html">Phần tra cứu chi tiết</a> có danh sách phase và path,
+lệnh kiểm tra WebSocket/kiosk/GPIO, cách tìm thông báo lỗi trong source,
+và cách xử lý transaction còn mở.</p>
+<p>Trong đó có một giới hạn cần nhớ: rollback không quay ngược toàn bộ máy và
+database. <code>--keep-failed-release</code> cũng chỉ áp dụng cho trường hợp HealthCheck
+thỏa điều kiện, không giữ bản lỗi Sway ở <code>ActivateRelease</code>.</p>
+<p>Muốn thực hiện một lần build/deploy mới, quay lại
+<a href="BMS_RELEASE_AND_DEPLOY_RUNBOOK.html">guide thao tác</a>.</p>
+<footer class="footer">Tài liệu đọc offline · Các lệnh chỉ chạy khi bạn tự thực hiện trong terminal.</footer>
+</main>
+</div>
+<script>
+document.querySelectorAll('pre > code').forEach(code => {
+ const tools = document.createElement('div'); tools.className = 'code-tools';
+ const button = document.createElement('button'); button.className = 'copy'; button.type = 'button';
+ button.textContent = 'Sao chép'; button.setAttribute('aria-label', 'Sao chép đoạn mã'); button.setAttribute('aria-live', 'polite');
+ tools.append(button); code.parentElement.prepend(tools);
+ button.addEventListener('click', async () => {
+  const text = code.textContent;
+  try {
+   if (navigator.clipboard && window.isSecureContext) await navigator.clipboard.writeText(text);
+   else {
+    const area = document.createElement('textarea'); area.value = text; area.style.position = 'fixed'; area.style.opacity = '0';
+    document.body.append(area); area.select(); const copied = document.execCommand('copy'); area.remove(); button.focus();
+    if (!copied) throw new Error('copy failed');
+   }
+   button.textContent = 'Đã chép';
+  } catch { button.textContent = 'Chọn và chép'; }
+  setTimeout(() => { button.textContent = 'Sao chép'; }, 2200);
+ });
+});
+const tocLinks = [...document.querySelectorAll('.toc a')];
+if (!tocLinks.length) document.querySelector('.navigation').hidden = true;
+if ('IntersectionObserver' in window) {
+ const observer = new IntersectionObserver(entries => {
+  const visible = entries.find(entry => entry.isIntersecting);
+  if (!visible) return;
+  tocLinks.forEach(link => {
+   if (decodeURIComponent(link.hash.slice(1)) === visible.target.id) link.setAttribute('aria-current', 'location');
+   else link.removeAttribute('aria-current');
+  });
+ }, { rootMargin:'-5% 0px -65% 0px' });
+ document.querySelectorAll('main h2[id],main h3[id]').forEach(heading => observer.observe(heading));
+}
+let foldedForPrint = [];
+window.addEventListener('beforeprint', () => { foldedForPrint = [...document.querySelectorAll('details:not([open])')]; foldedForPrint.forEach(item => item.open = true); });
+window.addEventListener('afterprint', () => { foldedForPrint.forEach(item => item.open = false); });
+</script>
+</body>
+</html>

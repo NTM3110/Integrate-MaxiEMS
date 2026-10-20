@@ -19,7 +19,7 @@ class ReleaseInstallerTest(unittest.TestCase):
         (root / 'maxiems-deployer').write_text(
             '#!/usr/bin/env bash\nset -euo pipefail\n'
             '[[ "${1:-}" != --help ]] || exit 0\n'
-            'printf "%s\\n" "$@" > "$CAPTURE"\n')
+            'if [[ -n "${CAPTURE:-}" ]]; then printf "%s\\n" "$@" > "$CAPTURE"; fi\n')
         (root / 'maxiems-deployer').chmod(0o755)
         (root / 'maxiems-local-bootstrap-helper').write_text('#!/usr/bin/env bash\nexit 0\n')
         (root / 'maxiems-local-bootstrap-helper').chmod(0o755)
@@ -243,7 +243,15 @@ run_local --deploy-option demo
         self.assertIn('-x install.sh', verifier)
         self.assertIn('-x maxiems-local-bootstrap-helper', verifier)
         self.assertIn('"$output" --cli-only', publisher)
+        self.assertIn('--runtime linux-arm64', builder)
+        self.assertIn('maxiems-deployer-arm64', builder)
         self.assertNotIn('--cli-only', builder)
+
+    def test_local_arm64_selects_arm64_cli_before_mutation(self):
+        installer = INSTALLER.read_text()
+        self.assertIn('aarch64|arm64) deployer="$release_root/maxiems-deployer-arm64"', installer)
+        self.assertLess(installer.index('verify_release "$mode"'),
+                        installer.index('case "$mode" in\n\tssh) exec'))
 
     def test_cli_only_verification_is_explicit_and_full_release_stays_strict(self):
         with tempfile.TemporaryDirectory() as temporary:

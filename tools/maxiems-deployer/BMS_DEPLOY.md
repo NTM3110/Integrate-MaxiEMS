@@ -5,21 +5,39 @@ Source hiện tại: `Integrate-MaxiEMS/tools/maxiems-deployer`. Pipeline OpenMU
 
 ## Chuẩn bị một gói phát hành
 
-Máy build Linux x64 cần Java 21, Python 3, Docker và .NET SDK theo `global.json`.
-Dependency được tải trên máy build; Ubuntu đích không cần Internet.
+Máy build Linux x64 cần Java 21, Python 3, Node.js/npm, `jq` và .NET SDK theo
+`global.json`. Docker chỉ cần khi phải tạo lại offline package cache. Ubuntu
+đích không cần Internet.
 
 ```bash
-cd Integrate-MaxiEMS/tools/maxiems-deployer
-./collect-offline-packages.sh arm64 ./artifacts/offline-ubuntu-24.04
-./build-bms-release.sh ../../../maxicom-frontend/build \
-  ./artifacts/offline-ubuntu-24.04 arm64 ./artifacts/bms-release
+export WORKSPACE='/home/shou/Documents/ATEnergy/MergeOpenems'
+export DEPLOYER="$WORKSPACE/Integrate-MaxiEMS/tools/maxiems-deployer"
+export UI_DIST="$WORKSPACE/maxicom-frontend/build"
+export OFFLINE_CACHE="$DEPLOYER/artifacts/offline-ubuntu-24.04"
+
+cd "$WORKSPACE/maxicom-frontend"
+npm run check
+npm run build
+
+cd "$OFFLINE_CACHE/arm64"
+sha256sum -c SHA256SUMS
+
+cd "$DEPLOYER"
+export RELEASE_DIR="$DEPLOYER/artifacts/bms-ubuntu24.04-arm64-$(date -u +%Y%m%d%H%M%S)"
+./build-bms-release.sh "$UI_DIST" "$OFFLINE_CACHE" arm64 "$RELEASE_DIR"
+cd "$RELEASE_DIR"
+sha256sum -c SHA256SUMS
 ```
 
 Đổi `arm64` thành `amd64` cho máy đích Intel/AMD. Collector chạy container amd64
 và chỉ tải `.deb` cho kiến trúc yêu cầu, không cần chạy binary ARM trên máy build.
 UI là thư mục đã build có `index.html`; script không sửa source frontend.
-`build-bms-release.sh` resolve/export **BMSApp** bằng Gradle offline, kiểm thử và
-publish CLI Linux self-contained, đóng payload và tạo SHA-256.
+Nếu cache chưa có, tạo nó trước bằng
+`./collect-offline-packages.sh arm64 ./artifacts/offline-ubuntu-24.04` trong
+`$DEPLOYER`. `build-bms-release.sh` resolve/export **BMSApp** bằng Gradle
+offline, kiểm thử và publish CLI Linux self-contained, đóng payload và tạo
+SHA-256. Khi chỉ đổi frontend/deployer và JAR đã đúng source cần phát hành, có
+thể thêm `--reuse-backend` làm argument cuối; thay đổi Java cần full build.
 
 ```text
 bms-release/
@@ -66,11 +84,20 @@ Ubuntu 24.04 cần SSH và tài khoản bootstrap có sudo. Chuẩn bị một S
 installer tạo user deploy giới hạn; private key nằm trên máy điều khiển.
 
 ```bash
-ssh-keygen -t ed25519 -f ./bms-deploy-key
-cd /path/to/bms-release
+export DEPLOY_KEY="$HOME/.local/share/maxiems-deployer/keys/bms-deploy-key"
+install -d -m 700 -- "$(dirname -- "$DEPLOY_KEY")"
+if [[ ! -e "$DEPLOY_KEY" && ! -e "$DEPLOY_KEY.pub" ]]; then
+  ssh-keygen -t ed25519 -f "$DEPLOY_KEY"
+fi
+ls -l -- "$DEPLOY_KEY" "$DEPLOY_KEY.pub"
+chmod 600 "$DEPLOY_KEY"
+cd "$RELEASE_DIR"
 ./install.sh ssh --host 192.168.4.127 --user admin \
-  --identity /path/to/bms-deploy-key --deploy-option real
+  --identity "$DEPLOY_KEY" --deploy-option real --kiosk managed
 ```
+
+Nếu `ls` báo thiếu một trong hai file, tạo hoặc khôi phục key pair trước khi
+chạy `install.sh`; không tạo đè private key đang có.
 
 Nếu release folder đã được copy nguyên vẹn lên appliance, cài trực tiếp bằng:
 
@@ -104,7 +131,8 @@ transaction → ConfigAdmin → PostgreSQL → backend migration → start servi
 Backend tạo toàn bộ bảng bằng `BmsSchema` và `FeatureSchemaMigration`.
 
 Fresh install tạo BMS `admin/admin`, role `PLATFORM_ADMIN`, dùng PBKDF2 hash/salt.
-Không seed string, Modbus bridge, cell, asset profile hoặc calibration event.
+Nó seed ba serial bridge theo profile `real` hoặc `demo`, nhưng không seed
+string, cell, asset profile hoặc calibration event.
 Update giữ cấu hình và tài khoản đã đổi password. Database/role có sẵn nhưng
 không thuộc installer được từ chối, không tự ý nhận quản lý hoặc reset.
 
@@ -226,12 +254,22 @@ pgrep -a -u admin 'maxiems-keyboard-controller|wvkbd-mobintl'
 
 Managed mode tạo `/var/lib/maxiems/kbd` với `root:openems 0770` và thêm `admin`
 vào group `openems`; cần logout/reboot để session đã chạy nhận membership mới.
-System kiosk giữ `PrivateTmp=true` nhưng không đặt `NoNewPrivileges`, vì Snap
-Chromium cần privilege transition của launcher trước khi chạy dưới user `admin`.
+System kiosk dùng `PrivateTmp=false` để Snap Chromium thấy socket Xwayland
+`/tmp/.X11-unix`; không đặt `NoNewPrivileges` vì launcher Snap cần privilege
+transition trước khi chạy dưới user `admin`.
 
 Nếu vừa hotfix asset cho một Sway session đã chạy, reboot hoặc logout tty1 để
 Sway đọc lại lệnh `exec` trong include. Focus input text/password mở layout
 normal; input number/tel/inputmode numeric mở dialer.
+
+Có thể áp dụng ngay qua SSH mà không reboot: dùng `loginctl list-sessions` để
+chọn session `admin` trên `seat0 tty1`, rồi chạy
+`sudo loginctl terminate-session <TTY1_SESSION_ID>`. `getty@tty1` sẽ autologin
+và chạy Sway lại. Kiểm tra session mới bằng `loginctl list-sessions`, rồi xem
+`sudo journalctl -u maxiems-kiosk.service -n 30 --no-pager` để xác nhận
+Chromium mở lại. Không terminate session SSH đang dùng để deploy.
+Frontend chỉ gửi yêu cầu mở trong 300 ms sau focus; lệnh mở cùng layout không
+restart `wvkbd` đang chạy.
 
 ## Kết quả kiểm thử
 

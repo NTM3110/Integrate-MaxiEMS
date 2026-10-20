@@ -268,8 +268,10 @@ public sealed class BootstrapPayloadAssetsTests
             Add(archive, "helpers/maxiems-keyboard-controller",
                 keyboardController ?? "fifo=/var/lib/maxiems/kbd/kbd-command\n" +
                 "keyboard=/opt/maxiems/current/helpers/wvkbd-mobintl\n" +
-                "\"$keyboard\" --non-exclusive & keyboard_pid=$!\n" +
-                "\"$keyboard\" --non-exclusive -l dialer & keyboard_pid=$!\n");
+                "stop_keyboard() {\n" +
+                "kill -KILL -- \"${pids[@]}\" 2>/dev/null || true\n}\n" +
+                "if stop_keyboard; then\n\"$keyboard\" --non-exclusive &\nfi\n" +
+                "\"$keyboard\" --non-exclusive -l dialer &\n");
             Add(archive, "remote/usr/local/sbin/maxiems-keyboard",
                 "case \"$1\" in normal|dialer|hide) ;; esac\n");
             var keyboard = new byte[20];

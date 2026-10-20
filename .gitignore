@@ -248,6 +248,8 @@ config-bms/
 data-bms/
 config-bms-demo/
 data-bms-demo/
+config-bms-batch-demo/
+data-bms-batch-demo/
 build/
 
 # Java packages named data/config are source code, not runtime state. The old paths

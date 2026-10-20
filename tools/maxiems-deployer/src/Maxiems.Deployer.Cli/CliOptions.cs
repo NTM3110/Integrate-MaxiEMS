@@ -9,7 +9,7 @@ public sealed record CliOptions(HostEndpoint Endpoint, string Username, string P
     string Identity, string? Manifest, bool RequireReboot, DeploymentTargetProfile TargetProfile,
     bool KeepFailedReleaseForInspection, DeploymentKioskMode KioskMode, bool LocalBootstrap)
 {
-    public const string Usage = "maxiems-deployer deploy --host <host> [--port 22] --user <bootstrap-user> --payload <payload.zip> --identity <private-key> [--manifest <components.json>] [--deploy-option real|demo] [--kiosk managed|preserve] [--require-reboot] [--keep-failed-release]";
+    public const string Usage = "maxiems-deployer deploy --host <host> [--port 22] --user <bootstrap-user> --payload <payload.zip> --identity <private-key> [--manifest <components.json>] [--deploy-option real|demo] [--kiosk managed|preserve] [--require-reboot] [--keep-failed-release]\nmaxiems-deployer verify-payload <payload.zip>";
 
     public static CliOptions Parse(string[] args)
     {

@@ -127,7 +127,7 @@ public sealed class SshBootstrapSession : IRemoteCommandTransport, IAsyncDisposa
         : $"/usr/bin/sudo -n {helper}";
 
     internal static string BuildBootstrapHelperCommand(string staging, bool localBootstrap) => localBootstrap
-        ? $"/run/maxiems-local-bootstrap-helper install-layout {staging}"
+        ? $"/usr/local/libexec/maxiems-local-bootstrap-helper install-layout {staging}"
         : $"{staging}/maxiems-bootstrap-helper install-layout {staging}";
 
     public async Task<RemoteCommandResult> ExecuteAsync(
@@ -167,7 +167,9 @@ public sealed class SshBootstrapSession : IRemoteCommandTransport, IAsyncDisposa
         await command.ExecuteAsync(cancellationToken).ConfigureAwait(false);
         if (command.ExitStatus != 0)
         {
-            throw new IOException($"Bootstrap operation failed with exit {command.ExitStatus}.");
+            var detail = command.Error.Trim();
+            throw new IOException($"Bootstrap operation failed with exit {command.ExitStatus}."
+                + (detail.Length == 0 ? string.Empty : $" {detail}"));
         }
     }
 
@@ -176,7 +178,9 @@ public sealed class SshBootstrapSession : IRemoteCommandTransport, IAsyncDisposa
         var result = await this.ExecutePasswordSudoAsync(text, this.operationTimeout, cancellationToken)
             .ConfigureAwait(false);
         if (result.ExitCode != 0)
-            throw new IOException($"Bootstrap operation failed with exit {result.ExitCode}.");
+            throw new IOException($"Bootstrap operation failed with exit {result.ExitCode}."
+                + (string.IsNullOrWhiteSpace(result.StandardError)
+                    ? string.Empty : $" {result.StandardError.Trim()}"));
     }
 
     private async Task<RemoteCommandResult> ExecutePasswordSudoAsync(

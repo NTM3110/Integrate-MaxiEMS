@@ -1522,10 +1522,11 @@ controller sở hữu tối đa một wvkbd child và nhận action qua FIFO
 và ba exact sudo action. Managed kiosk thêm `admin` vào group `openems`, tạo
 directory FIFO với `root:openems 0770`; session đã chạy cần logout/reboot để
 nhận group mới. Frontend phát normal/dialer/hide từ focus toàn cục sau platform
-readiness; anonymous login chỉ được gửi normal. System unit giữ `PrivateTmp`
-nhưng không đặt `NoNewPrivileges`, vì launcher Snap Chromium cần privilege
-transition trước khi browser tiếp tục dưới `User=admin`; supervisor ưu tiên
-binary `/snap/bin/chromium`.
+readiness; anonymous login chỉ được gửi normal. System unit dùng
+`PrivateTmp=false` để browser thấy socket Xwayland trong `/tmp/.X11-unix`, và
+không đặt `NoNewPrivileges` vì launcher Snap Chromium cần privilege transition
+trước khi browser tiếp tục dưới `User=admin`. Supervisor ưu tiên binary
+`/snap/bin/chromium` và chạy nó qua Xwayland trên appliance ARM64.
 
 CLI `--kiosk managed|preserve` chọn cách xử lý kiosk, mặc định `managed`.
 `runtime-config` luôn chạy `maxiems-runtime-config-ops` và migration WebSocket;

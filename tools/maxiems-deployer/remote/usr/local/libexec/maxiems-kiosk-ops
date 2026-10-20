@@ -23,6 +23,25 @@ readonly profile_launcher='/etc/profile.d/90-maxiems-kiosk-sway.sh'
 readonly include_line='include ~/.config/sway/config.d/maxiems-kiosk.conf'
 readonly keyboard_directory='/var/lib/maxiems/kbd'
 
+# The first system-service release left only the keyboard controller in this
+# include. Accept that managed shape (with or without the later display/touch
+# settings) during upgrade, but never replace a file with an unknown command.
+is_known_system_service_sway_include() {
+    [[ -f "$sway_include" && ! -L "$sway_include" ]] || return 1
+    local line header=false keyboard=false
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        case "$line" in
+            '# MAXiEMS BMS kiosk: the system service discovers this Sway session safely.') header=true ;;
+            ''|'output * dpms on'|'output DSI-1 transform 270'|'input type:touch {'|'}') ;;
+            "exec /usr/bin/env sh -c '[ ! -x /opt/maxiems/current/helpers/maxiems-keyboard-controller ] || exec /opt/maxiems/current/helpers/maxiems-keyboard-controller'") keyboard=true ;;
+            *)
+                [[ "$line" =~ ^[[:space:]]*calibration_matrix[[:space:]]+0[[:space:]]+-1[[:space:]]+1[[:space:]]+1[[:space:]]+0[[:space:]]+0[[:space:]]*$ ]] || return 1
+                ;;
+        esac
+    done < "$sway_include"
+    [[ "$header" == true && "$keyboard" == true ]]
+}
+
 require_safe_directory_or_absent() {
     local path="$1"
     [[ ! -L "$path" && ( ! -e "$path" || -d "$path" ) ]] || \
@@ -233,6 +252,7 @@ if [[ -e "$sway_include" ]] && ! /usr/bin/cmp -s -- "$sway_source" "$sway_includ
     fi
     [[ -f "$sway_include" && ! -L "$sway_include" && \
         ( "$known_direct_launcher" == true || "$known_user_service_launcher" == true ) ]] || \
+        is_known_system_service_sway_include || \
         { echo 'Unknown Sway kiosk include; refusing to replace its launcher' >&2; exit 65; }
 fi
 if [[ -e "$sway_config" ]] && \

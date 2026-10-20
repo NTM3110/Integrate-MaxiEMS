@@ -10,11 +10,14 @@ Group=admin
 Environment=HOME=/home/admin
 WorkingDirectory=/home/admin
 ExecStart=/usr/bin/python3 /opt/maxiems/current/remote/usr/local/libexec/maxiems-kiosk-supervisor
+# Release migration: restart the managed browser with the tested Snap Xwayland path.
 Restart=on-failure
 RestartSec=3
 # Do not set NoNewPrivileges: Snap Chromium needs its launcher/user-namespace
 # privilege transition. The browser still runs as the unprivileged admin user.
-PrivateTmp=true
+# Snap Chromium reaches Sway's Xwayland socket at /tmp/.X11-unix.
+# A private /tmp hides that socket and prevents the browser from opening.
+PrivateTmp=false
 
 [Install]
 WantedBy=multi-user.target

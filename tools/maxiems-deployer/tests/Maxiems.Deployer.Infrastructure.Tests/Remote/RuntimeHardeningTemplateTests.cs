@@ -98,7 +98,7 @@ public sealed class RuntimeHardeningTemplateTests
         Assert.IsFalse(unit.Contains("User=root", StringComparison.Ordinal));
         Assert.IsFalse(unit.Contains("NoNewPrivileges=", StringComparison.Ordinal));
         StringAssert.Contains(unit, "Snap Chromium needs its launcher/user-namespace");
-        StringAssert.Contains(unit, "PrivateTmp=true");
+        StringAssert.Contains(unit, "PrivateTmp=false");
         StringAssert.Contains(unit, "[Install]\nWantedBy=multi-user.target");
         StringAssert.Contains(getty, "ExecStart=-/sbin/agetty --autologin admin --noclear %I $TERM");
         StringAssert.Contains(profile, "$(/usr/bin/id -un)\" = admin");
@@ -110,9 +110,10 @@ public sealed class RuntimeHardeningTemplateTests
         StringAssert.Contains(sway, "calibration_matrix 0 -1 1 1 0 0");
         Assert.IsFalse(sway.Contains("output DSI-1 transform 90", StringComparison.Ordinal));
         StringAssert.Contains(keyboardController,
-            "\"$keyboard\" --non-exclusive & keyboard_pid=$!");
+            "\"$keyboard\" --non-exclusive &");
         StringAssert.Contains(keyboardController,
-            "\"$keyboard\" --non-exclusive -l dialer & keyboard_pid=$!");
+            "\"$keyboard\" --non-exclusive -l dialer &");
+        StringAssert.Contains(keyboardController, "if stop_keyboard; then");
         StringAssert.Contains(keyboardHelper, "normal|dialer|hide");
         StringAssert.Contains(sudoers, "/usr/local/sbin/maxiems-keyboard normal");
         StringAssert.Contains(sudoers, "/usr/local/sbin/maxiems-keyboard dialer");

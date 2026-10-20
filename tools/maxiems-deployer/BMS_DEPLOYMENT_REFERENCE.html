@@ -1,0 +1,766 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tra cứu deployment BMS</title>
+<style>
+:root { color-scheme: light; --ink:#243446; --muted:#526578; --line:#dbe4eb; --blue:#175b94; --teal:#146b64; }
+* { box-sizing:border-box; }
+html { scroll-behavior:smooth; scroll-padding-top:24px; }
+body { margin:0; background:#f8fafc; color:var(--ink); font:16px/1.7 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; overflow-wrap:anywhere; }
+a { color:var(--blue); text-underline-offset:3px; }
+a:hover { color:var(--teal); }
+button,a,summary { -webkit-tap-highlight-color:transparent; }
+:focus-visible { outline:3px solid #5b9bd0; outline-offset:4px; }
+.skip { position:absolute; top:-100px; left:16px; background:white; padding:8px 16px; z-index:10; }
+.skip:focus { top:10px; }
+.page { max-width:1140px; margin:0 auto; padding:48px 32px 80px; display:grid; grid-template-columns:220px minmax(0,760px); gap:52px; align-items:start; }
+.page:has(.navigation[hidden]) { grid-template-columns:minmax(0,760px); justify-content:center; }
+.navigation { position:sticky; top:30px; max-height:calc(100vh - 60px); overflow:auto; padding-right:12px; font-size:14px; line-height:1.55; }
+.navigation-label { color:var(--muted); font-weight:650; margin:0 0 14px; }
+.toc ul { padding:0; list-style:none; margin:0; }
+.toc li { margin:0 0 9px; }
+.toc li ul { margin:9px 0 12px 12px; padding-left:12px; border-left:1px solid var(--line); font-size:13px; }
+.toc a { display:block; text-decoration:none; color:var(--muted); padding:2px 0; }
+.toc a:hover,.toc a[aria-current="location"] { color:var(--blue); }
+main { min-width:0; background:#fff; padding:0 0 24px; }
+body:has(main) { background:linear-gradient(90deg,#f8fafc,#fff 40%); }
+.subtitle { font-size:14px; color:var(--teal); margin:0 0 12px; }
+.subtitle:empty { display:none; }
+h1,h2,h3,h4 { color:#193c59; font-weight:650; line-height:1.35; }
+h1 { font-size:30px; letter-spacing:-.6px; margin:0 0 24px; }
+h2 { font-size:23px; margin:48px 0 16px; padding-top:20px; border-top:1px solid var(--line); }
+h3 { font-size:19px; margin:30px 0 12px; }
+h4 { font-size:17px; margin:24px 0 10px; }
+p { margin:0 0 18px; }
+ul,ol { padding-left:26px; margin:0 0 20px; }
+li { margin-bottom:8px; }
+li > p { margin-bottom:8px; }
+strong { font-weight:650; }
+code { font: .9em/1.55 ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace; background:#eef3f7; padding:2px 5px; border-radius:4px; }
+pre { position:relative; margin:16px 0 22px; padding:16px 18px; max-width:100%; overflow:auto; border:1px solid var(--line); border-radius:8px; background:#f5f8fb; line-height:1.6; overflow-wrap:normal; }
+pre code { background:none; padding:0; border-radius:0; font-size:14px; white-space:pre; }
+.code-tools { display:flex; justify-content:flex-end; margin:-8px 0 8px; position:sticky; left:0; }
+.copy { color:var(--blue); border:1px solid #cbd9e5; border-radius:5px; background:#fff; font:500 12px/1.5 system-ui,sans-serif; padding:5px 10px; cursor:pointer; min-width:68px; }
+.copy:hover { background:#edf5fc; }
+.command { margin:22px 0; border-left:3px solid #67a49a; padding-left:16px; }
+.command::before { content:attr(data-host); display:block; font-size:12px; font-weight:700; letter-spacing:.03em; color:var(--teal); margin-bottom:6px; }
+.command pre { margin:8px 0 12px; }
+blockquote { margin:22px 0; padding:12px 18px; border-left:3px solid #82a8c8; background:#f0f6fa; color:#35566f; }
+blockquote p:last-child { margin-bottom:0; }
+table { display:block; width:max-content; max-width:100%; overflow-x:auto; border-collapse:collapse; font-size:14px; margin:20px 0 26px; }
+th,td { padding:11px 14px; border:1px solid var(--line); text-align:left; vertical-align:top; min-width:100px; }
+th { background:#f0f5f9; font-weight:650; }
+td { background:white; }
+details { margin:24px 0; border:1px solid var(--line); border-radius:7px; padding:12px 18px; }
+summary { cursor:pointer; font-weight:600; color:var(--blue); }
+details[open] summary { margin-bottom:16px; }
+details > :last-child { margin-bottom:0; }
+img,svg,video { max-width:100%; height:auto; }
+hr { border:0; border-top:1px solid var(--line); margin:32px 0; }
+.footer { margin-top:48px; padding-top:16px; border-top:1px solid var(--line); color:var(--muted); font-size:12px; }
+@media(max-width:900px) {
+ .page { display:block; padding:28px 24px 48px; max-width:808px; }
+ .navigation { position:static; max-height:none; margin-bottom:28px; padding:0 0 20px; border-bottom:1px solid var(--line); }
+ .navigation .toc { max-height:220px; overflow:auto; }
+ body:has(main) { background:#fff; }
+ h1 { font-size:27px; }
+}
+@media(max-width:480px) {
+ .page { padding:24px 18px 40px; }
+ h1 { font-size:25px; }
+ h2 { font-size:21px; margin-top:36px; }
+ pre { padding:14px 12px; }
+ .command { padding-left:11px; }
+ th,td { padding:9px 11px; }
+}
+@media(prefers-reduced-motion:reduce) { html { scroll-behavior:auto; } }
+@media print {
+ @page { margin:18mm; }
+ body,body:has(main) { background:white; font-size:11pt; color:#111; }
+ .page { display:block; max-width:none; padding:0; }
+ .navigation,.skip,.code-tools,.footer { display:none; }
+ h1 { font-size:23pt; } h2 { font-size:17pt; break-after:avoid; } h3 { font-size:13pt; break-after:avoid; }
+ pre { white-space:pre-wrap; overflow:visible; break-inside:avoid; }
+ pre code { white-space:pre-wrap; overflow-wrap:anywhere; font-size:9pt; }
+ table { display:table; width:100%; font-size:9pt; }
+ th,td { min-width:0; }
+ a { color:inherit; }
+ .command,blockquote { break-inside:avoid; }
+}
+</style>
+</head>
+<body>
+<a class="skip" href="#content">Đến nội dung</a>
+<div class="page">
+<nav class="navigation" aria-label="Mục lục">
+<p class="navigation-label">Trong tài liệu này</p>
+<div class="toc">
+<ul>
+<li><a href="#1-khi-deploy-bao-loi-bat-au-tu-au">1. Khi deploy báo lỗi, bắt đầu từ đâu?</a></li>
+<li><a href="#2-laptop-va-thiet-bi-lam-nhung-viec-gi">2. Laptop và thiết bị làm những việc gì?</a></li>
+<li><a href="#3-tung-buoc-trong-terminal-lam-gi">3. Từng bước trong terminal làm gì?</a></li>
+<li><a href="#4-cac-file-nam-o-au">4. Các file nằm ở đâu?</a><ul>
+<li><a href="#tren-laptop">Trên laptop</a></li>
+<li><a href="#tren-thiet-bi">Trên thiết bị</a></li>
+</ul>
+</li>
+<li><a href="#5-mo-report-va-oc-ung-ket-qua-cuoi">5. Mở report và đọc đúng kết quả cuối</a></li>
+<li><a href="#6-kiem-tra-nhanh-thiet-bi-sau-mot-lan-deploy-loi">6. Kiểm tra nhanh thiết bị sau một lần deploy lỗi</a></li>
+<li><a href="#7-chon-nhom-loi-e-kiem-tra-sau-hon">7. Chọn nhóm lỗi để kiểm tra sâu hơn</a><ul>
+<li><a href="#ui-mo-uoc-nhung-bao-bms-backend-disconnected">UI mở được nhưng báo “BMS backend disconnected”</a></li>
+<li><a href="#kiosk-service-active-nhung-man-hinh-chua-co-chromium">Kiosk service active nhưng màn hình chưa có Chromium</a></li>
+<li><a href="#mode_not_gpio-trong-log-alarm">MODE_NOT_GPIO trong log alarm</a></li>
+<li><a href="#stagerelease-operation-begin-failed">StageRelease ... operation 'begin' failed</a></li>
+</ul>
+</li>
+<li><a href="#8-trace-tu-loi-terminal-ve-ung-source-code">8. Trace từ lỗi terminal về đúng source code</a></li>
+<li><a href="#9-khi-nao-dung-keep-failed-release">9. Khi nào dùng --keep-failed-release?</a></li>
+<li><a href="#10-gui-nhung-gi-e-nguoi-khac-ho-tro-trace">10. Gửi những gì để người khác hỗ trợ trace?</a></li>
+</ul>
+</div>
+
+</nav>
+<main id="content">
+<p class="subtitle">Chi tiết phase, đường dẫn, log và source code để tra cứu.</p>
+<h1 id="tra-cuu-deployment-bms">Tra cứu deployment BMS</h1>
+<p>Đây là phần tra cứu chi tiết. Nếu mới bắt đầu, đọc
+<a href="BMS_DEPLOYMENT_TROUBLESHOOTING_GUIDE.html">Giải thích deploy và cách tìm lỗi</a>
+trước. Các lệnh dưới đây ghi rõ chạy trên <strong>laptop</strong> hay <strong>thiết bị</strong>.</p>
+<ul>
+<li>Đang có lỗi trên terminal: bắt đầu ở mục <strong>1</strong>, sau đó mở report theo mục <strong>5</strong>.</li>
+<li>Muốn biết thiết bị đang chạy bản nào: dùng các lệnh ở mục <strong>6</strong>.</li>
+<li>Muốn hiểu toàn bộ quá trình: đọc mục <strong>2–4</strong>.</li>
+<li>Muốn tìm lỗi về source: đọc ví dụ ở mục <strong>8</strong>.</li>
+</ul>
+<p>Muốn build và deploy theo từng lệnh, dùng
+<a href="BMS_RELEASE_AND_DEPLOY_RUNBOOK.html">Hướng dẫn tạo release và deploy</a>.
+Muốn tra chi tiết kiến trúc, dùng
+<a href="BMS_DEPLOYMENT_ARCHITECTURE_AND_HANDOFF.md">Kiến trúc deployment</a>.</p>
+<h2 id="1-khi-deploy-bao-loi-bat-au-tu-au">1. Khi deploy báo lỗi, bắt đầu từ đâu?</h2>
+<p>Đọc theo thứ tự này:</p>
+<ol>
+<li>Tìm dòng đầu tiên có dạng <code>TênBước: Failed</code>.</li>
+<li>Trong dòng đó, tìm operation bị lỗi, ví dụ <code>runtime-config</code>, <code>stage</code>, <code>status</code>.</li>
+<li>Đọc thông báo cụ thể của operation. Một operation có thể trả nhiều dòng;
+   dòng đầu có thể chỉ là cảnh báo, còn nguyên nhân dừng nằm ở dòng sau.</li>
+<li>Đọc kết quả cuối: <code>Succeeded</code>, <code>RolledBack</code> hay <code>Failed</code>.</li>
+<li>Mở JSON/HTML report được in ở cuối terminal để lưu lại bằng chứng.</li>
+</ol>
+<p>Ví dụ lỗi vừa gặp:</p>
+<pre><code class="language-text">ActivateRelease: Failed Deployment helper operation 'runtime-config' failed with exit 65:
+Configuration file .../pppoe.service is marked executable. ... Proceeding anyway.
+nginx: configuration file ... test is successful
+Unknown Sway kiosk include; refusing to replace its launcher
+</code></pre>
+<p>Cách đọc:</p>
+<table>
+<thead>
+<tr>
+<th>Phần trong log</th>
+<th>Nghĩa là gì?</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>ActivateRelease</code></td>
+<td>Đang chuyển sang release mới và áp dụng cấu hình runtime.</td>
+</tr>
+<tr>
+<td><code>runtime-config</code></td>
+<td>Lệnh đang cài/cập nhật systemd, nginx và kiosk nếu chọn <code>managed</code>.</td>
+</tr>
+<tr>
+<td><code>exit 65</code></td>
+<td>Chương trình con kết thúc với lỗi. Phải đọc thông báo đi kèm để biết nguyên nhân; riêng con số này chưa đủ.</td>
+</tr>
+<tr>
+<td><code>pppoe.service ... Proceeding anyway</code></td>
+<td>Cảnh báo; chương trình tiếp tục chạy.</td>
+</tr>
+<tr>
+<td><code>nginx ... successful</code></td>
+<td>Kiểm tra cú pháp nginx đã đạt.</td>
+</tr>
+<tr>
+<td><code>Unknown Sway kiosk include...</code></td>
+<td>Helper không nhận diện được cấu hình Sway hiện có và dừng trước khi thay launcher. Đây là lỗi chặn lần deploy này.</td>
+</tr>
+</tbody>
+</table>
+<p>Trong trường hợp này, file Sway là cấu hình do release trước của MAXiEMS tạo ra.
+Installer thiếu nhánh nhận diện phiên bản system service đó. Đây là lỗi
+tương thích khi nâng cấp trong installer; không phải bạn nhập sai cấu hình.</p>
+<p>Sau lỗi gốc, terminal còn in nhiều dòng <code>FailureDiagnostics</code>. Đó là thông tin
+thu thập để kiểm tra thiết bị. Một lỗi xuất hiện trong block này có thể đã có
+từ trước và không phải nguyên nhân làm deploy dừng.</p>
+<h2 id="2-laptop-va-thiet-bi-lam-nhung-viec-gi">2. Laptop và thiết bị làm những việc gì?</h2>
+<p>Trên laptop có ba thành phần:</p>
+<ul>
+<li><strong>Source code</strong>: nơi sửa frontend, backend, helper và installer.</li>
+<li><strong>Release folder</strong>: gói đã build, chứa <code>install.sh</code>, <code>maxiems-deployer</code>,
+  <code>payload.zip</code>, checksum và <code>release.txt</code>.</li>
+<li><strong>Deployer</strong>: chương trình điều phối quá trình cài đặt, in progress và ghi report.</li>
+</ul>
+<p>Trên thiết bị có chương trình BMS đang chạy, cấu hình đang dùng, database và
+các helper thực hiện việc cài đặt với quyền root.</p>
+<pre><code class="language-text">LAPTOP                                      THIẾT BỊ
+
+./install.sh ssh
+    │ kiểm tra checksum của release
+    ▼
+maxiems-deployer
+    │ kết nối SSH bằng user admin
+    │ chuẩn bị tài khoản maxiems-deploy
+    │ kết nối lại bằng deploy key
+    ├──────────────────────────────────────► helper cài đặt
+    │ gửi payload.zip                         │ kiểm tra gói
+    │                                         │ tạo release directory
+    │                                         │ đổi /opt/maxiems/current
+    │                                         │ cấu hình và restart service
+    │ kiểm tra API/service                    │
+    ◄─────────────────────────────────────────┘
+    │
+    └─ ghi JSON/HTML report trên laptop
+</code></pre>
+<p><code>./install.sh local</code> chạy từ folder đã copy lên thiết bị. Script chuẩn bị
+bootstrap SSH loopback tạm rồi gọi cùng deployment engine trên chính thiết bị;
+vì thế thứ tự phase, migration, health check và rollback vẫn dùng chung.
+Report của local mode nằm trên máy chạy installer, không nằm trên laptop.</p>
+<p>Ba thông tin được hỏi ở terminal phục vụ ba việc khác nhau:</p>
+<table>
+<thead>
+<tr>
+<th>Prompt</th>
+<th>Dùng để làm gì?</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Bootstrap SSH / sudo password</code></td>
+<td>Đăng nhập bằng user bootstrap, thường là <code>admin</code>, và chạy bước chuẩn bị cần sudo.</td>
+</tr>
+<tr>
+<td><code>SSH private-key passphrase</code></td>
+<td>Mở khóa private key trên máy chạy deployer để kết nối bằng key.</td>
+</tr>
+<tr>
+<td><code>OpenEMS management password</code></td>
+<td>Đăng nhập API quản trị OpenEMS để kiểm tra và cập nhật component. Đây là credential khác với BMS UI.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="3-tung-buoc-trong-terminal-lam-gi">3. Từng bước trong terminal làm gì?</h2>
+<p><code>Running</code> nghĩa là bước đang thực hiện. <code>Passed</code> chỉ xác nhận bước đó đạt,
+chưa xác nhận toàn bộ deployment thành công.</p>
+<table>
+<thead>
+<tr>
+<th>Thứ tự</th>
+<th>Phase</th>
+<th>Công việc</th>
+<th>Nếu fail, kiểm tra trước</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td><code>ValidateInput</code></td>
+<td>Kiểm tra input và compatibility của payload/component manifest. <code>install.sh</code> còn kiểm checksum trước khi gọi CLI.</td>
+<td>Path file, <code>.pub</code> cạnh key, checksum, CLI có tương thích payload không.</td>
+</tr>
+<tr>
+<td>2</td>
+<td><code>ConnectBootstrap</code></td>
+<td>SSH vào thiết bị bằng user đã truyền qua <code>--user</code>.</td>
+<td>IP, port SSH, user, mật khẩu/key, host trust.</td>
+</tr>
+<tr>
+<td>3</td>
+<td><code>Preflight</code></td>
+<td>Kiểm tra điều kiện thiết bị như Ubuntu, architecture và các xung đột được policy kiểm tra. Sai lệch đồng hồ hiện là warning.</td>
+<td>Thông báo <code>Target preflight failed: ...</code> và từng issue cụ thể.</td>
+</tr>
+<tr>
+<td>4</td>
+<td><code>ProvisionIdentity</code></td>
+<td>Cài helper/sudoers, chuẩn bị user <code>maxiems-deploy</code>, cài public key cho các bước sau.</td>
+<td>Quyền sudo của bootstrap user, file helper và sudoers.</td>
+</tr>
+<tr>
+<td>5</td>
+<td><code>ReconnectRestricted</code></td>
+<td>Kết nối lại bằng user <code>maxiems-deploy</code> và private key đã cung cấp.</td>
+<td>Key có khớp <code>.pub</code>, passphrase và trạng thái tài khoản deploy.</td>
+</tr>
+<tr>
+<td>6</td>
+<td><code>InstallPrerequisites</code></td>
+<td>Cài các dependency cần thiết từ gói offline theo policy hiện tại.</td>
+<td>Log APT/dpkg, package cache, architecture và dung lượng.</td>
+</tr>
+<tr>
+<td>7</td>
+<td><code>StageRelease</code></td>
+<td>Mở transaction, snapshot trạng thái cần phục hồi, upload và kiểm tra payload trên thiết bị.</td>
+<td>Operation <code>begin</code> hay <code>stage</code> bị lỗi; transaction cũ còn mở, truyền file, hash, dung lượng.</td>
+</tr>
+<tr>
+<td>8</td>
+<td><code>VerifyRemotePayload</code></td>
+<td>Báo hoàn tất kiểm tra remote; phần kiểm tra thực tế đã nằm trong <code>stage</code> hoặc xác minh release hiện hữu khi redeploy.</td>
+<td>Đọc lỗi ở <code>StageRelease</code> nếu quá trình kiểm tra gói dừng tại đó.</td>
+</tr>
+<tr>
+<td>9</td>
+<td><code>ActivateRelease</code></td>
+<td>Chuyển <code>current</code>, áp dụng runtime config, kiosk, bootstrap OpenEMS và BMS setup.</td>
+<td>Operation cụ thể: <code>activate</code>, <code>runtime-config</code>, <code>bootstrap-config</code>, <code>bms-setup</code>.</td>
+</tr>
+<tr>
+<td>10</td>
+<td><code>StartServices</code></td>
+<td>Restart Edge và reload nginx.</td>
+<td><code>systemctl status</code>, <code>journalctl</code>, <code>nginx -t</code>.</td>
+</tr>
+<tr>
+<td>11</td>
+<td><code>ConfigureTailscale</code></td>
+<td>Xử lý cấu hình Tailscale theo request. Có thể không cần thay đổi gì.</td>
+<td>Lỗi Tailscale nếu request có sử dụng tính năng này.</td>
+</tr>
+<tr>
+<td>12</td>
+<td><code>ReconcileComponents</code></td>
+<td>Đăng nhập OpenEMS, áp dụng component properties được manifest quản lý và đọc lại để xác minh.</td>
+<td>Management password, API, component ID/factory và property gây lỗi.</td>
+</tr>
+<tr>
+<td>13</td>
+<td><code>HealthCheck</code></td>
+<td>Kiểm tra runtime, UI, BMS readiness, OpenEMS API; kiểm tra bổ sung khi request yêu cầu. Nếu đạt, commit transaction.</td>
+<td>Operation/probe nào fail, service, listener, API authentication, schema readiness.</td>
+</tr>
+</tbody>
+</table>
+<p>Một số kiểm tra file, host fingerprint và lời nhắc mật khẩu diễn ra trước khi
+dòng <code>ValidateInput: Running</code> xuất hiện. Nếu CLI dừng sớm, đọc lỗi terminal;
+không phải mọi lỗi sớm đều đã có report deployment.</p>
+<p><strong>Đổi <code>current</code> chưa có nghĩa Java mới đã chạy.</strong> Trong <code>ActivateRelease</code>,
+symlink có thể đã trỏ bản mới nhưng process Java cũ chỉ được restart ở
+<code>StartServices</code>. Vì vậy khi fail trong <code>ActivateRelease</code>, log batch của Java
+đang chạy không chứng minh release mới hoạt động được.</p>
+<p><strong>HealthCheck đạt cũng chưa chứng minh màn hình đã mở Chromium hoặc touch đúng.</strong>
+Những phần này cần kiểm tra process và màn hình thực tế ở mục 7.</p>
+<h2 id="4-cac-file-nam-o-au">4. Các file nằm ở đâu?</h2>
+<h3 id="tren-laptop">Trên laptop</h3>
+<pre><code class="language-text">Integrate-MaxiEMS/tools/maxiems-deployer/
+├── src/                     C# deployment engine
+├── remote/                  helper, unit và template đưa vào payload
+├── release/install.sh       source của entrypoint installer
+└── artifacts/&lt;release&gt;/
+    ├── install.sh
+    ├── maxiems-deployer
+    ├── payload.zip
+    ├── payload.zip.sha256
+    ├── payload.zip.manifest.json
+    ├── SHA256SUMS
+    └── release.txt
+
+~/.local/share/maxiems-deployer/reports/
+├── deployment-&lt;id&gt;.json
+└── deployment-&lt;id&gt;.html
+</code></pre>
+<p>Nếu có đặt <code>XDG_DATA_HOME</code>, report nằm trong
+<code>$XDG_DATA_HOME/maxiems-deployer/reports</code>. Đường dẫn CLI in ở cuối là đường
+dẫn cần dùng cho chính lần chạy đó.</p>
+<h3 id="tren-thiet-bi">Trên thiết bị</h3>
+<table>
+<thead>
+<tr>
+<th>Path</th>
+<th>Nội dung và ý nghĩa</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>/opt/maxiems/releases/&lt;release-id&gt;/</code></td>
+<td>Nội dung của một release đã giải nén và kiểm tra.</td>
+</tr>
+<tr>
+<td><code>/opt/maxiems/current</code></td>
+<td>Symlink trỏ release đang được chọn.</td>
+</tr>
+<tr>
+<td><code>/opt/maxiems/current/release.txt</code></td>
+<td>Release ID, thời gian build UTC, Git revision, payloadHash.</td>
+</tr>
+<tr>
+<td><code>/opt/maxiems/current/edge/openems.jar</code></td>
+<td>Executable backend của release.</td>
+</tr>
+<tr>
+<td><code>/opt/maxiems/current/ui/</code></td>
+<td>Frontend static của release.</td>
+</tr>
+<tr>
+<td><code>/var/lib/maxiems/shared/config/</code></td>
+<td>ConfigAdmin đang dùng, được giữ qua các release.</td>
+</tr>
+<tr>
+<td><code>/etc/systemd/system/maxiems-edge.service</code></td>
+<td>Unit khởi động backend.</td>
+</tr>
+<tr>
+<td><code>/etc/systemd/system/maxiems-kiosk.service</code></td>
+<td>System service quản lý Chromium, process chạy bằng user <code>admin</code>.</td>
+</tr>
+<tr>
+<td><code>/etc/nginx/sites-available/maxiems</code></td>
+<td>Cấu hình web server và proxy WebSocket.</td>
+</tr>
+<tr>
+<td><code>/home/admin/.config/sway/config.d/maxiems-kiosk.conf</code></td>
+<td>Cấu hình Sway do installer kiosk quản lý.</td>
+</tr>
+<tr>
+<td><code>/usr/local/libexec/maxiems-deploy-helper</code></td>
+<td>Entry point deployment gọi các operation được cho phép.</td>
+</tr>
+<tr>
+<td><code>/usr/local/libexec/maxiems-deploy-ops</code></td>
+<td>Triển khai transaction và gọi các helper con.</td>
+</tr>
+<tr>
+<td><code>/usr/local/libexec/maxiems-kiosk-ops</code></td>
+<td>Kiểm tra/cài/cập nhật các asset kiosk.</td>
+</tr>
+<tr>
+<td><code>/usr/local/sbin/</code></td>
+<td>Entry point runtime như time, network, GPIO helper.</td>
+</tr>
+<tr>
+<td><code>/var/lib/maxiems/state/deployments/&lt;release-id&gt;/</code></td>
+<td>Trạng thái và snapshot của deployment transaction.</td>
+</tr>
+<tr>
+<td><code>/run/maxiems-deploy-transaction/id</code></td>
+<td>Release ID của transaction đang mở, nếu có.</td>
+</tr>
+</tbody>
+</table>
+<p>Database và shared config không nằm trong frontend build hoặc trong executable
+JAR. Đổi release không có nghĩa tạo lại toàn bộ dữ liệu vận hành.</p>
+<h2 id="5-mo-report-va-oc-ung-ket-qua-cuoi">5. Mở report và đọc đúng kết quả cuối</h2>
+<p><strong>Chạy trên laptop.</strong> Dùng đường dẫn ở cuối log. Đây là ví dụ report lỗi Sway:</p>
+<pre><code class="language-bash">export REPORT=&quot;$HOME/.local/share/maxiems-deployer/reports/deployment-275a39ea51fa4ae6acfa4373c1cf5a68.json&quot;
+xdg-open &quot;${REPORT%.json}.html&quot;
+</code></pre>
+<p>Đọc phần quan trọng ngay trong terminal, nếu laptop có <code>jq</code>:</p>
+<pre><code class="language-bash">jq '{deploymentId, releaseId: .releaseId.value, finalState, rollback}' &quot;$REPORT&quot;
+jq -r '.phases[] | select(.outcome == &quot;failed&quot;) |
+  &quot;Phase: \(.phase)\nTime: \(.startedAt)\nError: \(.operatorMessage)\n&quot;' &quot;$REPORT&quot;
+</code></pre>
+<p>Report dùng <code>activateRelease</code>, terminal hiển thị <code>ActivateRelease</code>; đó là cùng
+một phase. <code>deploymentId</code> là ID <strong>lần chạy</strong>, còn <code>releaseId</code> là ID <strong>gói được
+triển khai</strong>. Chạy lại cùng gói có thể tạo deployment ID khác.</p>
+<table>
+<thead>
+<tr>
+<th>Kết quả</th>
+<th>Bạn nên hiểu thế nào?</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Succeeded</code> / JSON <code>succeeded</code></td>
+<td>Các kiểm tra yêu cầu đã đạt và transaction được commit.</td>
+</tr>
+<tr>
+<td><code>RolledBack</code> / JSON <code>rolledBack</code></td>
+<td>Bản mới không được chấp nhận; deployer báo đã phục hồi trạng thái được quản lý. Đọc <code>rollback.priorReleaseId</code> và <code>priorReleaseRestored</code>.</td>
+</tr>
+<tr>
+<td><code>Failed</code> / JSON <code>failed</code></td>
+<td>Chưa thể kết luận thiết bị đang chạy bản nào. Có thể fail trước transaction, rollback không hoàn tất, hoặc cố ý giữ bản lỗi để inspect. Đọc report và kiểm tra <code>current</code>.</td>
+</tr>
+</tbody>
+</table>
+<p>Trong report lỗi Sway:</p>
+<pre><code class="language-text">releaseId:            20261019070659-b12b5f653ded
+finalState:           rolledBack
+priorReleaseRestored: true
+priorReleaseId:       20261019022028-2c8b51363b12
+</code></pre>
+<p>Nghĩa là deploy thử bản <code>...070659...</code> thất bại, rồi phục hồi bản <code>...022028...</code>.
+Tên folder build trên laptop không đủ để biết target đang chạy bản nào.</p>
+<p>Rollback chỉ phục hồi các trạng thái mà transaction quản lý. Nó không phải
+snapshot toàn bộ hệ điều hành: bootstrap helper/key, package đã cài và schema
+migration database không được hiểu là sẽ quay ngược toàn bộ. Schema migration
+hiện là forward-only; rollback không drop database để quay về schema cũ.</p>
+<h2 id="6-kiem-tra-nhanh-thiet-bi-sau-mot-lan-deploy-loi">6. Kiểm tra nhanh thiết bị sau một lần deploy lỗi</h2>
+<p><strong>Từ laptop</strong>, đăng nhập:</p>
+<pre><code class="language-bash">ssh admin@192.168.4.127
+</code></pre>
+<p><strong>Các lệnh tiếp theo chạy trên thiết bị.</strong></p>
+<p>Xem release đang được chọn và thời gian thiết bị:</p>
+<pre><code class="language-bash">readlink -f /opt/maxiems/current
+cat /opt/maxiems/current/release.txt
+date -Is
+</code></pre>
+<p>Xem backend có chạy và được khởi động lúc nào:</p>
+<pre><code class="language-bash">sudo systemctl status maxiems-edge.service --no-pager --full
+sudo systemctl show maxiems-edge.service -p MainPID -p ActiveEnterTimestamp -p ExecStart
+sudo journalctl -u maxiems-edge.service -n 100 --no-pager
+</code></pre>
+<p><code>active (running)</code> chỉ nói process đang sống. API hoặc một bundle BMS bên trong
+Java vẫn có thể chưa sẵn sàng. Đọc lỗi cụ thể trong journal và kết quả API probe.</p>
+<p>Thu thập bộ chẩn đoán giống deployer:</p>
+<pre><code class="language-bash">sudo /usr/local/libexec/maxiems-deploy-helper diagnostics
+</code></pre>
+<p>Lệnh này chỉ đọc trạng thái Edge, journal gần nhất và listener. Nó không restart
+service hoặc chạy lại deployment.</p>
+<p>Nếu cần xem đúng khoảng thời gian lỗi Sway trong ví dụ:</p>
+<pre><code class="language-bash">sudo journalctl -u maxiems-edge.service \
+  --since '2026-10-19 07:10:00 UTC' \
+  --until '2026-10-19 07:13:00 UTC' --no-pager
+</code></pre>
+<p>Log CLI dùng <code>+00:00</code>, trong khi journal thiết bị có thể hiển thị <code>+07:00</code>.
+<code>07:11 UTC</code> và <code>14:11 +07:00</code> là cùng thời điểm.</p>
+<h2 id="7-chon-nhom-loi-e-kiem-tra-sau-hon">7. Chọn nhóm lỗi để kiểm tra sâu hơn</h2>
+<h3 id="ui-mo-uoc-nhung-bao-bms-backend-disconnected">UI mở được nhưng báo “BMS backend disconnected”</h3>
+<p>Frontend static và API là hai phần khác nhau. Với cấu hình hiện tại:</p>
+<pre><code class="language-text">Browser → http://IP:80 → nginx → UI static
+Browser → ws://IP/websocket → nginx → 127.0.0.1:8085 → BMS API
+</code></pre>
+<p><strong>Trên thiết bị:</strong></p>
+<pre><code class="language-bash">sudo systemctl status nginx maxiems-edge.service --no-pager
+sudo nginx -t
+sudo ss -ltnp | grep -E ':(80|8080|8084|8085|502|1502)([[:space:]]|$)'
+curl -sS -o /dev/null -w 'UI HTTP status: %{http_code}\n' http://127.0.0.1/
+sudo tail -n 60 /var/log/nginx/error.log
+sudo journalctl -u maxiems-edge.service -n 100 --no-pager
+</code></pre>
+<table>
+<thead>
+<tr>
+<th>Cổng</th>
+<th>Vai trò</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>80</td>
+<td>nginx phục vụ UI và proxy <code>/websocket</code>.</td>
+</tr>
+<tr>
+<td>8080</td>
+<td>Felix Web Console.</td>
+</tr>
+<tr>
+<td>8085</td>
+<td>BMS WebSocket API.</td>
+</tr>
+<tr>
+<td>8084</td>
+<td>Management REST/JSON-RPC, chỉ bind loopback.</td>
+</tr>
+<tr>
+<td>502 hoặc 1502</td>
+<td>Modbus Server khi đã được bật và cấu hình dùng cổng đó. Không phải hai cổng luôn cùng mở.</td>
+</tr>
+</tbody>
+</table>
+<p>UI HTTP <code>200</code> chỉ xác nhận trang static trả về. Nó không xác nhận đăng nhập
+WebSocket. Nếu <code>8085</code> không có listener, xem Edge; nếu có nhưng browser không
+kết nối, xem nginx proxy và lỗi WebSocket trong browser.</p>
+<h3 id="kiosk-service-active-nhung-man-hinh-chua-co-chromium">Kiosk service active nhưng màn hình chưa có Chromium</h3>
+<p>System service chạy Python supervisor. Supervisor có thể đang chờ Sway session
+hoặc trang BMS; trạng thái <code>active</code> chưa chứng minh Chromium đã mở.</p>
+<p><strong>Trên thiết bị:</strong></p>
+<pre><code class="language-bash">sudo systemctl status maxiems-kiosk.service getty@tty1.service --no-pager --full
+sudo journalctl -u maxiems-kiosk.service -n 100 --no-pager
+pgrep -a -u admin -f 'sway|chromium|maxiems-keyboard-controller|wvkbd-mobintl'
+cat /home/admin/.config/sway/config.d/maxiems-kiosk.conf
+</code></pre>
+<p>Kiểm tra theo thứ tự: local login → Sway → Chromium → trang BMS → bàn phím.
+Dừng ở bước đầu tiên chưa hoạt động để tìm log tương ứng.</p>
+<p>Với kiosk system service hiện tại, dùng <code>sudo systemctl status
+maxiems-kiosk.service</code>. Lệnh <code>systemctl --user ...</code> kiểm tra một namespace
+khác và có thể chỉ thấy unit cũ hoặc báo không có unit.</p>
+<h3 id="mode_not_gpio-trong-log-alarm"><code>MODE_NOT_GPIO</code> trong log alarm</h3>
+<p>Backend đang yêu cầu ghi alarm ra IO nhưng GPIO helper đọc lại mode hiện tại
+và trả rằng cổng chưa ở mode GPIO. Xem mode trong Maintenance → GPIO Alarm và
+việc cổng có đang dùng cho UART hay không trước khi đổi mode.</p>
+<p>Lỗi này không đồng nghĩa TA/TC ngừng được đọc. Trong log Sway vừa rồi,
+<code>success=111 failed=0</code> và <code>snapshot published</code> cho thấy dữ liệu vẫn được thu
+thập, còn ghi alarm ra IO không được xác nhận. Không tự đổi UART sang GPIO chỉ
+vì nhìn thấy dòng lỗi, vì thiết bị có thể đang dùng UART đó.</p>
+<h3 id="stagerelease-operation-begin-failed"><code>StageRelease ... operation 'begin' failed</code></h3>
+<p>Có thể còn một transaction mở từ lần giữ release lỗi để inspect. <strong>Trên thiết bị:</strong></p>
+<pre><code class="language-bash">sudo cat /run/maxiems-deploy-transaction/id
+</code></pre>
+<p>Nếu file không có, nguyên nhân cần được tìm trong thông báo <code>begin</code> và report;
+không tự kết luận đây luôn là lỗi lock.</p>
+<p>Nếu có, lấy đúng ID đó, đối chiếu report trước rồi kiểm tra:</p>
+<pre><code class="language-bash">export FAILED_RELEASE='ID_LAY_TU_FILE_VA_REPORT'
+sudo /usr/local/libexec/maxiems-deploy-helper transaction-status &quot;$FAILED_RELEASE&quot;
+</code></pre>
+<p>Nếu đó là transaction bạn giữ lại để inspect và đã quyết định quay về bản cũ,
+lệnh sau <strong>thay đổi trạng thái thiết bị</strong>:</p>
+<pre><code class="language-bash">cd /
+sudo /usr/local/libexec/maxiems-deploy-helper rollback &quot;$FAILED_RELEASE&quot;
+readlink -f /opt/maxiems/current
+</code></pre>
+<p>Không xóa lock bằng tay hoặc chỉ đổi symlink <code>current</code>: cách đó bỏ qua việc
+phục hồi service/config nằm trong transaction.</p>
+<p>Rollback thủ công bằng helper chỉ phục hồi release, service và các file đã
+được helper snapshot. Nó không gọi bước restore/verify component qua OpenEMS
+API của C# recovery. Nếu lần deploy đã đổi component ở <code>ReconcileComponents</code>,
+cần kiểm tra riêng cấu hình component đó sau rollback thủ công.</p>
+<h2 id="8-trace-tu-loi-terminal-ve-ung-source-code">8. Trace từ lỗi terminal về đúng source code</h2>
+<p>Bạn chỉ cần phần này khi muốn biết chính xác lệnh nào phát ra lỗi.</p>
+<p>Ví dụ Sway có đường đi như sau:</p>
+<pre><code class="language-text">DeploymentEngine.cs: ActivateRelease
+    → RunAsync(&quot;runtime-config&quot;, [&quot;managed&quot;])
+    → sudo /usr/local/libexec/maxiems-deploy-helper runtime-config managed
+    → maxiems-deploy-ops: nhánh runtime-config
+        ├─ gọi maxiems-runtime-config-ops: systemd/nginx
+        └─ gọi maxiems-kiosk-ops: kiểm tra Sway include
+    → exit 65 + &quot;Unknown Sway kiosk include...&quot;
+    → CLI đánh dấu ActivateRelease Failed
+    → lấy FailureDiagnostics
+    → rollback + ghi report
+</code></pre>
+<p><strong>Trên laptop</strong>, tìm nguyên văn dòng lỗi trong source:</p>
+<pre><code class="language-bash">cd /home/shou/Documents/ATEnergy/MergeOpenems/Integrate-MaxiEMS/tools/maxiems-deployer
+rg -n -F 'Unknown Sway kiosk include' remote src
+rg -n -F 'runtime-config' remote/usr/local/libexec src/Maxiems.Deployer.Infrastructure/Deployment
+</code></pre>
+<table>
+<thead>
+<tr>
+<th>Muốn tìm gì?</th>
+<th>File source để bắt đầu</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Thứ tự phase, activate/start/health/failure</td>
+<td><code>src/Maxiems.Deployer.Infrastructure/Deployment/DeploymentEngine.cs</code></td>
+</tr>
+<tr>
+<td>Kết nối SSH và bootstrap</td>
+<td><code>src/Maxiems.Deployer.Infrastructure/Deployment/SshBootstrapSession.cs</code></td>
+</tr>
+<tr>
+<td>CLI option, default kiosk mode</td>
+<td><code>src/Maxiems.Deployer.Cli/CliOptions.cs</code></td>
+</tr>
+<tr>
+<td>Helper operation nào được chấp nhận</td>
+<td><code>remote/usr/local/libexec/maxiems-deploy-helper</code></td>
+</tr>
+<tr>
+<td><code>begin</code>, <code>stage</code>, <code>activate</code>, <code>rollback</code></td>
+<td><code>remote/usr/local/libexec/maxiems-deploy-ops</code></td>
+</tr>
+<tr>
+<td>Runtime unit/nginx</td>
+<td><code>remote/usr/local/libexec/maxiems-runtime-config-ops</code></td>
+</tr>
+<tr>
+<td>Sway/kiosk upgrade</td>
+<td><code>remote/usr/local/libexec/maxiems-kiosk-ops</code></td>
+</tr>
+<tr>
+<td>BMS database/profile bootstrap</td>
+<td><code>remote/usr/local/libexec/maxiems-bms-setup</code></td>
+</tr>
+<tr>
+<td>Restore và xác minh sau lỗi</td>
+<td><code>src/Maxiems.Deployer.Infrastructure/Deployment/DeploymentFailureRecovery.cs</code></td>
+</tr>
+</tbody>
+</table>
+<p><strong>Source vừa sửa có thể khác payload đã build.</strong> Deployer lấy helper từ ZIP
+được truyền vào. Sửa file trong repository không làm <code>payload.zip</code> cũ thay đổi.</p>
+<p>Kiểm tra một file nhỏ ngay trong gói đã deploy; không cần giải nén backend JAR:</p>
+<pre><code class="language-bash">export RELEASE_DIR='/duong/dan/toi/folder/release-can-kiem-tra'
+cat &quot;$RELEASE_DIR/release.txt&quot;
+unzip -p &quot;$RELEASE_DIR/payload.zip&quot; remote/usr/local/libexec/maxiems-kiosk-ops |
+  grep -n -F 'Unknown Sway kiosk include'
+unzip -p &quot;$RELEASE_DIR/payload.zip&quot; remote/etc/sway/maxiems-kiosk.conf
+</code></pre>
+<p>Đối chiếu với file thực tế <strong>trên thiết bị</strong>:</p>
+<pre><code class="language-bash">sudo cat /home/admin/.config/sway/config.d/maxiems-kiosk.conf
+sudo grep -n -F 'Unknown Sway kiosk include' /usr/local/libexec/maxiems-kiosk-ops
+</code></pre>
+<p>Helper bootstrap dưới <code>/usr/local/libexec</code> có thể đã được cập nhật trước khi
+release bị rollback. Vì vậy cần đọc cả helper đã cài và release ID; không suy
+ra phiên bản helper chỉ từ <code>/opt/maxiems/current</code>.</p>
+<h2 id="9-khi-nao-dung-keep-failed-release">9. Khi nào dùng <code>--keep-failed-release</code>?</h2>
+<p>Dùng khi cần giữ bản mới để kiểm tra <strong>lỗi HealthCheck</strong>. Khi điều kiện giữ
+release được thỏa mãn, CLI kết thúc <code>Failed</code>, bản mới vẫn active và transaction
+còn mở. Sau khi inspect, rollback transaction đó trước deploy lần tiếp theo.</p>
+<p>Option này không bỏ qua mọi rollback. Nó không giữ bản bị lỗi tại
+<code>ActivateRelease</code>, nên không giải quyết lỗi Sway trong ví dụ.</p>
+<p><code>--kiosk preserve</code> có nghĩa installer giữ kiosk do thiết bị tự quản lý.
+Nó không phải cách sửa mặc định cho lỗi nâng cấp kiosk MAXiEMS; trường hợp
+installer không nhận diện asset của chính release cũ cần sửa compatibility.</p>
+<h2 id="10-gui-nhung-gi-e-nguoi-khac-ho-tro-trace">10. Gửi những gì để người khác hỗ trợ trace?</h2>
+<p>Bạn chỉ cần gửi:</p>
+<ol>
+<li>Lệnh deploy đã chạy và <code>release.txt</code> của gói đó.</li>
+<li>Dòng <code>Phase: Failed</code> cùng toàn bộ thông báo operation đi kèm.</li>
+<li>Block <code>FailureDiagnostics</code>, kết quả cuối và JSON report.</li>
+<li>Kết quả <code>readlink -f /opt/maxiems/current</code> trên thiết bị sau khi deploy kết thúc.</li>
+<li>Nếu lỗi liên quan màn hình: kiosk journal và nội dung Sway include.</li>
+</ol>
+<p>Không cần gửi private key, mật khẩu hoặc file chứa database credentials.
+Report đã có cơ chế che secret; vẫn kiểm tra nội dung trước khi chia sẻ ngoài nhóm.</p>
+<p>Tài liệu được đối chiếu với deployment engine hiện tại và report
+<code>deployment-275a39ea51fa4ae6acfa4373c1cf5a68</code> ngày 2026-10-19.</p>
+<footer class="footer">Tài liệu đọc offline · Các lệnh chỉ chạy khi bạn tự thực hiện trong terminal.</footer>
+</main>
+</div>
+<script>
+document.querySelectorAll('pre > code').forEach(code => {
+ const tools = document.createElement('div'); tools.className = 'code-tools';
+ const button = document.createElement('button'); button.className = 'copy'; button.type = 'button';
+ button.textContent = 'Sao chép'; button.setAttribute('aria-label', 'Sao chép đoạn mã'); button.setAttribute('aria-live', 'polite');
+ tools.append(button); code.parentElement.prepend(tools);
+ button.addEventListener('click', async () => {
+  const text = code.textContent;
+  try {
+   if (navigator.clipboard && window.isSecureContext) await navigator.clipboard.writeText(text);
+   else {
+    const area = document.createElement('textarea'); area.value = text; area.style.position = 'fixed'; area.style.opacity = '0';
+    document.body.append(area); area.select(); const copied = document.execCommand('copy'); area.remove(); button.focus();
+    if (!copied) throw new Error('copy failed');
+   }
+   button.textContent = 'Đã chép';
+  } catch { button.textContent = 'Chọn và chép'; }
+  setTimeout(() => { button.textContent = 'Sao chép'; }, 2200);
+ });
+});
+const tocLinks = [...document.querySelectorAll('.toc a')];
+if (!tocLinks.length) document.querySelector('.navigation').hidden = true;
+if ('IntersectionObserver' in window) {
+ const observer = new IntersectionObserver(entries => {
+  const visible = entries.find(entry => entry.isIntersecting);
+  if (!visible) return;
+  tocLinks.forEach(link => {
+   if (decodeURIComponent(link.hash.slice(1)) === visible.target.id) link.setAttribute('aria-current', 'location');
+   else link.removeAttribute('aria-current');
+  });
+ }, { rootMargin:'-5% 0px -65% 0px' });
+ document.querySelectorAll('main h2[id],main h3[id]').forEach(heading => observer.observe(heading));
+}
+let foldedForPrint = [];
+window.addEventListener('beforeprint', () => { foldedForPrint = [...document.querySelectorAll('details:not([open])')]; foldedForPrint.forEach(item => item.open = true); });
+window.addEventListener('afterprint', () => { foldedForPrint.forEach(item => item.open = false); });
+</script>
+</body>
+</html>

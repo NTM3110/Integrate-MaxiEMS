@@ -23,3 +23,7 @@ if [[ -f payload.zip.manifest.json ]]; then
 fi
 # Empty runtime location proves the self-contained executable does not use a system SDK/runtime.
 DOTNET_ROOT=/nonexistent DOTNET_ROOT_X64=/nonexistent DOTNET_MULTILEVEL_LOOKUP=0 ./maxiems-deployer --help
+if [[ "$mode" == full-release ]]; then
+    DOTNET_ROOT=/nonexistent DOTNET_ROOT_X64=/nonexistent DOTNET_MULTILEVEL_LOOKUP=0 \
+        ./maxiems-deployer verify-payload ./payload.zip
+fi

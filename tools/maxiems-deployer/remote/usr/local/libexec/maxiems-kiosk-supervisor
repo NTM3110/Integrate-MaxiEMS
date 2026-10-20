@@ -15,10 +15,11 @@ import urllib.request
 URL = "http://localhost:80"
 PROBE_URL = "http://127.0.0.1:80/"
 WAYLAND_NAME = re.compile(r"wayland-[0-9]+")
+X11_NAME = re.compile(r"X[0-9]+")
 CHROMIUM = next((path for path in ("/snap/bin/chromium", "/usr/bin/chromium", "/usr/bin/chromium-browser")
                  if os.access(path, os.X_OK)), None)
 child = None
-child_wayland = None
+child_display = None
 stopping = False
 
 
@@ -64,8 +65,30 @@ def discover_wayland(runtime_base="/run/user"):
     return str(runtime), display
 
 
+def discover_x11(socket_dir="/tmp/.X11-unix"):
+    """Return an Xwayland display backed by a socket owned by this user."""
+    candidates = []
+    try:
+        with os.scandir(socket_dir) as entries:
+            for entry in entries:
+                if X11_NAME.fullmatch(entry.name) is None:
+                    continue
+                try:
+                    entry_stat = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if stat.S_ISSOCK(entry_stat.st_mode) and entry_stat.st_uid == os.getuid():
+                    candidates.append((entry_stat.st_mtime_ns, entry.name))
+    except OSError:
+        return None
+    if not candidates:
+        return None
+    _, name = max(candidates)
+    return ":" + name[1:]
+
+
 def stop_child():
-    global child, child_wayland
+    global child, child_display
     if child is None:
         return
     if child.poll() is None:
@@ -76,7 +99,7 @@ def stop_child():
             child.kill()
             child.wait()
     child = None
-    child_wayland = None
+    child_display = None
 
 
 def on_signal(_signal, _frame):
@@ -85,7 +108,7 @@ def on_signal(_signal, _frame):
 
 
 def main():
-    global child, child_wayland
+    global child, child_display
     if CHROMIUM is None:
         raise SystemExit("Chromium is not installed; kiosk cannot start")
     signal.signal(signal.SIGTERM, on_signal)
@@ -101,22 +124,38 @@ def main():
                 continue
             delay = 1
             runtime, display = wayland
-            if child is not None and child_wayland != wayland:
+            # Current Snap Chromium crashes on the ARM64 appliance's native
+            # Wayland path. Its Xwayland path remains stable under Sway.
+            use_x11 = CHROMIUM == "/snap/bin/chromium"
+            x11_display = discover_x11() if use_x11 else None
+            if use_x11 and x11_display is None:
+                stop_child()
+                time.sleep(2)
+                continue
+            display_identity = (runtime, x11_display if use_x11 else display)
+            if child is not None and child_display != display_identity:
                 stop_child()
             if child is None:
                 environment = os.environ.copy()
                 environment["XDG_RUNTIME_DIR"] = runtime
-                environment["WAYLAND_DISPLAY"] = display
+                if use_x11:
+                    environment.pop("WAYLAND_DISPLAY", None)
+                    environment["DISPLAY"] = x11_display
+                else:
+                    environment["WAYLAND_DISPLAY"] = display
                 child = subprocess.Popen([
                     CHROMIUM, "--kiosk", "--no-first-run", "--no-default-browser-check",
                     "--disable-session-crashed-bubble", "--password-store=basic",
-                    "--ozone-platform=wayland", URL,
+                    "--ozone-platform=x11" if use_x11 else "--ozone-platform=wayland",
+                    "--disable-pinch", URL,
                 ], env=environment)
-                child_wayland = wayland
+                child_display = display_identity
+                print(f"Chromium kiosk started pid={child.pid} display={display_identity}", flush=True)
             elif child.poll() is not None:
+                print(f"Chromium kiosk exited code={child.returncode}; retrying", flush=True)
                 child.wait()
                 child = None
-                child_wayland = None
+                child_display = None
                 time.sleep(2)
                 continue
             time.sleep(2)

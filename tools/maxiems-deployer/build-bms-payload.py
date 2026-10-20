@@ -79,6 +79,25 @@ def bms_ui_profile(ui):
     return profile
 
 
+def validate_ui_bootstrap(ui):
+    """Reject mixed SvelteKit build outputs before publishing a release."""
+    html = (ui / 'index.html').read_text()
+    html_keys = set(re.findall(r'__sveltekit_[A-Za-z0-9_]+', html))
+    if len(html_keys) != 1:
+        raise ValueError('UI index.html must contain one SvelteKit bootstrap key')
+    referenced = set(re.findall(r'/(?:_app/immutable/[^"\s)]+\.js)', html))
+    if not referenced:
+        raise ValueError('UI index.html does not reference SvelteKit JavaScript')
+    script_keys = set()
+    for path in referenced:
+        script = ui / path.lstrip('/')
+        if not script.is_file() or script.is_symlink():
+            raise ValueError(f'UI index.html references missing JavaScript: {path}')
+        script_keys.update(re.findall(r'__sveltekit_[A-Za-z0-9_]+', script.read_text()))
+    if script_keys != html_keys:
+        raise ValueError('UI index.html and JavaScript have different SvelteKit bootstrap keys; rebuild the UI without running check concurrently')
+
+
 def utc_timestamp(value, label):
     stamp = dt.datetime.fromisoformat(value.replace('Z', '+00:00'))
     if stamp.tzinfo is None:
@@ -105,6 +124,7 @@ def build(jar, ui, packages, architectures, output, revision, source_timestamp, 
                 raise ValueError('Stale BMS API bundle: build service/API jars before exporting BMSApp')
     if not (ui / 'index.html').is_file():
         raise ValueError('UI dist must contain index.html')
+    validate_ui_bootstrap(ui)
     keyboard_controller = REPO / 'scripts/maxiems-keyboard-controller'
     keyboard_binary = WORKSPACE / 'scripts/wvkbd-mobintl'
     if keyboard_controller.is_symlink() or not keyboard_controller.is_file():

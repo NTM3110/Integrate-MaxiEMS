@@ -73,6 +73,17 @@ class KioskSupervisorTests(unittest.TestCase):
             (runtime / 'wayland-1').write_text('not a socket')
             self.assertIsNone(self.kiosk.discover_wayland(root))
 
+    def test_xwayland_requires_a_socket_owned_by_kiosk_user(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.assertIsNone(self.kiosk.discover_x11(root))
+            (Path(root) / 'X0').write_text('not a socket')
+            self.assertIsNone(self.kiosk.discover_x11(root))
+            with socket.socket(socket.AF_UNIX) as xwayland:
+                xwayland.bind(str(Path(root) / 'X1'))
+                self.assertEqual(':1', self.kiosk.discover_x11(root))
+                (Path(root) / 'X2').symlink_to(Path(root) / 'X1')
+                self.assertEqual(':1', self.kiosk.discover_x11(root))
+
 
 if __name__ == '__main__':
     unittest.main()

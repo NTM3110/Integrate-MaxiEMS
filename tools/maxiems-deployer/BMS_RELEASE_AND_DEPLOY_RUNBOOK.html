@@ -1,0 +1,839 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tạo release và deploy OpenEMS BMS</title>
+<style>
+:root { color-scheme: light; --ink:#243446; --muted:#526578; --line:#dbe4eb; --blue:#175b94; --teal:#146b64; }
+* { box-sizing:border-box; }
+html { scroll-behavior:smooth; scroll-padding-top:24px; }
+body { margin:0; background:#f8fafc; color:var(--ink); font:16px/1.7 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; overflow-wrap:anywhere; }
+a { color:var(--blue); text-underline-offset:3px; }
+a:hover { color:var(--teal); }
+button,a,summary { -webkit-tap-highlight-color:transparent; }
+:focus-visible { outline:3px solid #5b9bd0; outline-offset:4px; }
+.skip { position:absolute; top:-100px; left:16px; background:white; padding:8px 16px; z-index:10; }
+.skip:focus { top:10px; }
+.page { max-width:1140px; margin:0 auto; padding:48px 32px 80px; display:grid; grid-template-columns:220px minmax(0,760px); gap:52px; align-items:start; }
+.page:has(.navigation[hidden]) { grid-template-columns:minmax(0,760px); justify-content:center; }
+.navigation { position:sticky; top:30px; max-height:calc(100vh - 60px); overflow:auto; padding-right:12px; font-size:14px; line-height:1.55; }
+.navigation-label { color:var(--muted); font-weight:650; margin:0 0 14px; }
+.toc ul { padding:0; list-style:none; margin:0; }
+.toc li { margin:0 0 9px; }
+.toc li ul { margin:9px 0 12px 12px; padding-left:12px; border-left:1px solid var(--line); font-size:13px; }
+.toc a { display:block; text-decoration:none; color:var(--muted); padding:2px 0; }
+.toc a:hover,.toc a[aria-current="location"] { color:var(--blue); }
+main { min-width:0; background:#fff; padding:0 0 24px; }
+body:has(main) { background:linear-gradient(90deg,#f8fafc,#fff 40%); }
+.subtitle { font-size:14px; color:var(--teal); margin:0 0 12px; }
+.subtitle:empty { display:none; }
+h1,h2,h3,h4 { color:#193c59; font-weight:650; line-height:1.35; }
+h1 { font-size:30px; letter-spacing:-.6px; margin:0 0 24px; }
+h2 { font-size:23px; margin:48px 0 16px; padding-top:20px; border-top:1px solid var(--line); }
+h3 { font-size:19px; margin:30px 0 12px; }
+h4 { font-size:17px; margin:24px 0 10px; }
+p { margin:0 0 18px; }
+ul,ol { padding-left:26px; margin:0 0 20px; }
+li { margin-bottom:8px; }
+li > p { margin-bottom:8px; }
+strong { font-weight:650; }
+code { font: .9em/1.55 ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace; background:#eef3f7; padding:2px 5px; border-radius:4px; }
+pre { position:relative; margin:16px 0 22px; padding:16px 18px; max-width:100%; overflow:auto; border:1px solid var(--line); border-radius:8px; background:#f5f8fb; line-height:1.6; overflow-wrap:normal; }
+pre code { background:none; padding:0; border-radius:0; font-size:14px; white-space:pre; }
+.code-tools { display:flex; justify-content:flex-end; margin:-8px 0 8px; position:sticky; left:0; }
+.copy { color:var(--blue); border:1px solid #cbd9e5; border-radius:5px; background:#fff; font:500 12px/1.5 system-ui,sans-serif; padding:5px 10px; cursor:pointer; min-width:68px; }
+.copy:hover { background:#edf5fc; }
+.command { margin:22px 0; border-left:3px solid #67a49a; padding-left:16px; }
+.command::before { content:attr(data-host); display:block; font-size:12px; font-weight:700; letter-spacing:.03em; color:var(--teal); margin-bottom:6px; }
+.command pre { margin:8px 0 12px; }
+blockquote { margin:22px 0; padding:12px 18px; border-left:3px solid #82a8c8; background:#f0f6fa; color:#35566f; }
+blockquote p:last-child { margin-bottom:0; }
+table { display:block; width:max-content; max-width:100%; overflow-x:auto; border-collapse:collapse; font-size:14px; margin:20px 0 26px; }
+th,td { padding:11px 14px; border:1px solid var(--line); text-align:left; vertical-align:top; min-width:100px; }
+th { background:#f0f5f9; font-weight:650; }
+td { background:white; }
+details { margin:24px 0; border:1px solid var(--line); border-radius:7px; padding:12px 18px; }
+summary { cursor:pointer; font-weight:600; color:var(--blue); }
+details[open] summary { margin-bottom:16px; }
+details > :last-child { margin-bottom:0; }
+img,svg,video { max-width:100%; height:auto; }
+hr { border:0; border-top:1px solid var(--line); margin:32px 0; }
+.footer { margin-top:48px; padding-top:16px; border-top:1px solid var(--line); color:var(--muted); font-size:12px; }
+@media(max-width:900px) {
+ .page { display:block; padding:28px 24px 48px; max-width:808px; }
+ .navigation { position:static; max-height:none; margin-bottom:28px; padding:0 0 20px; border-bottom:1px solid var(--line); }
+ .navigation .toc { max-height:220px; overflow:auto; }
+ body:has(main) { background:#fff; }
+ h1 { font-size:27px; }
+}
+@media(max-width:480px) {
+ .page { padding:24px 18px 40px; }
+ h1 { font-size:25px; }
+ h2 { font-size:21px; margin-top:36px; }
+ pre { padding:14px 12px; }
+ .command { padding-left:11px; }
+ th,td { padding:9px 11px; }
+}
+@media(prefers-reduced-motion:reduce) { html { scroll-behavior:auto; } }
+@media print {
+ @page { margin:18mm; }
+ body,body:has(main) { background:white; font-size:11pt; color:#111; }
+ .page { display:block; max-width:none; padding:0; }
+ .navigation,.skip,.code-tools,.footer { display:none; }
+ h1 { font-size:23pt; } h2 { font-size:17pt; break-after:avoid; } h3 { font-size:13pt; break-after:avoid; }
+ pre { white-space:pre-wrap; overflow:visible; break-inside:avoid; }
+ pre code { white-space:pre-wrap; overflow-wrap:anywhere; font-size:9pt; }
+ table { display:table; width:100%; font-size:9pt; }
+ th,td { min-width:0; }
+ a { color:inherit; }
+ .command,blockquote { break-inside:avoid; }
+}
+</style>
+</head>
+<body>
+<a class="skip" href="#content">Đến nội dung</a>
+<div class="page">
+<nav class="navigation" aria-label="Mục lục">
+<p class="navigation-label">Trong tài liệu này</p>
+<div class="toc">
+<ul>
+<li><a href="#1-khai-bao-thong-tin">1. Khai báo thông tin</a></li>
+<li><a href="#2-build-frontend-bms">2. Build frontend BMS</a></li>
+<li><a href="#3-kiem-tra-hoac-tao-offline-package-cache">3. Kiểm tra hoặc tạo offline package cache</a></li>
+<li><a href="#4-tao-release">4. Tạo release</a></li>
+<li><a href="#5-kiem-tra-release">5. Kiểm tra release</a><ul>
+<li><a href="#hai-cach-chay-cung-mot-release">Hai cách chạy cùng một release</a></li>
+</ul>
+</li>
+<li><a href="#6-tao-deploy-key-va-hieu-first-deploy-flow">6. Tạo deploy key và hiểu first deploy flow</a></li>
+<li><a href="#7-bootstrap-authentication-lan-au-va-cac-lan-sau">7. Bootstrap authentication lần đầu và các lần sau</a><ul>
+<li><a href="#lan-au-ssh-password-va-sudo-cung-password">Lần đầu: SSH password và sudo cùng password</a></li>
+<li><a href="#cac-lan-sau-key-va-passwordless-sudo">Các lần sau: key và passwordless sudo</a></li>
+</ul>
+</li>
+<li><a href="#8-xac-minh-ssh-host-fingerprint">8. Xác minh SSH host fingerprint</a></li>
+<li><a href="#9-deploy-real-hoac-demo">9. Deploy real hoặc demo</a><ul>
+<li><a href="#production-real">Production: real</a></li>
+<li><a href="#demo-demo">Demo: demo</a></li>
+<li><a href="#kiosk-tren-thiet-bi-a-co-giao-dien-tu-khoi-ong">Kiosk trên thiết bị đã có giao diện tự khởi động</a></li>
+</ul>
+</li>
+<li><a href="#10-fresh-install-va-update">10. Fresh install và update</a></li>
+<li><a href="#11-kiem-tra-sau-deploy">11. Kiểm tra sau deploy</a><ul>
+<li><a href="#giu-release-moi-e-kiem-tra-khi-healthcheck-fail">Giữ release mới để kiểm tra khi HealthCheck fail</a></li>
+</ul>
+</li>
+<li><a href="#12-troubleshooting-nhanh">12. Troubleshooting nhanh</a></li>
+<li><a href="#kiem-tra-nhanh-khi-chi-sua-deployer">Kiểm tra nhanh khi chỉ sửa deployer</a></li>
+</ul>
+</div>
+
+</nav>
+<main id="content">
+<p class="subtitle">Các lệnh build và deploy, dùng khi đã sẵn sàng thao tác.</p>
+<h1 id="tao-release-va-deploy-openems-bms">Tạo release và deploy OpenEMS BMS</h1>
+<p>Đây là guide thao tác đầy đủ cho release hiện tại. Build trên máy Linux x64,
+sau đó cài trên Ubuntu 24.04 ARM64 bằng SSH hoặc copy nguyên thư mục release
+sang thiết bị để cài local. Source of truth là thư mục chứa file này. Pipeline
+OpenMUC cũ trong <code>deploy/</code>, <code>releases/</code> và <code>scripts/create-deploy-release.sh</code>
+không tạo release BMS hiện tại.</p>
+<p>Ví dụ dùng target hiện tại: Ubuntu 24.04 ARM64 tại <code>192.168.4.127</code>.</p>
+<p>Nếu muốn hiểu từng bước deploy hoặc đang gặp lỗi, đọc
+<a href="BMS_DEPLOYMENT_TROUBLESHOOTING_GUIDE.html">Hiểu quy trình deploy và tìm lỗi</a>.
+Tài liệu đó hướng dẫn đọc phase, report, log trên thiết bị và trace về source,
+kèm ví dụ lỗi nâng cấp Sway kiosk thực tế.</p>
+<h2 id="1-khai-bao-thong-tin">1. Khai báo thông tin</h2>
+<p>Chạy trên máy build/control:</p>
+<pre><code class="language-bash">export WORKSPACE='/home/shou/Documents/ATEnergy/MergeOpenems'
+export DEPLOYER=&quot;$WORKSPACE/Integrate-MaxiEMS/tools/maxiems-deployer&quot;
+export UI_DIST=&quot;$WORKSPACE/maxicom-frontend/build&quot;
+export OFFLINE_CACHE=&quot;$DEPLOYER/artifacts/offline-ubuntu-24.04&quot;
+
+export TARGET_HOST='192.168.4.127'
+export TARGET_PORT='22'
+export BOOTSTRAP_USER='admin'
+export DEPLOY_KEY=&quot;$HOME/.local/share/maxiems-deployer/keys/bms-deploy-key&quot;
+</code></pre>
+<p>Ví dụ dùng <code>admin</code> trên appliance <code>192.168.4.127</code>. Nếu thiết bị khác dùng tài
+khoản Linux khác, đổi <code>BOOTSTRAP_USER</code>. Kiểm tra trên appliance:</p>
+<pre><code class="language-bash">id
+sudo -v
+sudo /usr/bin/true
+</code></pre>
+<p>Ba loại credential khác nhau:</p>
+<table>
+<thead>
+<tr>
+<th>Credential</th>
+<th>Mục đích</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>BOOTSTRAP_USER</code></td>
+<td>Linux account có sẵn, SSH được và có <code>sudo</code></td>
+</tr>
+<tr>
+<td>OpenEMS management password</td>
+<td>CLI dùng để quản trị OpenEMS; bắt buộc và không được để trống</td>
+</tr>
+<tr>
+<td>BMS <code>admin/admin</code></td>
+<td>Tài khoản BMS được tạo trên fresh install</td>
+</tr>
+</tbody>
+</table>
+<p><code>maxiems-deploy</code> là restricted Linux account do deployer tự tạo. Operator không
+cần tạo account này trước.</p>
+<p>Máy build cần Java 21, Node.js/npm, Python 3, <code>dpkg-deb</code>, <code>jq</code>, <code>unzip</code>, SSH
+client và .NET SDK theo <code>Integrate-MaxiEMS/global.json</code>. Docker chỉ cần khi tạo
+lại offline package cache.</p>
+<h2 id="2-build-frontend-bms">2. Build frontend BMS</h2>
+<p><code>maxicom-frontend</code> là Git repository riêng:</p>
+<pre><code class="language-bash">cd &quot;$WORKSPACE/maxicom-frontend&quot;
+# Chạy npm ci trước lệnh dưới khi chưa có node_modules hoặc lockfile đã đổi.
+npm run check
+npm run build
+
+test -f &quot;$UI_DIST/index.html&quot;
+test -f &quot;$UI_DIST/config/device-config.bms.example.json&quot;
+</code></pre>
+<p>Release builder dùng BMS example làm active <code>ui/config/device-config.json</code>.
+Profile này chỉ hiện các trang BMS, có <code>NTP Server</code>, <code>Serial &amp; TCP</code> và bật TCP.</p>
+<h2 id="3-kiem-tra-hoac-tao-offline-package-cache">3. Kiểm tra hoặc tạo offline package cache</h2>
+<p>Cache có dạng:</p>
+<pre><code class="language-text">artifacts/offline-ubuntu-24.04/
+└── arm64/
+    ├── *.deb
+    └── SHA256SUMS
+</code></pre>
+<p>Cache là input riêng vì nó chứa dependency Ubuntu đúng architecture. Có thể
+dùng lại cùng cache cho nhiều backend/frontend release và target không cần
+Internet.</p>
+<p>Kiểm tra cache hiện có:</p>
+<pre><code class="language-bash">cd &quot;$OFFLINE_CACHE/arm64&quot;
+sha256sum -c SHA256SUMS
+</code></pre>
+<p>Chỉ tiếp tục khi tất cả checksum đều <code>OK</code>.</p>
+<p>Nếu cần cache mới, dùng output root mới vì collector từ chối trộn package:</p>
+<pre><code class="language-bash">cd &quot;$DEPLOYER&quot;
+
+./collect-offline-packages.sh \
+  arm64 \
+  ./artifacts/offline-ubuntu-24.04-new
+</code></pre>
+<p>Collector chạy Ubuntu 24.04 container và chỉ tải <code>.deb</code>. Docker chạy trên máy
+build, không chạy trên appliance. Dùng <code>amd64</code> thay <code>arm64</code> cho target Intel/AMD.</p>
+<p>Nếu dùng cache mới:</p>
+<pre><code class="language-bash">export OFFLINE_CACHE=&quot;$DEPLOYER/artifacts/offline-ubuntu-24.04-new&quot;
+</code></pre>
+<h2 id="4-tao-release">4. Tạo release</h2>
+<blockquote>
+<p>Nếu thay đổi deploy helper, <code>maxiems-bms-setup</code>, sudoers hoặc protocol
+<code>--deploy-option</code>, bắt buộc tạo <strong>full release</strong> bằng bước này. Không dùng
+<code>publish-linux.sh</code> rồi ghép với <code>payload.zip</code> cũ: bootstrap assets được đọc từ
+chính payload, không nằm trong CLI binary.</p>
+</blockquote>
+<p>Builder nhận đúng bốn argument:</p>
+<pre><code class="language-text">UI_DIST OFFLINE_PACKAGES_ROOT amd64|arm64 NEW_RELEASE_DIRECTORY
+</code></pre>
+<p>Argument thứ hai là cache root chứa <code>arm64/</code> hoặc <code>amd64/</code>. Argument thứ tư
+phải là path mới, chưa tồn tại.</p>
+<pre><code class="language-bash">cd &quot;$DEPLOYER&quot;
+
+export RELEASE_DIR=&quot;$DEPLOYER/artifacts/bms-ubuntu24.04-arm64-$(date -u +%Y%m%d%H%M%S)&quot;
+
+./build-bms-release.sh \
+  &quot;$UI_DIST&quot; \
+  &quot;$OFFLINE_CACHE&quot; \
+  arm64 \
+  &quot;$RELEASE_DIR&quot;
+</code></pre>
+<p>Builder publish deployer, build/export BMSApp từ source hiện tại, rồi đóng
+frontend, helpers, systemd/Sway templates và offline packages vào <code>payload.zip</code>.
+Nó không giải nén toàn bộ <code>BMSApp.jar</code>. Vì frontend mới được build ở bước 2 và
+keyboard controller nằm trong source deployer, release kế tiếp sẽ chứa cả hai.</p>
+<p>Chỉ khi <strong>không sửa Java hoặc <code>BMSApp.bndrun</code></strong> và JAR đã được build/export từ
+source cần phát hành, có thể bỏ bước build backend bằng argument thứ năm:</p>
+<pre><code class="language-bash">export RELEASE_DIR=&quot;$DEPLOYER/artifacts/bms-ubuntu24.04-arm64-$(date -u +%Y%m%d%H%M%S)&quot;
+./build-bms-release.sh &quot;$UI_DIST&quot; &quot;$OFFLINE_CACHE&quot; arm64 &quot;$RELEASE_DIR&quot; --reuse-backend
+</code></pre>
+<p>Mode này vẫn publish CLI, đóng frontend/helpers hiện tại, tạo <code>install.sh</code>,
+manifest và checksum mới. Dùng lệnh bốn argument ở trên cho release đầy đủ.</p>
+<h2 id="5-kiem-tra-release">5. Kiểm tra release</h2>
+<pre><code class="language-bash">cd &quot;$RELEASE_DIR&quot;
+
+sha256sum -c SHA256SUMS
+grep '^# payloadHash:' SHA256SUMS
+./maxiems-deployer --help
+
+jq '{releaseId, buildTimestampUtc, sourceTimestampUtc, gitRevision,
+     payloadHash, payloadArchiveSha256}' payload.zip.manifest.json
+
+sha256sum -c payload.zip.sha256
+
+unzip -p payload.zip ui/config/device-config.json | \
+  jq '{product: .device.product, navigation: .navigation.enabledItems, tcp: .connectivity.tcp}'
+</code></pre>
+<p>Kết quả cần có:</p>
+<ul>
+<li>checksum đều <code>OK</code>;</li>
+<li><code>releaseId</code> có dạng <code>&lt;build UTC&gt;-&lt;12 ký tự đầu payloadHash&gt;</code>;</li>
+<li>dòng <code># payloadHash: ...</code> trong <code>SHA256SUMS</code> khớp <code>payloadHash</code> ở sidecar;</li>
+<li><code>payloadArchiveSha256</code> khớp trực tiếp hash trong <code>payload.zip.sha256</code>;</li>
+<li>target là Ubuntu <code>24.04</code>, architecture <code>arm64</code>;</li>
+<li>product là <code>bms</code>;</li>
+<li>navigation có <code>ntp-server</code> và <code>serial-tcp</code>;</li>
+<li><code>connectivity.tcp</code> là <code>true</code>.</li>
+</ul>
+<p>Release directory phải có executable <code>install.sh</code>, <code>maxiems-deployer</code>,
+<code>maxiems-local-bootstrap-helper</code>, <code>payload.zip</code>, <code>payload.zip.sha256</code>,
+<code>SHA256SUMS</code>, <code>release.txt</code>, <code>BMS_DEPLOY.md</code> và <code>LINUX.md</code>. Tất cả các file này
+được liệt kê trong <code>SHA256SUMS</code>.</p>
+<h3 id="hai-cach-chay-cung-mot-release">Hai cách chạy cùng một release</h3>
+<p>Từ máy điều khiển qua SSH:</p>
+<pre><code class="language-bash">cd &quot;$RELEASE_DIR&quot;
+./install.sh ssh \
+  --host &quot;$TARGET_HOST&quot; \
+  --port &quot;$TARGET_PORT&quot; \
+  --user &quot;$BOOTSTRAP_USER&quot; \
+  --identity &quot;$DEPLOY_KEY&quot; \
+  --deploy-option real \
+  --kiosk managed
+</code></pre>
+<p>Nếu đã copy nguyên release folder lên appliance, không cần tạo deploy key trước:</p>
+<pre><code class="language-bash">cd /path/to/copied-release
+sudo ./install.sh local --deploy-option real --kiosk managed
+</code></pre>
+<p><code>install.sh</code> resolve mọi artifact theo chính thư mục chứa script, nên có thể gọi
+từ current working directory khác. Nó kiểm tra toàn bộ <code>SHA256SUMS</code> trước khi
+SSH hoặc mutate target và từ chối <code>--payload</code>/<code>--payload=...</code>; operator không
+thể ghép script/CLI mới với payload khác.</p>
+<p>Mode <code>local</code> cài phần tối thiểu <code>sudo</code>/OpenSSH từ repository <code>.deb</code> đã verify
+trong payload nếu image chưa có, sau đó tạo bootstrap user, khóa key bằng
+<code>from="127.0.0.1,::1",restrict</code>, và dùng sudoers ngắn hạn. Sudoers chỉ cho
+<code>/usr/bin/true</code> và helper root-owned cố định tại
+<code>/usr/local/libexec/maxiems-local-bootstrap-helper</code>; source staging vẫn bị giới hạn bởi format
+<code>/tmp/maxiems-bootstrap-&lt;32 hex&gt;</code>. Trap dọn user, private/public key, helper và
+sudoers khi thành công, lỗi hoặc nhận signal. Drop-in OpenSSH tạm bắt buộc
+public-key authentication và tắt password/keyboard-interactive cho user này;
+key chỉ được dùng từ loopback. Trap cũng xóa drop-in rồi reload SSH. Nếu
+<code>maxiems-deploy</code> đã có
+<code>authorized_keys</code>, script backup và restore file đó; máy trắng không giữ public
+key tạm. <code>--local-bootstrap</code> là option nội bộ của CLI và bị từ chối nếu host
+không phải loopback IP literal.</p>
+<p>Không dùng <code>--require-reboot</code> với mode local vì reboot sẽ giết chính tiến trình
+chịu trách nhiệm cleanup. Hãy hoàn tất local install, reboot riêng, rồi chạy
+health/status theo mục kiểm tra. Cả local và SSH vẫn gọi cùng
+<code>DeploymentEngine</code>; phân biệt fresh/update, database migration, transaction,
+health check và rollback không nằm trong Bash.</p>
+<h2 id="6-tao-deploy-key-va-hieu-first-deploy-flow">6. Tạo deploy key và hiểu first deploy flow</h2>
+<p>Tạo key trên máy build/control, ngoài repository:</p>
+<pre><code class="language-bash">install -d -m 700 -- &quot;$(dirname -- &quot;$DEPLOY_KEY&quot;)&quot;
+
+ssh-keygen \
+  -t ed25519 \
+  -f &quot;$DEPLOY_KEY&quot; \
+  -C 'maxiems-deployer'
+
+chmod 600 -- &quot;$DEPLOY_KEY&quot;
+chmod 644 -- &quot;$DEPLOY_KEY.pub&quot;
+</code></pre>
+<p>Lệnh <code>ssh-keygen</code> <strong>chỉ tạo local key pair</strong>:</p>
+<pre><code class="language-text">$DEPLOY_KEY       private key, luôn ở máy build
+$DEPLOY_KEY.pub   public key, chưa được cài lên appliance
+</code></pre>
+<p>Nó không tạo user trên appliance và không copy <code>.pub</code> lên target.</p>
+<p>Password nhập trong lúc chạy <code>ssh-keygen</code> là <strong>private-key passphrase</strong>. Nó chỉ
+mã hóa <code>$DEPLOY_KEY</code> trên máy build; nó không phải password SSH của appliance
+và không làm target tự chấp nhận key.</p>
+<p><code>--identity "$DEPLOY_KEY"</code> chỉ cho deployer biết key nào sẽ dùng. Ở first
+deploy, deployer vẫn cần password Linux hiện có của <code>BOOTSTRAP_USER</code> để đăng
+nhập target, sau đó nó tự cài <code>$DEPLOY_KEY.pub</code>. Từ lần sau mới có thể đăng nhập
+bằng key đã cài.</p>
+<p>First deploy flow thực tế:</p>
+<pre><code class="language-text">1. Tạo local key pair.
+2. Truyền private-key path qua --identity.
+3. Nhập password SSH/sudo hiện có của BOOTSTRAP_USER một lần.
+4. Deployer thêm DEPLOY_KEY.pub vào authorized_keys.
+5. Deployer tạo restricted user maxiems-deploy và cài public key cho user này.
+6. Deployer đóng bootstrap connection rồi reconnect bằng private key.
+</code></pre>
+<p>Vì vậy first deploy vẫn cần cả <code>$DEPLOY_KEY</code> và <code>$DEPLOY_KEY.pub</code>, nhưng operator
+không phải chạy <code>ssh-copy-id</code> trước.</p>
+<p>Kiểm tra local key:</p>
+<pre><code class="language-bash">test -f &quot;$DEPLOY_KEY&quot;
+test -f &quot;$DEPLOY_KEY.pub&quot;
+test &quot;$(stat -c '%a' &quot;$DEPLOY_KEY&quot;)&quot; = '600'
+</code></pre>
+<h2 id="7-bootstrap-authentication-lan-au-va-cac-lan-sau">7. Bootstrap authentication lần đầu và các lần sau</h2>
+<h3 id="lan-au-ssh-password-va-sudo-cung-password">Lần đầu: SSH password và sudo cùng password</h3>
+<p>Đây là flow đơn giản nhất. Test trước:</p>
+<pre><code class="language-bash">ssh \
+  -o IdentitiesOnly=yes \
+  -o PubkeyAuthentication=no \
+  -o PasswordAuthentication=yes \
+  -o KbdInteractiveAuthentication=no \
+  -p &quot;$TARGET_PORT&quot; \
+  &quot;$BOOTSTRAP_USER@$TARGET_HOST&quot;
+</code></pre>
+<p>Trong phiên SSH:</p>
+<pre><code class="language-bash">sudo -v
+sudo /usr/bin/true
+</code></pre>
+<p>Khi deployer hỏi bootstrap password, nhập password này. CLI dùng cùng password
+cho SSH và sudo.</p>
+<h3 id="cac-lan-sau-key-va-passwordless-sudo">Các lần sau: key và passwordless sudo</h3>
+<p>Có thể để bootstrap password trống chỉ khi cả hai lệnh sau thành công:</p>
+<pre><code class="language-bash">ssh \
+  -o IdentitiesOnly=yes \
+  -i &quot;$DEPLOY_KEY&quot; \
+  -p &quot;$TARGET_PORT&quot; \
+  &quot;$BOOTSTRAP_USER@$TARGET_HOST&quot;
+
+sudo -n /usr/bin/true
+</code></pre>
+<p>Nếu key login thành công nhưng <code>sudo -n</code> thất bại, tiếp tục nhập bootstrap
+password như first deploy. CLI hiện không hỗ trợ tổ hợp SSH bằng key nhưng sudo
+vẫn hỏi password.</p>
+<h2 id="8-xac-minh-ssh-host-fingerprint">8. Xác minh SSH host fingerprint</h2>
+<p>Trên máy build, lấy candidate fingerprint:</p>
+<pre><code class="language-bash">SCAN_FILE=&quot;$(mktemp)&quot;
+ssh-keyscan -p &quot;$TARGET_PORT&quot; -- &quot;$TARGET_HOST&quot; \
+  2&gt;/dev/null &gt; &quot;$SCAN_FILE&quot;
+ssh-keygen -lf &quot;$SCAN_FILE&quot; -E sha256
+rm -f -- &quot;$SCAN_FILE&quot;
+</code></pre>
+<p>Trên console appliance hoặc kênh quản trị đã tin cậy:</p>
+<pre><code class="language-bash">for key in /etc/ssh/ssh_host_*_key.pub; do
+  sudo ssh-keygen -lf &quot;$key&quot; -E sha256
+done
+</code></pre>
+<p>Khi CLI in endpoint, thuật toán và <code>SHA256:...</code>, so sánh với kết quả từ
+appliance. Nếu chúng khớp, trả lời prompt đơn giản:</p>
+<pre><code class="language-text">Trust this host key? [y/N]: yes
+</code></pre>
+<p>CLI chấp nhận <code>y</code> hoặc <code>yes</code>, không phân biệt chữ hoa/chữ thường. Enter, <code>n</code>,
+<code>no</code> hoặc mọi nội dung khác đều hủy trước khi pin key hoặc mutate target. Khi
+xác nhận, CLI pin chính fingerprint vừa probe; không cần gõ lại fingerprint.</p>
+<p>CLI pin host key tại:</p>
+<pre><code class="language-text">${XDG_DATA_HOME:-$HOME/.local/share}/maxiems-deployer/known-hosts.json
+</code></pre>
+<p>CLI không dùng <code>~/.ssh/known_hosts</code>. Nếu key đã pin thay đổi, CLI dừng trước khi
+mutate target. Xác minh nguyên nhân và key mới trước khi sửa trust record.</p>
+<h2 id="9-deploy-real-hoac-demo">9. Deploy <code>real</code> hoặc <code>demo</code></h2>
+<h3 id="production-real">Production: <code>real</code></h3>
+<pre><code class="language-bash">cd &quot;$RELEASE_DIR&quot;
+./install.sh ssh \
+  --host &quot;$TARGET_HOST&quot; \
+  --port &quot;$TARGET_PORT&quot; \
+  --user &quot;$BOOTSTRAP_USER&quot; \
+  --identity &quot;$DEPLOY_KEY&quot; \
+  --deploy-option real \
+  --kiosk managed
+</code></pre>
+<p>Fresh <code>real</code> mapping:</p>
+<table>
+<thead>
+<tr>
+<th>Bridge</th>
+<th>Device</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>modbus0</code></td>
+<td><code>/dev/ttyS1</code></td>
+</tr>
+<tr>
+<td><code>modbus1</code></td>
+<td><code>/dev/ttyS7</code></td>
+</tr>
+<tr>
+<td><code>modbus2</code></td>
+<td><code>/dev/ttyS9</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="demo-demo">Demo: <code>demo</code></h3>
+<pre><code class="language-bash">cd &quot;$RELEASE_DIR&quot;
+./install.sh ssh \
+  --host &quot;$TARGET_HOST&quot; \
+  --port &quot;$TARGET_PORT&quot; \
+  --user &quot;$BOOTSTRAP_USER&quot; \
+  --identity &quot;$DEPLOY_KEY&quot; \
+  --deploy-option demo \
+  --kiosk managed
+</code></pre>
+<p>Nếu chạy release đã copy lên chính appliance, thay command tương ứng bằng
+<code>sudo ./install.sh local --deploy-option real --kiosk managed</code> hoặc dùng <code>demo</code>.
+Ở cả hai mode, <code>install.sh</code> luôn kiểm tra <code>SHA256SUMS</code> và tự chọn <code>payload.zip</code>
+cùng thư mục; không truyền <code>--payload</code>.</p>
+<h3 id="kiosk-tren-thiet-bi-a-co-giao-dien-tu-khoi-ong">Kiosk trên thiết bị đã có giao diện tự khởi động</h3>
+<p>Mặc định <code>--kiosk managed</code>: deployer cài, enable và start system service
+<code>maxiems-kiosk.service</code> bằng systemd, nhưng Chromium chạy với user <code>admin</code>.
+Service tự chờ Sway/Wayland rồi mở <code>http://localhost:80</code>. Operator kiểm tra bằng
+<code>sudo systemctl status maxiems-kiosk.service</code>. Dùng <code>--kiosk preserve</code> nếu thiết bị
+đã có kiosk riêng và bạn muốn giữ nguyên service, autostart và cấu hình Sway/GNOME
+hiện tại. Chế độ này vẫn cập nhật Edge, Nginx và WebSocket của BMS.</p>
+<p><code>managed</code> còn bật autologin <code>admin</code> riêng cho local <code>tty1</code> và start Sway từ
+<code>/etc/profile.d/90-maxiems-kiosk-sway.sh</code>. Guard của launcher loại SSH, TTY khác
+<code>/dev/tty1</code>, và session đã có display. Kiểm tra boot path bằng
+<code>sudo systemctl status getty@tty1.service</code> và
+<code>sudo journalctl -u getty@tty1.service -n 40 --no-pager</code>.</p>
+<p>Full release cũng phải có <code>helpers/maxiems-keyboard-controller</code> và ARM64
+<code>helpers/wvkbd-mobintl</code>. Managed kiosk thêm <code>admin</code> vào group <code>openems</code>, tạo
+<code>/var/lib/maxiems/kbd</code> với <code>root:openems 0770</code> trước khi Sway start controller,
+và bootstrap cài constrained helper <code>/usr/local/sbin/maxiems-keyboard</code>
+với ba sudo action exact. Sau deploy/reboot, focus input text/password phải mở
+normal layout; number/tel/inputmode numeric phải mở dialer.</p>
+<p><code>maxiems-kiosk.service</code> dùng <code>PrivateTmp=false</code> để Snap Chromium thấy socket
+Xwayland tại <code>/tmp/.X11-unix</code>. Trên appliance ARM64, Snap Chromium crash khi
+dùng Wayland trực tiếp và chạy ổn định với Xwayland. Service không dùng
+<code>NoNewPrivileges</code>; launcher Snap cần privilege transition rồi browser vẫn chạy
+dưới <code>User=admin</code>.</p>
+<pre><code class="language-bash">cd &quot;$RELEASE_DIR&quot;
+./install.sh ssh \
+  --host &quot;$TARGET_HOST&quot; \
+  --port &quot;$TARGET_PORT&quot; \
+  --user &quot;$BOOTSTRAP_USER&quot; \
+  --identity &quot;$DEPLOY_KEY&quot; \
+  --deploy-option demo \
+  --kiosk preserve
+</code></pre>
+<p>Với thiết bị cần MAXiEMS quản lý Chromium, thêm <code>--kiosk managed</code> hoặc bỏ hẳn
+tham số <code>--kiosk</code>. Lựa chọn kiosk độc lập với <code>--deploy-option real|demo</code>.
+Report deploy ghi lựa chọn tại check <code>kiosk-mode</code>. <code>preserve</code> không kiểm tra một
+kiosk tự tạo có hoạt động hay không; operator kiểm tra nó sau deploy. Nếu kiosk
+riêng trỏ vào <code>/opt/maxiems/current</code>, lần tự khởi động tiếp theo của nó có thể
+đọc UI từ release mới.</p>
+<p><code>--kiosk</code> yêu cầu payload mới chứa helper protocol tương ứng. Build một full
+release mới khi đổi helper, sudoers hoặc kiosk assets. <code>install.sh</code> không cho
+ghép CLI mới với payload cũ.</p>
+<p>Fresh <code>demo</code> mapping:</p>
+<table>
+<thead>
+<tr>
+<th>Bridge</th>
+<th>OpenEMS</th>
+<th>Simulator</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>modbus0</code></td>
+<td><code>/dev/ttyBMS1</code></td>
+<td><code>/dev/ttyBMS2</code></td>
+</tr>
+<tr>
+<td><code>modbus1</code></td>
+<td><code>/dev/ttyBMS3</code></td>
+<td><code>/dev/ttyBMS4</code></td>
+</tr>
+<tr>
+<td><code>modbus2</code></td>
+<td><code>/dev/ttyBMS5</code></td>
+<td><code>/dev/ttyBMS6</code></td>
+</tr>
+</tbody>
+</table>
+<p>Simulator mới có hai pair đầu. Deployer seed <code>/dev/ttyBMS5</code>, nhưng simulator
+process/dataset cho <code>/dev/ttyBMS6</code> vẫn chưa triển khai. Bridge thứ ba chưa tạo
+demo telemetry.</p>
+<p>CLI hỏi ba secret theo thứ tự:</p>
+<ol>
+<li>Bootstrap SSH/sudo password: nhập cho first deploy; có thể để trống nếu key
+   login và <code>sudo -n</code> đều hoạt động.</li>
+<li>Private-key passphrase: nhập passphrase của <code>$DEPLOY_KEY</code>, hoặc để trống.</li>
+<li>OpenEMS management password: fresh install dùng password mới không rỗng;
+   update dùng password hiện tại. Đây không phải BMS <code>admin/admin</code>.</li>
+</ol>
+<p>CLI cần terminal tương tác. Không đưa secret vào command line, pipe, log hoặc
+repository.</p>
+<h2 id="10-fresh-install-va-update">10. Fresh install và update</h2>
+<table>
+<thead>
+<tr>
+<th>Trạng thái</th>
+<th>Hành vi</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Fresh</td>
+<td>Tạo managed database, BMS <code>admin/admin</code>, ConfigAdmin và ba bridge theo profile</td>
+</tr>
+<tr>
+<td>Update đã có profile marker</td>
+<td>Giữ database, account, BMS data, serial/TCP bridge, WAN/Wi-Fi và NTP config</td>
+</tr>
+<tr>
+<td>Legacy managed, chưa có marker và cả ba bridge managed đều vắng</td>
+<td>Seed ba bridge theo profile được chọn rồi ghi marker</td>
+</tr>
+<tr>
+<td>Legacy managed, chưa có marker và có bất kỳ bridge managed nào</td>
+<td>Dừng và yêu cầu migration; không ghi đè bridge hoặc ghi marker</td>
+</tr>
+<tr>
+<td>Đổi <code>real</code> ↔ <code>demo</code></td>
+<td>Bị từ chối trên appliance đã managed</td>
+</tr>
+</tbody>
+</table>
+<p>Profile được khóa tại:</p>
+<pre><code class="language-text">/var/lib/maxiems/state/bms/deployment-profile
+</code></pre>
+<p>Không xóa marker để ép đổi profile. Việc đổi topology cần migration riêng.</p>
+<p>CLI kiểm tra protocol trong <code>payload.zip</code> ngay tại <code>ValidateInput</code>. Payload cũ
+chỉ có sudoers <code>bms-setup</code> không argument sẽ dừng local với thông báo phải build
+full release, trước khi SSH hoặc thay đổi target.</p>
+<p>Deploy cài NTP helper nhưng không đổi NTP server. NTP chỉ thay đổi qua
+<code>bms.tools.time.configure</code>.</p>
+<h2 id="11-kiem-tra-sau-deploy">11. Kiểm tra sau deploy</h2>
+<p>Chỉ coi thành công khi CLI trả <code>Succeeded</code>. <code>RolledBack</code> nghĩa là release mới
+không được commit. Giữ JSON và HTML report mà CLI in ở cuối. Mặc định chúng ở:</p>
+<pre><code class="language-text">${XDG_DATA_HOME:-$HOME/.local/share}/maxiems-deployer/reports/
+</code></pre>
+<p>Kiểm tra appliance:</p>
+<pre><code class="language-bash">ssh -p &quot;$TARGET_PORT&quot; &quot;$BOOTSTRAP_USER@$TARGET_HOST&quot;
+
+sudo systemctl status maxiems-edge nginx postgresql --no-pager
+sudo journalctl -u maxiems-edge -n 100 --no-pager
+readlink -f /opt/maxiems/current
+cat /opt/maxiems/current/release.txt
+curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1/
+sudo -u openems sudo -n /usr/local/sbin/maxiems-time-helper status
+sudo ss -ltnp | grep -E ':(8080|8084|8085)\\b'
+</code></pre>
+<p>Mở <code>http://192.168.4.127</code> và xác nhận:</p>
+<ol>
+<li>Sidebar chỉ có các trang BMS.</li>
+<li><code>NTP Server</code> load được status.</li>
+<li><code>Serial &amp; TCP</code> không báo lỗi RTS JSON-RPC.</li>
+<li>Serial list và TCP tab load được.</li>
+<li>Ba bridge khớp profile đã chọn.</li>
+</ol>
+<p>Nếu chọn <code>--kiosk managed</code>, xác minh đường khởi động màn hình và bàn phím:</p>
+<pre><code class="language-bash">sudo systemctl is-enabled maxiems-kiosk.service
+sudo systemctl status maxiems-kiosk.service getty@tty1.service --no-pager
+sudo journalctl -u maxiems-kiosk.service -n 80 --no-pager
+pgrep -a -u admin -f 'chromium|sway|maxiems-keyboard-controller|wvkbd-mobintl'
+cat /home/admin/.config/sway/config.d/maxiems-kiosk.conf
+sudo -u admin test -p /var/lib/maxiems/kbd/kbd-command
+</code></pre>
+<p>Trang <code>http://localhost:80</code> phải mở trong Chromium trên màn hình. Sway include
+đặt <code>DSI-1 transform 270</code> và touch
+<code>calibration_matrix 0 -1 1 1 0 0</code> cho panel hiện tại. Chạm input text/password
+mở bàn phím thường, input số mở dialer; click lặp lại cùng layout không được làm
+bàn phím chớp tắt. Frontend chỉ gửi lệnh mở trong 300 ms sau focus.
+Thiết bị có kiosk riêng và chọn <code>--kiosk preserve</code> cần kiểm tra kiosk đó riêng.</p>
+<p>Frontend dùng <code>ws://192.168.4.127/websocket</code>; nginx proxy tới
+<code>127.0.0.1:8085</code>.</p>
+<p>Runtime mặc định phải có các binding sau:</p>
+<pre><code class="language-text">0.0.0.0:8080    Felix Web Console
+127.0.0.1:8084  OpenEMS management REST/JSON-RPC
+0.0.0.0:8085    BMS WebSocket
+</code></pre>
+<p>Mở Felix tại <code>http://192.168.4.127:8080/system/console</code>. Update từ release cũ
+chỉ đổi <code>Controller/Api/Websocket/maxiems.config</code> khi file đó vẫn đúng shape do
+deployer tạo, có <code>id="ctrlApiWebsocket0"</code> và legacy bind <code>127.0.0.1</code>. Component
+WebSocket custom hoặc file khác không bị sửa.</p>
+<p>Nếu một phase fail sau khi restricted SSH đã kết nối, CLI tự in block
+<code>FailureDiagnostics: Running</code> <strong>trước</strong> dòng <code>Rollback</code>. Block này có tối đa
+32 KiB và gồm:</p>
+<ul>
+<li>listener của đúng các cổng <code>8080</code>, <code>8085</code>, <code>8084</code>, <code>502</code> ở đầu block;</li>
+<li><code>systemctl status maxiems-edge.service</code> tối đa 30 dòng;</li>
+<li>80 dòng journal gần nhất của <code>maxiems-edge.service</code>;</li>
+<li>tối đa 100 TCP listener từ <code>ss</code>, gồm cả IPv4 và IPv6.</li>
+</ul>
+<p>Output đi qua cùng secret redactor với progress/report. Nếu helper diagnostics
+cũng fail, CLI in lỗi diagnostics ngắn rồi vẫn rollback; không cần mở terminal
+thứ hai để lấy log trong lúc transaction còn active.</p>
+<h3 id="giu-release-moi-e-kiem-tra-khi-healthcheck-fail">Giữ release mới để kiểm tra khi <code>HealthCheck</code> fail</h3>
+<p>Tạo release mới chứa CLI và payload đã cập nhật. Khi gọi <code>deploy</code>, thêm
+<code>--keep-failed-release</code> vào cuối command ở mục 9. Tùy chọn này chỉ giữ release
+khi lỗi thuộc <code>HealthCheck</code> sau khi transaction đã bắt đầu. CLI vẫn in
+<code>FailureDiagnostics</code>, kết thúc với trạng thái <code>Failed</code> và exit code 1. Release
+mới tiếp tục chạy; transaction lock còn mở để giữ khả năng rollback. Những lỗi
+ở phase khác vẫn rollback như thường lệ.</p>
+<p>Ví dụ với release dùng để inspect và profile demo:</p>
+<pre><code class="language-bash">cd &quot;$RELEASE_DIR&quot;
+./install.sh ssh \
+  --host &quot;$TARGET_HOST&quot; \
+  --port &quot;$TARGET_PORT&quot; \
+  --user &quot;$BOOTSTRAP_USER&quot; \
+  --identity &quot;$DEPLOY_KEY&quot; \
+  --deploy-option demo \
+  --kiosk managed \
+  --keep-failed-release
+</code></pre>
+<p>Trên target, xem release và trạng thái app:</p>
+<pre><code class="language-bash">readlink -f /opt/maxiems/current
+sudo systemctl status maxiems-edge.service --no-pager
+sudo journalctl -u maxiems-edge.service -n 100 --no-pager
+sudo ss -4 -lntp | grep -E ':(8080|8084|8085)\\b'
+</code></pre>
+<p>Lấy release ID từ report của lần deploy <code>Failed</code>. Khi đã kiểm tra xong, trên
+target chạy rollback transaction đó trước lần deploy kế tiếp:</p>
+<pre><code class="language-bash">cd /
+sudo /usr/local/libexec/maxiems-deploy-helper transaction-status &lt;RELEASE_ID&gt;
+sudo /usr/local/libexec/maxiems-deploy-helper rollback &lt;RELEASE_ID&gt;
+</code></pre>
+<p>Không coi release giữ lại là release đạt health check. Không chạy deployment
+tiếp theo khi transaction lock còn mở.
+Nếu shell đang đứng trong <code>/opt/maxiems/current</code>, rollback có thể xóa thư mục
+đang làm working directory và <code>systemctl</code>/SysV in <code>getcwd() failed</code> dù rollback
+vẫn tiếp tục. Sau lệnh, kiểm tra <code>transaction-status</code> là <code>rolled-back</code>, lock
+<code>/run/maxiems-deploy-transaction/id</code> không còn và <code>current</code> trỏ release cũ.</p>
+<p>Các read method cần valid BMS token:</p>
+<pre><code class="language-text">bms.tools.time.status({token})
+bms.tools.serial.list({token})
+bms.tools.tcp.list({token})
+</code></pre>
+<p>Các mutation method:</p>
+<pre><code class="language-text">bms.tools.time.configure({token, serverIp})
+bms.tools.serial.update(...)
+bms.tools.tcp.create(...)
+bms.tools.tcp.update(...)
+bms.tools.tcp.delete(...)
+</code></pre>
+<p>Time configure và TCP mutations yêu cầu <code>PLATFORM_ADMIN</code>. Chỉ gọi khi test plan
+cho phép. Sau configure NTP, reload <code>bms.tools.time.status</code>; không tự coi
+configure response là synchronized.</p>
+<h2 id="12-troubleshooting-nhanh">12. Troubleshooting nhanh</h2>
+<table>
+<thead>
+<tr>
+<th>Lỗi</th>
+<th>Cách xử lý</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Release directory đã tồn tại</td>
+<td>Chọn <code>RELEASE_DIR</code> mới; builder không overwrite</td>
+</tr>
+<tr>
+<td>Cache output không rỗng</td>
+<td>Dùng cache root mới; không trộn package version</td>
+</tr>
+<tr>
+<td>Checksum/architecture sai</td>
+<td>Collect lại đúng <code>arm64</code> hoặc <code>amd64</code></td>
+</tr>
+<tr>
+<td>Stale BMS API bundle</td>
+<td>Chạy lại toàn bộ <code>build-bms-release.sh</code></td>
+</tr>
+<tr>
+<td>CLI cần interactive terminal</td>
+<td>Chạy trực tiếp; không pipe secret hoặc redirect stdin</td>
+</tr>
+<tr>
+<td>SSH/sudo thất bại</td>
+<td>Test lại first/subsequent flow ở bước 7</td>
+</tr>
+<tr>
+<td>SSH host key changed</td>
+<td>Dừng và xác minh fingerprint mới qua kênh tin cậy</td>
+</tr>
+<tr>
+<td>Deploy option mismatch</td>
+<td>Dùng profile đã chọn lúc fresh install</td>
+</tr>
+<tr>
+<td><code>RolledBack</code>/<code>Failed</code></td>
+<td>Đọc block <code>FailureDiagnostics</code> ngay trước <code>Rollback</code>, rồi mở report để đối chiếu phase đầu tiên lỗi</td>
+</tr>
+<tr>
+<td><code>port 8080/8085 is not listening</code> dù <code>ss</code> hiện <code>*:PORT</code></td>
+<td>Payload cũ lọc <code>ss -4</code> và bỏ sót dual-stack wildcard. Build payload mới; helper đọc <code>ss</code> cả hai family rồi thử TCP IPv4 tới port đó.</td>
+</tr>
+<tr>
+<td>UI thiếu trang BMS mới</td>
+<td>Build lại <code>maxicom-frontend</code>, tạo release mới và kiểm tra active config trong <code>payload.zip</code> theo bước 5</td>
+</tr>
+<tr>
+<td><code>maxiems-kiosk.service</code> active nhưng màn hình trống</td>
+<td>Kiểm tra Nginx HTTP 200, socket Wayland của <code>admin</code>, journal kiosk và tty1 theo bước 11</td>
+</tr>
+<tr>
+<td>Bàn phím ảo nhấp nháy hoặc không hiện</td>
+<td>Kiểm tra release có frontend mới và <code>helpers/maxiems-keyboard-controller</code>; kiểm tra FIFO, process <code>wvkbd-mobintl</code> và focus trên trang</td>
+</tr>
+<tr>
+<td>NTP không đổi sau deploy</td>
+<td>Đây là expected; cấu hình qua page/API time configure</td>
+</tr>
+</tbody>
+</table>
+<p>Quy tắc cuối:</p>
+<ul>
+<li>Không giải nén toàn bộ <code>BMSApp.jar</code>.</li>
+<li>Không commit key, password, report nhạy cảm, cache hoặc release artifact.</li>
+<li>Không sửa, stage hoặc commit file ngoài scope.</li>
+<li>Dùng output directory mới cho mỗi release và giữ report theo release ID.</li>
+</ul>
+<h2 id="kiem-tra-nhanh-khi-chi-sua-deployer">Kiểm tra nhanh khi chỉ sửa deployer</h2>
+<p>Chạy test đúng project và filter; script compile source hiện tại bằng incremental
+build, mặc định không restore và không load WPF hoặc build Java/frontend:</p>
+<pre><code class="language-bash">cd &quot;$DEPLOYER&quot;
+./verify-deployer-change.sh infrastructure 'FullyQualifiedName~DeploymentFailureDiagnosticsTests'
+</code></pre>
+<p>Khi dependency thay đổi hoặc thiếu assets, thêm <code>--restore</code>. Restore giữ locked
+packages và NuGet audit; không tắt audit để che lỗi network. Test runner cần
+local IPC socket; khi chạy qua agent, dùng quyền thích hợp ngay từ đầu.</p>
+<p>Khi chỉ sửa C#/helper/systemd, có thể đóng payload mới từ BMS JAR đã build:</p>
+<pre><code class="language-bash">new_bms_release_dir
+cd &quot;$DEPLOYER&quot;
+./build-bms-release.sh &quot;$FE_BUILD&quot; &quot;$OFFLINE_CACHE&quot; arm64 &quot;$RELEASE_DIR&quot; --reuse-backend
+</code></pre>
+<p>Option này vẫn publish CLI, đóng helper hiện tại và tạo manifest/checksum mới.
+Nó không build lại Java. Chỉ dùng khi JAR đã chứa mọi thay đổi backend cần thiết;
+khi sửa Java hoặc <code>BMSApp.bndrun</code>, dùng lệnh mặc định không có option này.
+Frontend luôn lấy từ thư mục build đầu vào; nếu sửa frontend phải build UI trước.</p>
+<footer class="footer">Tài liệu đọc offline · Các lệnh chỉ chạy khi bạn tự thực hiện trong terminal.</footer>
+</main>
+</div>
+<script>
+document.querySelectorAll('pre > code').forEach(code => {
+ const tools = document.createElement('div'); tools.className = 'code-tools';
+ const button = document.createElement('button'); button.className = 'copy'; button.type = 'button';
+ button.textContent = 'Sao chép'; button.setAttribute('aria-label', 'Sao chép đoạn mã'); button.setAttribute('aria-live', 'polite');
+ tools.append(button); code.parentElement.prepend(tools);
+ button.addEventListener('click', async () => {
+  const text = code.textContent;
+  try {
+   if (navigator.clipboard && window.isSecureContext) await navigator.clipboard.writeText(text);
+   else {
+    const area = document.createElement('textarea'); area.value = text; area.style.position = 'fixed'; area.style.opacity = '0';
+    document.body.append(area); area.select(); const copied = document.execCommand('copy'); area.remove(); button.focus();
+    if (!copied) throw new Error('copy failed');
+   }
+   button.textContent = 'Đã chép';
+  } catch { button.textContent = 'Chọn và chép'; }
+  setTimeout(() => { button.textContent = 'Sao chép'; }, 2200);
+ });
+});
+const tocLinks = [...document.querySelectorAll('.toc a')];
+if (!tocLinks.length) document.querySelector('.navigation').hidden = true;
+if ('IntersectionObserver' in window) {
+ const observer = new IntersectionObserver(entries => {
+  const visible = entries.find(entry => entry.isIntersecting);
+  if (!visible) return;
+  tocLinks.forEach(link => {
+   if (decodeURIComponent(link.hash.slice(1)) === visible.target.id) link.setAttribute('aria-current', 'location');
+   else link.removeAttribute('aria-current');
+  });
+ }, { rootMargin:'-5% 0px -65% 0px' });
+ document.querySelectorAll('main h2[id],main h3[id]').forEach(heading => observer.observe(heading));
+}
+let foldedForPrint = [];
+window.addEventListener('beforeprint', () => { foldedForPrint = [...document.querySelectorAll('details:not([open])')]; foldedForPrint.forEach(item => item.open = true); });
+window.addEventListener('afterprint', () => { foldedForPrint.forEach(item => item.open = false); });
+</script>
+</body>
+</html>
