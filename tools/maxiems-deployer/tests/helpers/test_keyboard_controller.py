@@ -75,6 +75,15 @@ class KeyboardControllerTests(unittest.TestCase):
                 # Repeated touches/commands for the same layout keep it open.
                 self._send(fifo, 'normal')
                 self.assertEqual([first_pid], self._keyboard_pids(keyboard))
+                # Blur/show bursts keep the process and buffered commands survive.
+                self._send(fifo, 'hide\nnormal\nnormal')
+                time.sleep(0.35)
+                self.assertEqual([first_pid], self._keyboard_pids(keyboard))
+                inode = fifo.stat().st_ino
+                duplicate = subprocess.run([str(controller)], timeout=2)
+                self.assertEqual(duplicate.returncode, 0)
+                self.assertEqual(inode, fifo.stat().st_ino)
+                self.assertEqual([first_pid], self._keyboard_pids(keyboard))
                 self._send(fifo, 'dialer')
                 second_pid = self._wait_for_keyboard(keyboard, excluding=first_pid)
                 self.assertNotEqual(first_pid, second_pid)

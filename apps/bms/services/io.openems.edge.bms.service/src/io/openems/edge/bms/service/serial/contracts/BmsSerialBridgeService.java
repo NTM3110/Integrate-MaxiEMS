@@ -10,6 +10,9 @@ public interface BmsSerialBridgeService {
 	List<SerialBridge> list() throws Exception;
 
 	SerialBridge update(String id, String alias, int baudRate, int databits, String parity, String stopbits,
-			Integer responseTimeoutMs)
+			Integer responseTimeoutMs, Integer moduleRestMs, String batchLogMode)
+			throws Exception;
+
+	List<SerialBridge> updateBatchTiming(int responseTimeoutMs, int moduleRestMs, String batchLogMode)
 			throws Exception;
 }

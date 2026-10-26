@@ -6,9 +6,15 @@ fifo=/var/lib/maxiems/kbd/kbd-command
 keyboard=/opt/maxiems/current/helpers/wvkbd-mobintl
 keyboard_mode=
 [[ -x "$keyboard" ]] || { echo "Keyboard binary is missing: $keyboard" >&2; exit 1; }
+# A second Sway/controller start must not replace the live command pipe.
+exec 9>"${fifo}.lock"
+/usr/bin/flock -n 9 || exit 0
 rm -f "$fifo"
 mkfifo -m 0620 "$fifo"
 chgrp openems "$fifo"
+# Keep the pipe open across commands so concurrent writers cannot lose a line
+# when a per-command reader closes. Children must not inherit these descriptors.
+exec 8<>"$fifo"
 
 keyboard_pids() {
     # Match the exact MAXiEMS executable path and this Sway user's processes.
@@ -40,27 +46,40 @@ stop_keyboard() {
     echo "Keyboard processes are still running; refusing to start another" >&2
     return 1
 }
-trap 'stop_keyboard || true; rm -f "$fifo"' EXIT INT TERM
-
-while true; do
-    IFS= read -r action < "$fifo" || continue
-    case "$action" in
+start_keyboard() {
+    case "$1" in
         normal)
-            if [[ "$keyboard_mode" == normal && -n "$(keyboard_pids)" ]]; then
-                continue
-            fi
-            if stop_keyboard; then
-                "$keyboard" --non-exclusive &
-                keyboard_mode=normal
-            fi
+            "$keyboard" --non-exclusive &
             ;;
         dialer)
-            if [[ "$keyboard_mode" == dialer && -n "$(keyboard_pids)" ]]; then
+            "$keyboard" --non-exclusive -l dialer &
+            ;;
+    esac
+}
+
+trap 'stop_keyboard || true; rm -f "$fifo"' EXIT
+trap 'exit 0' INT TERM
+
+while true; do
+    IFS= read -r action <&8 || continue
+    # A touch can briefly move through a button/select before the next input.
+    # Cancel a pending hide when a newer show arrives within the grace period.
+    if [[ "$action" == hide ]]; then
+        while IFS= read -r -t 0.2 next <&8; do
+            case "$next" in
+                normal|dialer) action=$next; break ;;
+                hide) ;; # Extend the grace period for another hide.
+            esac
+        done
+    fi
+    case "$action" in
+        normal|dialer)
+            if [[ "$keyboard_mode" == "$action" && -n "$(keyboard_pids)" ]]; then
                 continue
             fi
             if stop_keyboard; then
-                "$keyboard" --non-exclusive -l dialer &
-                keyboard_mode=dialer
+                start_keyboard "$action" 8>&- 9>&-
+                keyboard_mode=$action
             fi
             ;;
         hide) stop_keyboard || true ;;

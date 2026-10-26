@@ -6,7 +6,10 @@ import os
 from pathlib import Path
 import socket
 import tempfile
+import threading
 import unittest
+import urllib.error
+import urllib.request
 from unittest.mock import Mock, patch
 
 
@@ -39,6 +42,35 @@ class KioskSupervisorTests(unittest.TestCase):
             response.read.return_value = b'<!doctype html><html data-sveltekit-preload-data="hover">'
             self.assertFalse(self.kiosk.ready())
 
+    def test_waiting_page_has_reload_button_and_reports_site_readiness(self):
+        server = self.kiosk.ThreadingHTTPServer(('127.0.0.1', 0), self.kiosk.WaitingPage)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        url = f'http://127.0.0.1:{server.server_port}'
+        try:
+            page = urllib.request.urlopen(url + '/', timeout=2).read().decode()
+            self.assertIn('>Reload</button>', page)
+            self.assertIn('<img src="/logo.png" alt="MAXiCom logo">', page)
+            self.assertIn('The service is down or has not started yet', page)
+            self.assertNotIn('MAXiEMS BMS is starting', page)
+            self.assertNotIn('BMS service', page)
+            self.assertIn("location.replace('http://localhost:80')", page)
+            logo = SOURCE.parents[7] / 'maxicom-bms-svelte/static/MAXiCom_Logo.png'
+            with patch.object(self.kiosk, 'LOGO_PATH', logo):
+                with urllib.request.urlopen(url + '/logo.png', timeout=2) as response:
+                    self.assertEqual('image/png', response.headers['Content-Type'])
+                    self.assertEqual(logo.read_bytes(), response.read())
+            with patch.object(self.kiosk, 'ready', side_effect=(False, True)):
+                with self.assertRaises(urllib.error.HTTPError) as unavailable:
+                    urllib.request.urlopen(url + '/status', timeout=2)
+                self.assertEqual(503, unavailable.exception.code)
+                with urllib.request.urlopen(url + '/status', timeout=2) as available:
+                    self.assertEqual(200, available.status)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
     def test_stops_and_reaps_browser_before_relaunch(self):
         child = Mock()
         child.poll.return_value = None
@@ -47,6 +79,21 @@ class KioskSupervisorTests(unittest.TestCase):
         child.terminate.assert_called_once()
         child.wait.assert_called_once_with(timeout=5)
         self.assertIsNone(self.kiosk.child)
+
+    def test_managed_profile_removes_stale_singleton_locks_only(self):
+        with tempfile.TemporaryDirectory() as root:
+            profile = Path(root) / 'profile'
+            profile.mkdir()
+            (profile / 'SingletonLock').symlink_to('old-host-123')
+            (profile / 'SingletonCookie').write_text('stale')
+            (profile / 'Preferences').write_text('keep')
+
+            self.kiosk.prepare_profile(profile)
+
+            self.assertFalse((profile / 'SingletonLock').exists())
+            self.assertFalse((profile / 'SingletonCookie').exists())
+            self.assertEqual('keep', (profile / 'Preferences').read_text())
+            self.assertEqual(0o700, profile.stat().st_mode & 0o777)
 
     def test_discovers_only_private_owned_wayland_socket(self):
         with tempfile.TemporaryDirectory() as root:

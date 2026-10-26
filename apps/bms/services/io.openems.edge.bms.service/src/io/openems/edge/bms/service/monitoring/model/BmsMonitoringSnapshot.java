@@ -24,6 +24,8 @@ public record BmsMonitoringSnapshot(String stringKey, UUID snapshotGeneration, l
 		BmsCalculationSnapshot calculationSnapshot, UUID publicationGeneration, long publicationRevision,
 		Map<Alarm, AlarmEvaluation> alarmEvaluations, EstimatorProvenance socEstimator,
 		EstimatorProvenance sohEstimator) {
+	/** Reserved source identity for an alarm frame published before any measurement. */
+	public static final UUID NO_SOURCE_GENERATION = new UUID(0L, 0L);
 
 	public BmsMonitoringSnapshot {
 		cells = Map.copyOf(cells);

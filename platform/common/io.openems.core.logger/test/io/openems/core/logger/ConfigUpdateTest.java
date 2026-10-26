@@ -51,6 +51,31 @@ public class ConfigUpdateTest {
 	}
 
 	@Test
+	public void bmsBatchFileIsAddedWithoutChangingExistingRootLogger() throws Exception {
+		var property = "maxiems.bms.batch.log.file";
+		var previous = System.getProperty(property);
+		try {
+			System.setProperty(property, "/var/log/openems/bms-batch.log");
+			Configuration config = new DummyConfiguration() //
+					.addProperty("log4j2.rootLogger.level", "DEBUG")
+					.addProperty("log4j2.rootLogger.appenderRef.console.ref", "console");
+			var result = LoggerConfigurator.getCurrentConfiguration(config, testConfig(""));
+			assertTrue(result.isPresent());
+			var updated = result.get();
+			assertEquals("DEBUG", DictionaryUtils.getAsString(updated, "log4j2.rootLogger.level"));
+			assertEquals("console", DictionaryUtils.getAsString(updated, "log4j2.rootLogger.appenderRef.console.ref"));
+			assertEquals("/var/log/openems/bms-batch.log",
+					DictionaryUtils.getAsString(updated, "log4j2.appender.bmsBatch.fileName"));
+			assertEquals("io.openems.edge.bms.bridge.modbus.BmsModbusBatchWorker",
+					DictionaryUtils.getAsString(updated, "log4j2.logger.bmsBatch.name"));
+			assertEquals("true", DictionaryUtils.getAsString(updated, "log4j2.logger.bmsBatch.additivity"));
+		} finally {
+			if (previous == null) System.clearProperty(property);
+			else System.setProperty(property, previous);
+		}
+	}
+
+	@Test
 	public void currentConfigFile() throws Exception {
 		Configuration config = new DummyConfiguration();
 

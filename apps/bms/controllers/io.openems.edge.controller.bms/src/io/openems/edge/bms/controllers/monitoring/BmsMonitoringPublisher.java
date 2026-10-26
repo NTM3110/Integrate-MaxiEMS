@@ -26,11 +26,19 @@ final class BmsMonitoringPublisher {
 		boolean sourceUnavailable = source == null;
 		if (sourceUnavailable) {
 			source = this.latest == null ? null : this.latest.calculationSnapshot();
-			if (source == null) return null;
+			if (source == null) {
+				if (this.latest != null && this.latest.stringKey().equals(stringKey)
+						&& Objects.equals(this.latest.activeCalibration(), context)
+						&& Objects.equals(this.lastPolicy, policy)
+						&& this.latest.currentDirectionMapping() == direction) return this.latest;
+				this.latest = BmsMonitoringEvaluator.missingSource(stringKey, context, policy, direction,
+						nowMillis).withPublication(this.generation, ++this.revision);
+				this.lastPolicy = policy;
+				return this.latest;
+			}
 		}
-		boolean stale = sourceUnavailable || source.currentMeasuredAt() == null
-				|| nowMillis - source.capturedAt() > policy.snapshotFreshnessSeconds() * 1_000L
-				|| nowMillis - source.currentMeasuredAt() > policy.snapshotFreshnessSeconds() * 1_000L;
+		boolean stale = sourceUnavailable
+				|| nowMillis - source.capturedAt() >= policy.snapshotFreshnessSeconds() * 1_000L;
 		var previous = this.latest;
 		boolean contextChanged = previous == null || !Objects.equals(previous.activeCalibration(), context);
 		boolean baselineChanged = !Objects.equals(this.lastBaseline, baseline);

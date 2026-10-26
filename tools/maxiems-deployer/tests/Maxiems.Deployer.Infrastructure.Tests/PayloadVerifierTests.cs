@@ -66,6 +66,34 @@ public sealed class PayloadVerifierTests
     }
 
     [TestMethod]
+    public void PublicVersionCannotReplaceInternalIdentityOrOmitHistory()
+    {
+        var extracted = Path.Combine(this.temporaryDirectory, "public-version");
+        Directory.CreateDirectory(extracted);
+        var content = Encoding.UTF8.GetBytes("fixture");
+        File.WriteAllBytes(Path.Combine(extracted, "fixture.txt"), content);
+        var contentHash = Convert.ToHexString(SHA256.HashData(content)).ToLowerInvariant();
+        var payloadHash = Convert.ToHexString(SHA256.HashData(
+            Encoding.UTF8.GetBytes($"fixture.txt\0{content.Length}\0{contentHash}\n"))).ToLowerInvariant();
+        var manifest = new JsonObject
+        {
+            ["formatVersion"] = 2,
+            ["releaseId"] = $"20261026025300-{payloadHash[..12]}",
+            ["buildTimestampUtc"] = "2026-10-26T02:53:00Z",
+            ["payloadHash"] = payloadHash,
+            ["releaseVersion"] = "v0.0.22",
+            ["files"] = new JsonArray(new JsonObject
+            {
+                ["path"] = "fixture.txt", ["length"] = content.Length, ["sha256"] = contentHash,
+            }),
+        };
+        File.WriteAllText(Path.Combine(extracted, "manifest.json"), manifest.ToJsonString());
+        var result = PayloadVerifier.VerifyExtractedDirectory(extracted);
+        Assert.IsFalse(result.IsValid);
+        Assert.IsTrue(result.Mismatches.Any(item => item.Reason.Contains("cumulative release.txt")));
+    }
+
+    [TestMethod]
     public void BuilderProducesByteIdenticalVerifiedArchives()
     {
         var fixture = this.CreateFixture();

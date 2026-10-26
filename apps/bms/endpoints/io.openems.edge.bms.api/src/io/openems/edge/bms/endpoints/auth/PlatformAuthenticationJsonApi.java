@@ -76,7 +76,7 @@ public class PlatformAuthenticationJsonApi implements JsonApi {
 	}
 
 	private static JsonObject loginJson(PlatformAuthenticationService.Login login) {
-		var json = principalJson(login.principal()); json.addProperty("token", login.token()); json.addProperty("expiresAt", login.expiresAt().toString()); return json;
+		var json = principalJson(login.principal()); json.addProperty("token", login.token()); json.addProperty("expiresAt", login.expiresAt() == null ? null : login.expiresAt().toString()); return json;
 	}
 
 	private static JsonObject principalJson(AuthenticatedPrincipal principal) {

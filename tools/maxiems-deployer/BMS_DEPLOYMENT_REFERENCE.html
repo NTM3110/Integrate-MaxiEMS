@@ -123,7 +123,7 @@ hr { border:0; border-top:1px solid var(--line); margin:32px 0; }
 
 </nav>
 <main id="content">
-<p class="subtitle">Chi tiết phase, đường dẫn, log và source code để tra cứu.</p>
+<p class="subtitle"></p>
 <h1 id="tra-cuu-deployment-bms">Tra cứu deployment BMS</h1>
 <p>Đây là phần tra cứu chi tiết. Nếu mới bắt đầu, đọc
 <a href="BMS_DEPLOYMENT_TROUBLESHOOTING_GUIDE.html">Giải thích deploy và cách tìm lỗi</a>
@@ -394,6 +394,10 @@ dẫn cần dùng cho chính lần chạy đó.</p>
 </tr>
 <tr>
 <td><code>/opt/maxiems/current/release.txt</code></td>
+<td>Lịch sử phiên bản công khai cộng dồn.</td>
+</tr>
+<tr>
+<td><code>/opt/maxiems/current/build-info.txt</code></td>
 <td>Release ID, thời gian build UTC, Git revision, payloadHash.</td>
 </tr>
 <tr>
@@ -506,6 +510,7 @@ hiện là forward-only; rollback không drop database để quay về schema c�
 <p><strong>Các lệnh tiếp theo chạy trên thiết bị.</strong></p>
 <p>Xem release đang được chọn và thời gian thiết bị:</p>
 <pre><code class="language-bash">readlink -f /opt/maxiems/current
+cat /opt/maxiems/current/build-info.txt
 cat /opt/maxiems/current/release.txt
 date -Is
 </code></pre>

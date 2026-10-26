@@ -27,6 +27,34 @@ import io.openems.edge.bms.service.strings.model.SocCheckpointPolicy;
 public class BmsStringLifecycleTest {
 
 	@Test
+	public void directionRoundTripsAndLegacyUpdatesKeepExplicitNegative() throws Exception {
+		var fixture = new Fixture();
+		var positive = io.openems.edge.bms.service.discharge.model.DischargeCurrentDirection.POSITIVE;
+		var negative = io.openems.edge.bms.service.discharge.model.DischargeCurrentDirection.NEGATIVE;
+		assertEquals(positive, fixture.lifecycle.create(definition(1)).dischargeCurrentDirection());
+		assertEquals(positive, fixture.lifecycle.get(1).dischargeCurrentDirection());
+		fixture.lifecycle.update(definition(1).withCurrentDirection(negative));
+		assertEquals(negative, fixture.lifecycle.get(1).dischargeCurrentDirection());
+		fixture.lifecycle.update(definition(1));
+		assertEquals(negative, fixture.lifecycle.get(1).dischargeCurrentDirection());
+		assertEquals("NEGATIVE", fixture.admin.byId("ctrlBmsHuasuCalc-str1").properties.get("dischargeCurrentDirection"));
+		assertEquals("NEGATIVE", fixture.admin.byId("ctrlBmsMonitoring-str1").properties.get("dischargeCurrentDirection"));
+		fixture.lifecycle.reconcileCalculator(fixture.lifecycle.get(1));
+		assertEquals(negative, fixture.lifecycle.get(1).dischargeCurrentDirection());
+	}
+
+	@Test
+	public void failedUpdateRestoresDirectionOnBothComponents() throws Exception {
+		var fixture = seeded(2);
+		fixture.admin.byId(taId(2)).failDelete = true;
+		assertThrows(Exception.class, () -> fixture.lifecycle.update(definition(1).withCurrentDirection(
+				io.openems.edge.bms.service.discharge.model.DischargeCurrentDirection.NEGATIVE)));
+		assertEquals("POSITIVE", fixture.admin.byId("ctrlBmsHuasuCalc-str1").properties.get("dischargeCurrentDirection"));
+		assertEquals("POSITIVE", fixture.admin.byId("ctrlBmsMonitoring-str1").properties.get("dischargeCurrentDirection"));
+		assertEquals(2, fixture.lifecycle.get(1).cellQty());
+	}
+
+	@Test
 	public void createIncludesExactTargetInFirstTaAndTcUpdate() throws Exception {
 		var fixture = new Fixture();
 		fixture.lifecycle.create(definition(2));
@@ -147,8 +175,8 @@ public class BmsStringLifecycleTest {
 		fixture.lifecycle.reconcileCalculator(definition(1));
 
 		assertEquals("AUTO", calculator.properties.get("estimatorMode"));
-		assertEquals("NEGATIVE", calculator.properties.get("dischargeCurrentDirection"));
-		assertEquals("NEGATIVE", monitoring.properties.get("dischargeCurrentDirection"));
+		assertEquals("POSITIVE", calculator.properties.get("dischargeCurrentDirection"));
+		assertEquals("POSITIVE", monitoring.properties.get("dischargeCurrentDirection"));
 		assertEquals(1, calculator.updateCount);
 		assertEquals(1, monitoring.updateCount);
 	}
@@ -169,8 +197,9 @@ public class BmsStringLifecycleTest {
 	public void monitoringDirectionIsPersistedAndSharedWithCalculatorDuringReconciliation() throws Exception {
 		var fixture = seeded(1);
 		var monitoring = fixture.admin.byId("ctrlBmsMonitoring-str1");
-		assertEquals("NEGATIVE", monitoring.properties.get("dischargeCurrentDirection"));
+		assertEquals("POSITIVE", monitoring.properties.get("dischargeCurrentDirection"));
 		monitoring.properties.put("dischargeCurrentDirection", "POSITIVE");
+		fixture.admin.byId("ctrlBmsHuasuCalc-str1").properties.put("dischargeCurrentDirection", "NEGATIVE");
 		fixture.admin.resetEvents();
 
 		fixture.lifecycle.update(definition(1));

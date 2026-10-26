@@ -34,9 +34,11 @@ fi
 python3 "$here/build-bms-payload.py" "${backend_args[@]}" --ui-dist "$ui" \
     --packages "$packages" --architecture "$arch" --output "$output/payload.zip"
 jq -r '"releaseId=\(.releaseId)\nbuildTimestampUtc=\(.buildTimestampUtc)\ngitRevision=\(.gitRevision)\npayloadHash=\(.payloadHash)"' \
-    "$output/payload.zip.manifest.json" > "$output/release.txt"
+    "$output/payload.zip.manifest.json" > "$output/build-info.txt"
+unzip -p "$output/payload.zip" release.txt > "$output/release.txt"
 cp -- "$here/BMS_DEPLOY.md" "$output/"
 /usr/bin/install --mode=0755 -- "$here/release/install.sh" "$output/install.sh"
+/usr/bin/install --mode=0755 -- "$here/release/uninstall.sh" "$output/uninstall.sh"
 /usr/bin/install --mode=0755 -- "$here/remote/usr/local/libexec/maxiems-bootstrap-helper" \
     "$output/maxiems-local-bootstrap-helper"
 (

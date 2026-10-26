@@ -294,7 +294,14 @@ public final class MonitoringAlarmStore {
 			}
 			if (state.sequence() != null && frame.snapshotSequence() < state.sequence()) return ProcessResult.LATE;
 		}
-		if (state.capturedAt() != null && !frame.capturedAt().isAfter(state.capturedAt())) return ProcessResult.LATE;
+		// Missing-source publications have no physical capture time. Their timestamp
+		// is the detection time; neither entering nor leaving that state should
+		// reject the next real measurement as an out-of-order acquisition.
+		if (!BmsMonitoringSnapshot.NO_SOURCE_GENERATION.equals(frame.snapshotGeneration())
+				&& !BmsMonitoringSnapshot.NO_SOURCE_GENERATION.equals(state.generation())
+				&& state.capturedAt() != null && !frame.capturedAt().isAfter(state.capturedAt())) {
+			return ProcessResult.LATE;
+		}
 		return null;
 	}
 

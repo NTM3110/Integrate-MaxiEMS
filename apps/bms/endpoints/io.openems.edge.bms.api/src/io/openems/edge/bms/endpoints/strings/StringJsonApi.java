@@ -98,7 +98,9 @@ public class StringJsonApi implements JsonApi {
 				number(params, "highResistanceThreshold", 0), number(params, "highTemperatureThreshold", 0),
 				number(params, "lowVoltageThreshold", 0), number(params, "highVoltageThreshold", 0),
 				required(params, "serialPortId"), optionalInt(params, "startTaUnitId", 1),
-				io.openems.edge.bms.service.strings.model.SocCheckpointPolicy.parse(optional(params, "socCheckpointPolicy")));
+				io.openems.edge.bms.service.strings.model.SocCheckpointPolicy.parse(optional(params, "socCheckpointPolicy")),
+				params.has("dischargeCurrentDirection")
+						? io.openems.edge.bms.service.discharge.model.DischargeCurrentDirection.parse(required(params, "dischargeCurrentDirection")) : null);
 	}
 
 	private static JsonObject detail(Detail value) {
@@ -143,6 +145,8 @@ public class StringJsonApi implements JsonApi {
 		json.addProperty("serialPortId", value.bridgeId());
 		json.addProperty("startTaUnitId", value.startTaUnitId());
 		json.addProperty("socCheckpointPolicy", value.socCheckpointPolicy().name());
+		json.addProperty("dischargeCurrentDirection", value.dischargeCurrentDirection() == null
+				? "POSITIVE" : value.dischargeCurrentDirection().name());
 		return json;
 	}
 
@@ -151,6 +155,8 @@ public class StringJsonApi implements JsonApi {
 		add(json, "ambientTemperature", value.ambientTemperature()); add(json, "stringCurrent", value.stringCurrent());
 		add(json, "stringSoC", value.stringSoC()); add(json, "stringSoH", value.stringSoH());
 		add(json, "stringVoltage", value.stringVoltage()); add(json, "midpointVoltage", value.midpointVoltage());
+		add(json, "midpointLeftVoltage", value.midpointVoltage());
+		add(json, "midpointRightVoltage", difference(value.stringVoltage(), value.midpointVoltage()));
 		add(json, "avgVoltage", value.avgVoltage()); add(json, "avgTemperature", value.avgTemperature());
 		add(json, "avgResistance", value.avgResistance()); add(json, "maxVoltage", value.maxVoltage());
 		add(json, "maxVoltageCellIndex", value.maxVoltageCellIndex()); add(json, "minVoltage", value.minVoltage());
@@ -162,6 +168,12 @@ public class StringJsonApi implements JsonApi {
 		json.add("socEstimator", estimator(value.socEstimator()));
 		json.add("sohEstimator", estimator(value.sohEstimator()));
 		return json;
+	}
+
+	private static Double difference(Double total, Double left) {
+		if (total == null || left == null || !Double.isFinite(total) || !Double.isFinite(left)) return null;
+		var right = total - left;
+		return Double.isFinite(right) ? right : null;
 	}
 
 	private static JsonObject calculationStatus(CalculationStatus value) {

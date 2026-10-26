@@ -20,6 +20,15 @@ final class FeatureSchemaMigration {
 	static void migrate(BmsDatabase database) throws SQLException {
 		try (var connection = database.getConnection(); var statement = connection.createStatement()) {
 			connection.setAutoCommit(false);
+			execute(statement, """
+				CREATE TABLE IF NOT EXISTS bms.first_full_acquisition_batch (
+					bridge_id VARCHAR(128) PRIMARY KEY,
+					generation UUID NOT NULL,
+					batch_id BIGINT NOT NULL,
+					completed_at TIMESTAMPTZ NOT NULL,
+					source_ids TEXT NOT NULL
+				)
+				""");
 			execute(statement, "ALTER TABLE bms.bms_string ADD COLUMN IF NOT EXISTS string_index INTEGER");
 			execute(statement,
 					"CREATE UNIQUE INDEX IF NOT EXISTS bms_string_index_unique ON bms.bms_string(string_index)");

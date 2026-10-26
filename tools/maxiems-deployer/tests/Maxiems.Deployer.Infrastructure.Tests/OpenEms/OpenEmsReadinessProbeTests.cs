@@ -63,11 +63,25 @@ public sealed class OpenEmsReadinessProbeTests
         Assert.IsTrue(handler.CallCount >= 2);
     }
 
-    private static OpenEmsReadinessProbe CreateProbe(HttpMessageHandler handler)
+    [TestMethod]
+    public async Task HttpRequestTimeoutIsRetriedUntilReadinessDeadline()
+    {
+        var handler = new TimeoutHandler();
+        var probe = CreateProbe(handler, TimeSpan.FromMilliseconds(20));
+
+        var exception = await Assert.ThrowsExactlyAsync<TimeoutException>(() =>
+            probe.WaitAsync(TimeSpan.FromMilliseconds(150), TimeSpan.FromMilliseconds(2)));
+
+        Assert.IsInstanceOfType<OperationCanceledException>(exception.InnerException);
+        Assert.IsTrue(handler.CallCount >= 2);
+    }
+
+    private static OpenEmsReadinessProbe CreateProbe(HttpMessageHandler handler, TimeSpan? requestTimeout = null)
     {
         var client = new HttpClient(handler);
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Basic", "fixture-only");
-        return new(new OpenEmsJsonRpcClient(client, new("https://localhost/jsonrpc"), TimeSpan.FromSeconds(1)));
+        return new(new OpenEmsJsonRpcClient(client, new("https://localhost/jsonrpc"),
+            requestTimeout ?? TimeSpan.FromSeconds(1)));
     }
 
     private static HttpResponseMessage Response(
@@ -100,6 +114,23 @@ public sealed class OpenEmsReadinessProbeTests
             var json = await request.Content!.ReadAsStringAsync(cancellationToken);
             using var document = JsonDocument.Parse(json);
             return response(document);
+        }
+    }
+
+    private sealed class TimeoutHandler : HttpMessageHandler
+    {
+        public int CallCount
+        {
+            get; private set;
+        }
+
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            this.CallCount++;
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            throw new InvalidOperationException("The timeout fixture unexpectedly completed.");
         }
     }
 }

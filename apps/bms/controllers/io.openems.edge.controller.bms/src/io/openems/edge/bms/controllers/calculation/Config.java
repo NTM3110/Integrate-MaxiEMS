@@ -49,7 +49,7 @@ import org.osgi.service.metatype.annotations.ObjectClassDefinition;
     String estimatorMode() default "AUTO";
 
     @AttributeDefinition(name = "Discharge current direction", description = "Must match the per-string Monitoring policy")
-    String dischargeCurrentDirection() default "NEGATIVE";
+    String dischargeCurrentDirection() default "POSITIVE";
 
 	@AttributeDefinition(name = "Estimator maximum current gap (seconds)")
 	int estimatorMaximumGapSeconds() default 60;

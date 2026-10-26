@@ -1,0 +1,121 @@
+#!/usr/bin/python3
+"""Manage the bounded journal namespace used only by maxiems-edge."""
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+CONFIG = Path('/etc/systemd/journald@maxiems-edge.conf.d/60-maxiems-limits.conf')
+SYSTEMCTL = '/usr/bin/systemctl'
+RANGES = ((32, 2048), (128, 8192), (4, 256), (2, 64), (1, 90), (1, 300), (100, 100000))
+KEYS = ('maximumUseMiB', 'keepFreeMiB', 'maximumFileSizeMiB', 'maximumFiles',
+        'retentionDays', 'rateLimitIntervalSeconds', 'rateLimitBurst')
+
+
+def validate(values):
+    if len(values) != len(RANGES):
+        raise ValueError('Expected seven integer journal limits')
+    parsed = []
+    for raw, (minimum, maximum), key in zip(values, RANGES, KEYS):
+        if not re.fullmatch(r'0|[1-9][0-9]*', raw):
+            raise ValueError(key + ' must be an integer')
+        value = int(raw)
+        if value < minimum or value > maximum:
+            raise ValueError(f'{key} must be between {minimum} and {maximum}')
+        parsed.append(value)
+    if parsed[2] > parsed[0]:
+        raise ValueError('maximumFileSizeMiB must not exceed maximumUseMiB')
+    return parsed
+
+
+def canonical(values):
+    return ('[Journal]\nStorage=persistent\nCompress=yes\n'
+            f'SystemMaxUse={values[0]}M\nSystemKeepFree={values[1]}M\n'
+            f'SystemMaxFileSize={values[2]}M\nSystemMaxFiles={values[3]}\n'
+            f'MaxRetentionSec={values[4]}day\nRateLimitIntervalSec={values[5]}s\n'
+            f'RateLimitBurst={values[6]}\n')
+
+
+def read_status():
+    try:
+        content = CONFIG.read_text(encoding='utf-8')
+    except OSError as exc:
+        raise ValueError('Journal limits are unavailable') from exc
+    patterns = (
+        r'SystemMaxUse=([0-9]+)M', r'SystemKeepFree=([0-9]+)M',
+        r'SystemMaxFileSize=([0-9]+)M', r'SystemMaxFiles=([0-9]+)',
+        r'MaxRetentionSec=([0-9]+)day', r'RateLimitIntervalSec=([0-9]+)s',
+        r'RateLimitBurst=([0-9]+)')
+    if not content.startswith('[Journal]\nStorage=persistent\nCompress=yes\n'):
+        raise ValueError('Journal limits file is not in the managed format')
+    matches = [re.search(r'^' + pattern + r'$', content, re.MULTILINE) for pattern in patterns]
+    if any(match is None for match in matches):
+        raise ValueError('Journal limits file is not in the managed format')
+    values = validate([match.group(1) for match in matches])
+    if content != canonical(values):
+        raise ValueError('Journal limits file is not in the managed format')
+    return dict(zip(KEYS, values))
+
+
+def configure(raw_values):
+    values = validate(raw_values)
+    if CONFIG.is_symlink():
+        raise ValueError('Journal limits path must not be a symbolic link')
+    previous = None
+    if CONFIG.exists():
+        read_status()  # Refuse to overwrite an operator file outside our canonical contract.
+        previous = CONFIG.read_bytes()
+    CONFIG.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    temporary = None
+    try:
+        fd, temporary = tempfile.mkstemp(prefix='.maxiems-journal-', dir=CONFIG.parent)
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            stream.write(canonical(values))
+            stream.flush()
+            os.fchmod(stream.fileno(), 0o644)
+            os.fsync(stream.fileno())
+        os.replace(temporary, CONFIG)
+        temporary = None
+        try:
+            subprocess.run([SYSTEMCTL, 'restart', 'systemd-journald@maxiems-edge.service'], check=True,
+                           timeout=15, env={'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LC_ALL': 'C'})
+        except (OSError, subprocess.SubprocessError):
+            if previous is None:
+                CONFIG.unlink(missing_ok=True)
+            else:
+                fd, rollback = tempfile.mkstemp(prefix='.maxiems-journal-rollback-', dir=CONFIG.parent)
+                with os.fdopen(fd, 'wb') as stream:
+                    stream.write(previous)
+                    stream.flush()
+                    os.fchmod(stream.fileno(), 0o644)
+                    os.fsync(stream.fileno())
+                os.replace(rollback, CONFIG)
+                subprocess.run([SYSTEMCTL, 'restart', 'systemd-journald@maxiems-edge.service'],
+                               timeout=15, check=False,
+                               env={'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LC_ALL': 'C'})
+            raise
+    finally:
+        if temporary:
+            os.unlink(temporary)
+    return read_status()
+
+
+def main(args):
+    if os.geteuid() != 0:
+        raise PermissionError('Root permission is required')
+    if args == ['status']:
+        return read_status()
+    if len(args) == 8 and args[0] == 'configure':
+        return configure(args[1:])
+    raise ValueError('Usage: maxiems-journal-helper status | configure <seven integer limits>')
+
+
+if __name__ == '__main__':
+    try:
+        print(json.dumps(main(sys.argv[1:]), separators=(',', ':')))
+    except (OSError, ValueError, PermissionError, subprocess.SubprocessError) as exc:
+        print(str(exc), file=sys.stderr)
+        sys.exit(1)

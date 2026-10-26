@@ -68,12 +68,13 @@ fi
 /usr/bin/install --owner=root --group=root --mode=0700 \
 	"$SOURCE/maxiems-network-ops" /usr/local/libexec/maxiems-network-ops
 /usr/bin/install --owner=root --group=root --mode=0700 "$SOURCE/maxiems-bms-setup" /usr/local/libexec/maxiems-bms-setup
-for helper in maxiems-network-helper maxiems-time-helper maxiems-system-helper maxiems-wifi maxiems-netcfg maxiems-gpio maxiems-keyboard; do
+for helper in maxiems-network-helper maxiems-time-helper maxiems-journal-helper maxiems-system-helper maxiems-wifi maxiems-netcfg maxiems-gpio maxiems-keyboard; do
  /usr/bin/install --owner=root --group=root --mode=0755 "$SOURCE/$helper" "/usr/local/sbin/$helper"
 done
 /usr/bin/rm -f -- \
 	/usr/local/libexec/maxiems-network-helper \
 	/usr/local/libexec/maxiems-time-helper \
+	/usr/local/libexec/maxiems-journal-helper \
 	/usr/local/libexec/maxiems-system-helper
 /usr/sbin/usermod --append --groups dialout openems
 architecture="$(/usr/bin/dpkg --print-architecture)"

@@ -6,6 +6,9 @@ import json
 import os
 from pathlib import Path
 import pwd
+import re
+import stat
+import tempfile
 import secrets
 import subprocess
 import sys
@@ -74,7 +77,8 @@ def seed_serial_bridges(profile):
             'id': f'modbus{index}', 'alias': f'BMS String {index + 1}', 'enabled': True,
             'portName': port, 'baudRate': 9600, 'databits': 8, 'stopbits': 'ONE',
             'parity': 'NONE', 'logVerbosity': 'NONE', 'invalidateElementsAfterReadErrors': 1,
-            'responseTimeoutMs': 100,
+            'responseTimeoutMs': 100, 'moduleRestMs': 0,
+            'batchLogMode': 'SUMMARY_AND_FAILURES',
         }, BMS_BRIDGE_FACTORY)
 
 
@@ -117,6 +121,10 @@ def migrate_serial_bridges():
             translated.append(line)
         if not any(line.startswith('responseTimeoutMs=') for line in translated):
             translated.append('responseTimeoutMs=I"100"')
+        if not any(line.startswith('moduleRestMs=') for line in translated):
+            translated.append('moduleRestMs=I"0"')
+        if not any(line.startswith('batchLogMode=') for line in translated):
+            translated.append('batchLogMode="SUMMARY_AND_FAILURES"')
         new.parent.mkdir(parents=True, exist_ok=True)
         account = pwd.getpwnam('openems')
         parent = new.parent
@@ -135,6 +143,108 @@ def migrate_serial_bridges():
         old.unlink()
         migrated += 1
     return migrated
+
+
+def atomic_replace(path, content, metadata):
+    """Publish bytes on the same filesystem, preserving owner and mode."""
+    descriptor, temporary_name = tempfile.mkstemp(prefix='.' + path.name + '.', dir=path.parent)
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(descriptor, 'wb') as stream:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chown(temporary, metadata.st_uid, metadata.st_gid)
+        os.chmod(temporary, stat.S_IMODE(metadata.st_mode))
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def profile_migration_plan():
+    """Validate all sources before any SQL, config, or profile mutation."""
+    marker = STATE / PROFILE_MARKER
+    if marker.is_symlink() or not marker.is_file():
+        raise RuntimeError('Profile migration requires a managed demo or real profile marker')
+    profile = marker.read_text().strip()
+    if profile not in ('demo', 'real'):
+        raise RuntimeError('Only demo-to-real profile migration is supported')
+    if not (STATE / 'database.json').is_file():
+        raise RuntimeError('Profile migration requires managed database credential state')
+    # Legacy in-process simulation must be disabled explicitly; never silently delete it.
+    # PTY simulators are external: disconnecting every bridge from their PTYs isolates them.
+    for candidate in CONFIG.rglob('*.config'):
+        text = candidate.read_text()
+        identities = re.findall(r'^service\.(?:factoryPid|pid)="([^"\n]+)"$', text, re.M)
+        if any(re.search(r'(?:Bms.*(?:Demo|Simulator)|(?:Demo|Simulator).*Bms)', identity, re.I)
+               for identity in identities):
+            if not re.search(r'^enabled=B"false"$', text, re.M):
+                raise RuntimeError('Disable in-process BMS demo/simulator components before migration')
+        if candidate not in managed_serial_bridge_paths() and re.search(r'^portName="/dev/ttyBMS', text, re.M):
+            raise RuntimeError('Unmanaged demo serial configuration requires explicit operator migration')
+    plan = []
+    for index, (demo_port, real_port) in enumerate(zip(
+            ['/dev/ttyBMS1', '/dev/ttyBMS3', '/dev/ttyBMS5'],
+            ['/dev/ttyS1', '/dev/ttyS7', '/dev/ttyS9'])):
+        candidates = [(factory, config_path(f'{factory}.maxiems-modbus{index}'))
+                      for factory in (LEGACY_BRIDGE_FACTORY, BMS_BRIDGE_FACTORY)]
+        present = [(factory, path) for factory, path in candidates if path.exists() or path.is_symlink()]
+        if len(present) != 1:
+            raise RuntimeError(f'Profile migration requires exactly one managed bridge modbus{index}')
+        factory, path = present[0]
+        if any(part.is_symlink() for part in [path, *path.parents] if part != CONFIG.parent):
+            raise RuntimeError('Profile migration bridge path is unsafe')
+        if not path.is_file():
+            raise RuntimeError('Profile migration bridge is not a regular file')
+        lines = path.read_text().splitlines()
+        for key, expected in {'id': f'modbus{index}', 'service.factoryPid': factory,
+                              'service.pid': f'{factory}.maxiems-modbus{index}'}.items():
+            if [line for line in lines if line.startswith(key + '=')] != [f'{key}="{expected}"']:
+                raise RuntimeError(f'Profile migration bridge modbus{index} has unexpected {key}')
+        ports = [line for line in lines if line.startswith('portName=')]
+        if len(ports) != 1:
+            raise RuntimeError(f'Profile migration bridge modbus{index} has ambiguous port')
+        if ports[0] == f'portName="{demo_port}"' and profile == 'demo':
+            port = real_port
+        elif re.fullmatch(r'portName="/dev/(?:ttyS[0-9]+|ttyUSB[0-9]+|ttyACM[0-9]+)"', ports[0]):
+            port = ports[0][10:-1]
+        else:
+            raise RuntimeError(f'Profile migration bridge modbus{index} has an unsupported or mismatched port')
+        pending = config_path(f'{BMS_BRIDGE_FACTORY}.maxiems-modbus{index}').with_suffix('.pending')
+        if pending.exists() or pending.is_symlink():
+            raise RuntimeError('Interrupted managed bridge migration requires rollback')
+        plan.append((index, port))
+    if len({port for _, port in plan}) != len(plan):
+        raise RuntimeError('Profile migration would assign multiple managed bridges to one physical port')
+    return profile, plan
+
+
+def migrate_demo_to_real():
+    profile, plan = profile_migration_plan()
+    paths = [*managed_serial_bridge_paths(), STATE / PROFILE_MARKER]
+    snapshots = {path: (path.read_bytes(), path.stat()) if path.exists() else None for path in paths}
+    try:
+        # Reuse normal managed database/auth setup; never rotate credentials or seed strings.
+        setup(profile)
+        for index, port in plan:
+            path = config_path(f'{BMS_BRIDGE_FACTORY}.maxiems-modbus{index}')
+            content = re.sub(r'^portName=.*$', lambda _: f'portName="{port}"', path.read_text(), flags=re.M)
+            if content.encode() != path.read_bytes():
+                atomic_replace(path, content.encode(), path.stat())
+        marker = STATE / PROFILE_MARKER
+        if profile != 'real':
+            atomic_replace(marker, b'real\n', marker.stat())
+    except Exception:
+        for path, snapshot in snapshots.items():
+            if snapshot is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                atomic_replace(path, *snapshot)
+        for index in range(3):
+            config_path(f'{BMS_BRIDGE_FACTORY}.maxiems-modbus{index}').with_suffix('.pending').unlink(missing_ok=True)
+        raise
+    print('Profile migration demo-to-real complete; managed bridge IDs, tuning and database preserved')
 
 
 def setup(profile):
@@ -224,11 +334,13 @@ def ready():
 
 
 if __name__ == '__main__':
-    if os.geteuid() != 0 or (sys.argv[1:] not in (['setup', 'real'], ['setup', 'demo'], ['ready'])):
+    if os.geteuid() != 0 or (sys.argv[1:] not in (['setup', 'real'], ['setup', 'demo'], ['ready'], ['migrate-demo-to-real'])):
         sys.exit(64)
     os.umask(0o077)
     try:
-        if sys.argv[1] == 'setup':
+        if sys.argv[1] == 'migrate-demo-to-real':
+            migrate_demo_to_real()
+        elif sys.argv[1] == 'setup':
             setup(sys.argv[2])
         else:
             ready()

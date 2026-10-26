@@ -11,6 +11,7 @@ public sealed class RuntimeHardeningTemplateTests
     {
         var unit = Read("etc", "systemd", "system", "maxiems-edge.service");
         StringAssert.Contains(unit, "Type=simple");
+        StringAssert.Contains(unit, "LogNamespace=maxiems-edge");
         StringAssert.Contains(unit, "User=openems\nGroup=openems");
         StringAssert.Contains(unit, "AmbientCapabilities=CAP_NET_BIND_SERVICE");
         Assert.IsFalse(unit.Contains("CapabilityBoundingSet=", StringComparison.Ordinal));
@@ -28,6 +29,24 @@ public sealed class RuntimeHardeningTemplateTests
         Assert.IsFalse(unit.Contains("WatchdogSec", StringComparison.Ordinal));
         Assert.IsFalse(unit.Contains("User=root", StringComparison.Ordinal));
     }
+
+	[TestMethod]
+	public void EdgeJournalHasDedicatedLimitsAndRollbackProtection()
+	{
+		var limits = Read("etc", "systemd", "journald@maxiems-edge.conf.d", "60-maxiems-limits.conf");
+		var runtime = Read("usr", "local", "libexec", "maxiems-runtime-config-ops");
+		var deploy = Read("usr", "local", "libexec", "maxiems-deploy-ops");
+		var helper = Read("usr", "local", "sbin", "maxiems-journal-helper");
+		StringAssert.Contains(limits, "SystemMaxUse=128M");
+		StringAssert.Contains(limits, "SystemKeepFree=1024M");
+		StringAssert.Contains(runtime, "if [[ \"$journal_existed\" == 'false' ]]");
+		StringAssert.Contains(deploy, "snapshot_path \"$transaction\" 'edge-journal-limits'");
+		StringAssert.Contains(deploy, "restore_path \"$transaction\" 'edge-journal-limits'");
+		StringAssert.Contains(deploy, "systemctl try-restart systemd-journald@maxiems-edge.service");
+		StringAssert.Contains(deploy, "systemctl stop systemd-journald@maxiems-edge.service");
+		StringAssert.Contains(helper, "maximumFileSizeMiB must not exceed maximumUseMiB");
+		StringAssert.Contains(helper, "systemd-journald@maxiems-edge.service");
+	}
 
     [TestMethod]
     public void NginxHasSpaCacheAndOnlyLoopbackApiUpstreams()

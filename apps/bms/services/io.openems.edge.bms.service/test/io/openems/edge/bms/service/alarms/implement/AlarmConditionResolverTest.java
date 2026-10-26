@@ -16,6 +16,7 @@ import io.openems.edge.bms.service.monitoring.model.BmsCurrentDirectionMapping;
 import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot;
 import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot.Alarm;
 import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot.AlarmDetail;
+import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot.CellMeasurementQuality;
 import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot.ModeEvidence;
 import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot.ModeQuality;
 import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot.ModeSource;
@@ -69,6 +70,24 @@ public class AlarmConditionResolverTest {
 		var stale = frame(OperatingMode.UNKNOWN, ModeQuality.STALE, null, true, List.of());
 		assertEquals(Observation.ACTIVE, AlarmConditionResolver.resolve(stale, Alarm.SENSOR_MODULE_FAILURE, null,
 				null, false, AlarmLifecyclePolicy.defaults().rule(Alarm.SENSOR_MODULE_FAILURE)).observation());
+	}
+
+	@Test
+	public void failedCellSuspendsOnlyItsOwnAlarmWhileStringAlarmStillClears() {
+		var original = frame(OperatingMode.IDLE, ModeQuality.VALID, 0.1, false, List.of());
+		var retained = new BmsMonitoringSnapshot.CellMeasurements(1, 1.8, 1_800.0, 25.0,
+				60.0, 90.0, "MODBUS_COMMUNICATION_FAILED", 2_250.0, null, null,
+				original.capturedAt().toEpochMilli() - 1_000, 1_000L, CellMeasurementQuality.RETAINED);
+		var frame = new BmsMonitoringSnapshot(original.stringKey(), original.snapshotGeneration(),
+				original.snapshotSequence(), original.capturedAt(), original.currentMeasuredAt(),
+				original.currentQuality(), false, original.reference(), original.string(), Map.of(1, retained),
+				original.thresholds(), original.activeCalibration(), original.operatingMode(),
+				original.currentDirectionMapping(), original.activeAlarms(), original.alarmMask(),
+				original.alarmDetails(), original.qualityWarning());
+		assertEquals(Observation.SUSPENDED, AlarmConditionResolver.resolve(frame, Alarm.LOW_CELL_VOLTAGE, 1,
+				2.0, true, AlarmLifecyclePolicy.defaults().rule(Alarm.LOW_CELL_VOLTAGE)).observation());
+		assertEquals(Observation.CLEAR, AlarmConditionResolver.resolve(frame, Alarm.BATTERY_VOLTAGE_LOW, null,
+				200.0, true, AlarmLifecyclePolicy.defaults().rule(Alarm.BATTERY_VOLTAGE_LOW)).observation());
 	}
 
 	@Test

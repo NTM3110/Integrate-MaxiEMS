@@ -230,6 +230,8 @@ begin_transaction() {
 		die 'current release path is not a symbolic link'
 	fi
 	snapshot_path "$transaction" 'edge-unit' '/etc/systemd/system/maxiems-edge.service'
+	snapshot_path "$transaction" 'edge-journal-limits' \
+		'/etc/systemd/journald@maxiems-edge.conf.d/60-maxiems-limits.conf'
 	snapshot_path "$transaction" 'gpio-mode-unit' '/etc/systemd/system/maxiems-gpio-mode.service'
 	snapshot_path "$transaction" 'kiosk-unit' '/etc/systemd/system/maxiems-kiosk.service'
 	snapshot_path "$transaction" 'kiosk-user-unit' '/etc/systemd/user/maxiems-kiosk.service'
@@ -262,6 +264,7 @@ begin_transaction() {
 	snapshot_path "$transaction" 'nginx-enabled' '/etc/nginx/sites-enabled/maxiems'
 	snapshot_path "$transaction" 'nginx-default' '/etc/nginx/sites-enabled/default'
 	snapshot_path "$transaction" 'legacy-nginx-maxicom' '/etc/nginx/sites-enabled/maxicom'
+	snapshot_path "$transaction" 'bms-deployment-profile' '/var/lib/maxiems/state/bms/deployment-profile'
 	snapshot_path "$transaction" 'managed-websocket-config' "$MANAGED_WEBSOCKET_CONFIG"
 	for index in 0 1 2; do
 		snapshot_path "$transaction" "legacy-bms-serial-$index" \
@@ -428,12 +431,21 @@ stage_release() {
 	/usr/bin/sort -u -o "$expected_files" "$expected_files"
 	/usr/bin/find "$staging" -type f -printf '%P\n' | /usr/bin/sort -u > "$transaction/actual-files"
 	/usr/bin/cmp --silent "$expected_files" "$transaction/actual-files" || die 'payload file inventory mismatch'
-	# Derive operator-facing release identity only after the archive inventory is verified.
-	# Keeping this file outside the canonical payload inventory avoids a hash cycle:
-	# releaseId includes payloadHash, while payloadHash identifies the ZIP file inventory.
+	# Lịch sử release mới thuộc inventory; metadata sinh sau để tránh vòng hash.
+	if /usr/bin/jq -e 'has("releaseVersion")' "$staging/manifest.json" >/dev/null; then
+		/usr/bin/jq -e '(.releaseVersion | type == "string") and
+			(.releaseVersion | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$")) and
+			any(.files[]; .path == "release.txt")' "$staging/manifest.json" >/dev/null \
+			|| die 'public release version/history is invalid'
+		local public_version
+		public_version="$(/usr/bin/jq -r '.releaseVersion' "$staging/manifest.json")"
+		/usr/bin/grep -Fxq 'MaxiEMS Release History' "$staging/release.txt" \
+			&& /usr/bin/grep -Fq "$public_version - " "$staging/release.txt" \
+			|| die 'public release history does not match manifest'
+	fi
 	/usr/bin/jq -r '"releaseId=\(.releaseId)\nbuildTimestampUtc=\(.buildTimestampUtc)\ngitRevision=\(.gitRevision)\npayloadHash=\(.payloadHash)"' \
-		"$staging/manifest.json" > "$staging/release.txt"
-	/usr/bin/printf 'release.txt\n' >> "$expected_files"
+		"$staging/manifest.json" > "$staging/build-info.txt"
+	/usr/bin/printf 'build-info.txt\n' >> "$expected_files"
 	while IFS= read -r path; do
 		/usr/bin/sync -f -- "$staging/$path"
 	done < "$expected_files"
@@ -529,6 +541,13 @@ abort_transaction() {
 		/usr/bin/rm -f -- "${MAXIEMS_ROOT}/current"
 	fi
 	restore_path "$transaction" 'edge-unit' '/etc/systemd/system/maxiems-edge.service'
+	restore_path "$transaction" 'edge-journal-limits' \
+		'/etc/systemd/journald@maxiems-edge.conf.d/60-maxiems-limits.conf'
+	if [[ -f "$transaction/edge-journal-limits.present" ]]; then
+		/usr/bin/systemctl try-restart systemd-journald@maxiems-edge.service
+	else
+		/usr/bin/systemctl stop systemd-journald@maxiems-edge.service >/dev/null 2>&1 || true
+	fi
 	restore_path "$transaction" 'gpio-mode-unit' '/etc/systemd/system/maxiems-gpio-mode.service'
 	if [[ "$kiosk_managed" == true ]]; then
 		restore_path "$transaction" 'kiosk-unit' '/etc/systemd/system/maxiems-kiosk.service'
@@ -570,6 +589,7 @@ abort_transaction() {
 	if [[ -f "$transaction/bootstrap-created" ]]; then
 		/usr/bin/rm -rf -- /var/lib/maxiems/shared/config
 	fi
+	restore_path "$transaction" 'bms-deployment-profile' '/var/lib/maxiems/state/bms/deployment-profile'
 	restore_path "$transaction" 'managed-websocket-config' "$MANAGED_WEBSOCKET_CONFIG"
 	for index in 0 1 2; do
 		restore_path "$transaction" "legacy-bms-serial-$index" \
@@ -677,9 +697,14 @@ verify_status() {
 		actual="$(/usr/bin/sha256sum -- "$current/$path")"
 		[[ "${actual%% *}" == "$expected" ]] || die 'installed release hash mismatch'
 	done < <(/usr/bin/jq -r '.files[] | [.sha256, .path] | @tsv' "$current/manifest.json")
-	if [[ -e "$current/release.txt" || -L "$current/release.txt" ]]; then
-		require_regular_no_symlink "$current/release.txt"
-		/usr/bin/cmp --silent "$current/release.txt" \
+	local identity_file="$current/build-info.txt"
+	if [[ ! -e "$identity_file" && ! -L "$identity_file" ]]; then
+		# Các bundle cũ chỉ có metadata trong release.txt.
+		identity_file="$current/release.txt"
+	fi
+	if [[ -e "$identity_file" || -L "$identity_file" ]]; then
+		require_regular_no_symlink "$identity_file"
+		/usr/bin/cmp --silent "$identity_file" \
 			<(/usr/bin/jq -r '"releaseId=\(.releaseId)\nbuildTimestampUtc=\(.buildTimestampUtc)\ngitRevision=\(.gitRevision)\npayloadHash=\(.payloadHash)"' "$current/manifest.json") \
 			|| die 'installed release identity mismatch'
 	fi
@@ -717,7 +742,7 @@ diagnostics() {
 		/usr/bin/printf '%s\n' '=== maxiems-edge systemd status ==='
 		/usr/bin/systemctl status maxiems-edge.service --no-pager --full --lines=30 2>&1 || true
 		/usr/bin/printf '%s\n' '=== maxiems-edge recent journal ==='
-		/usr/bin/journalctl --unit=maxiems-edge.service --no-pager --output=short-iso --lines=80 2>&1 || true
+		/usr/bin/journalctl --namespace=maxiems-edge --unit=maxiems-edge.service --no-pager --output=short-iso --lines=80 2>&1 || true
 		/usr/bin/printf '%s\n' '=== TCP listeners ==='
 		/usr/bin/ss -H -lnt 2>&1 | /usr/bin/head --lines=100 || true
 	} 2>&1)"
@@ -742,6 +767,7 @@ case "$1" in
 		migrate_managed_websocket
 		;;
 	bms-setup) /usr/local/libexec/maxiems-bms-setup setup "$2" ;;
+	bms-migrate-demo-to-real) /usr/local/libexec/maxiems-bms-setup migrate-demo-to-real ;;
 	bms-ready) /usr/local/libexec/maxiems-bms-setup ready ;;
 	bootstrap-status) bootstrap_status ;;
 	current-release)

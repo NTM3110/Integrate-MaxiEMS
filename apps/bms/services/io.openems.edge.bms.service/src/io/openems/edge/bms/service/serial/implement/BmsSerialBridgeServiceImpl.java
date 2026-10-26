@@ -12,6 +12,7 @@ import org.osgi.service.cm.Configuration;
 import org.osgi.service.cm.ConfigurationAdmin;
 import org.osgi.service.component.annotations.Component;
 import org.osgi.service.component.annotations.Reference;
+import io.openems.edge.bms.bridge.modbus.api.BatchLogMode;
 
 
 /** Reads and updates the native OpenEMS Modbus/RTU bridge configurations. */
@@ -39,15 +40,25 @@ public class BmsSerialBridgeServiceImpl implements BmsSerialBridgeService {
 
 	@Override
 	public SerialBridge update(String id, String alias, int baudRate, int databits, String parity, String stopbits,
-			Integer responseTimeoutMs)
+			Integer responseTimeoutMs, Integer moduleRestMs, String batchLogMode)
 			throws Exception {
 		var configuration = this.find(id);
 		var batchAcquisition = BMS_FACTORY_PID.equals(configuration.getFactoryPid());
 		if (responseTimeoutMs != null && !batchAcquisition) {
 			throw new IllegalArgumentException("Response timeout is available only on a BMS batch bridge");
 		}
+		if (moduleRestMs != null && !batchAcquisition) {
+			throw new IllegalArgumentException("Module rest is available only on a BMS batch bridge");
+		}
+		if (batchLogMode != null && !batchAcquisition) {
+			throw new IllegalArgumentException("Batch log detail is available only on a BMS batch bridge");
+		}
+		var parsedBatchLogMode = parseBatchLogMode(batchLogMode);
 		if (responseTimeoutMs != null && (responseTimeoutMs < 10 || responseTimeoutMs > 10_000)) {
 			throw new IllegalArgumentException("Response timeout must be between 10 and 10000 ms");
+		}
+		if (moduleRestMs != null && (moduleRestMs < 0 || moduleRestMs > 20_000)) {
+			throw new IllegalArgumentException("Module rest must be between 0 and 20000 ms");
 		}
 		if (!string(configuration.getProperties(), RESERVED_BY).isBlank()) {
 			throw new IllegalStateException("Serial port is reserved by the BMS Modbus Server");
@@ -59,8 +70,60 @@ public class BmsSerialBridgeServiceImpl implements BmsSerialBridgeService {
 		properties.put("parity", parity);
 		properties.put("stopbits", stopbits);
 		if (responseTimeoutMs != null) properties.put("responseTimeoutMs", responseTimeoutMs);
+		properties.remove("waitForResponseTimeout");
+		properties.remove("waitUntilMs");
+		if (moduleRestMs != null) properties.put("moduleRestMs", moduleRestMs);
+		if (parsedBatchLogMode != null) properties.put("batchLogMode", parsedBatchLogMode.name());
 		configuration.update(properties);
 		return toBridge(configuration);
+	}
+
+	@Override
+	public List<SerialBridge> updateBatchTiming(int responseTimeoutMs, int moduleRestMs, String batchLogMode)
+			throws Exception {
+		if (responseTimeoutMs < 10 || responseTimeoutMs > 10_000) {
+			throw new IllegalArgumentException("Response timeout must be between 10 and 10000 ms");
+		}
+		if (moduleRestMs < 0 || moduleRestMs > 20_000) {
+			throw new IllegalArgumentException("Module rest must be between 0 and 20000 ms");
+		}
+		var parsedBatchLogMode = parseBatchLogMode(batchLogMode);
+		var configurations = new ArrayList<Configuration>();
+		var originals = new ArrayList<Dictionary<String, Object>>();
+		for (var id : List.of("modbus0", "modbus1", "modbus2")) {
+			var configuration = this.find(id);
+			if (!BMS_FACTORY_PID.equals(configuration.getFactoryPid())) {
+				throw new IllegalStateException(id + " is not a BMS batch bridge");
+			}
+			if (!string(configuration.getProperties(), RESERVED_BY).isBlank()) {
+				throw new IllegalStateException(id + " is reserved by the BMS Modbus Server");
+			}
+			configurations.add(configuration);
+			originals.add(copy(configuration.getProperties()));
+		}
+		int applied = 0;
+		try {
+			for (int i = 0; i < configurations.size(); i++) {
+				var properties = copy(originals.get(i));
+				properties.put("responseTimeoutMs", responseTimeoutMs);
+				properties.remove("waitForResponseTimeout");
+				properties.remove("waitUntilMs");
+				properties.put("moduleRestMs", moduleRestMs);
+				if (parsedBatchLogMode != null) properties.put("batchLogMode", parsedBatchLogMode.name());
+				applied = i + 1;
+				configurations.get(i).update(properties);
+			}
+		} catch (Exception failure) {
+			for (int i = applied - 1; i >= 0; i--) {
+				try {
+					configurations.get(i).update(originals.get(i));
+				} catch (Exception rollbackFailure) {
+					failure.addSuppressed(rollbackFailure);
+				}
+			}
+			throw failure;
+		}
+		return configurations.stream().map(BmsSerialBridgeServiceImpl::toBridge).toList();
 	}
 
 	private Configuration find(String id) throws Exception {
@@ -81,7 +144,17 @@ public class BmsSerialBridgeServiceImpl implements BmsSerialBridgeService {
 		return new SerialBridge(string(properties, "id"), string(properties, "alias"), bool(properties, "enabled"),
 				string(properties, "portName"), integer(properties, "baudRate"), integer(properties, "databits"),
 				string(properties, "parity"), string(properties, "stopbits"), batchAcquisition,
-				integer(properties, "responseTimeoutMs", batchAcquisition ? 100 : 1000));
+				integer(properties, "responseTimeoutMs", 100), integer(properties, "moduleRestMs", 0),
+				string(properties, "batchLogMode", BatchLogMode.SUMMARY_AND_FAILURES.name()));
+	}
+
+	private static BatchLogMode parseBatchLogMode(String value) {
+		if (value == null) return null;
+		try {
+			return BatchLogMode.valueOf(value);
+		} catch (IllegalArgumentException e) {
+			throw new IllegalArgumentException("Batch log detail must be ALL_CELL_RESULTS or SUMMARY_AND_FAILURES", e);
+		}
 	}
 
 	private static Dictionary<String, Object> copy(Dictionary<String, Object> source) {
@@ -96,6 +169,11 @@ public class BmsSerialBridgeServiceImpl implements BmsSerialBridgeService {
 	private static String string(Dictionary<String, Object> properties, String key) {
 		var value = properties.get(key);
 		return value == null ? "" : value.toString();
+	}
+
+	private static String string(Dictionary<String, Object> properties, String key, String fallback) {
+		var value = properties.get(key);
+		return value == null ? fallback : value.toString();
 	}
 
 	private static int integer(Dictionary<String, Object> properties, String key) {

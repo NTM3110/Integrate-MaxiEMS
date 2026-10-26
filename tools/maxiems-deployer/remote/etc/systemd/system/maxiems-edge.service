@@ -7,6 +7,7 @@ After=network-online.target maxiems-gpio-mode.service
 
 [Service]
 Type=simple
+LogNamespace=maxiems-edge
 User=openems
 Group=openems
 WorkingDirectory=/var/lib/openems
@@ -16,6 +17,7 @@ ExecStart=/usr/bin/java \
  -Dorg.osgi.framework.storage=/var/lib/openems/osgi-cache \
  -Dfelix.cm.dir=/var/lib/maxiems/shared/config/ \
  -Dopenems.data.dir=/var/lib/openems/data \
+ -Dmaxiems.bms.batch.log.file=/var/log/openems/bms-batch.log \
  -Dorg.apache.felix.eventadmin.Timeout=0 \
  -Dorg.apache.felix.http.host=0.0.0.0 \
  -Dorg.osgi.service.http.port=8080 \

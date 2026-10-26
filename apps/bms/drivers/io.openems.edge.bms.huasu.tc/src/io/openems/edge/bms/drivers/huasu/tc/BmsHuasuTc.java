@@ -18,11 +18,11 @@ public interface BmsHuasuTc extends OpenemsComponent {
 		 * <ul>
 		 * <li>Interface: BmsHuasuTc
 		 * <li>Type: Integer
-		 * <li>Unit: Milliampere (mA)
+		 * <li>Unit: Deciampere (dA, 0.1 A per raw count)
 		 * </ul>
 		 */
 		STRING_CURRENT(Doc.of(OpenemsType.INTEGER) /// /SingleVoltage
-				.unit(Unit.MILLIAMPERE)), //
+				.unit(Unit.DEZIAMPERE)), //
 
 		/**
 		 * String Ambient Temperature.
@@ -155,7 +155,7 @@ public interface BmsHuasuTc extends OpenemsComponent {
 	/**
 	 * Gets the string current value for {@link ChannelId#STRING_CURRENT}.
 	 * 
-	 * @return String current value (in DA)
+	 * @return String current value in deciampere (0.1 A per raw count)
 	 */
 	public default Value<Integer> getStringCurrent(){
 		return this.getStringCurrentChannel().value();

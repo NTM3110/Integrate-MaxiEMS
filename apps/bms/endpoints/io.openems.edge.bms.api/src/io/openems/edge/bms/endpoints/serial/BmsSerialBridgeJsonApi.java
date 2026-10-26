@@ -19,6 +19,7 @@ public class BmsSerialBridgeJsonApi implements JsonApi {
 
 	public static final String LIST = "bms.tools.serial.list";
 	public static final String UPDATE = "bms.tools.serial.update";
+	public static final String BATCH_TIMING_UPDATE = "bms.tools.serial.batchTimingUpdate";
 
 	@Reference
 	private PlatformAuthenticationService authentication;
@@ -40,8 +41,18 @@ public class BmsSerialBridgeJsonApi implements JsonApi {
 			this.authorize(params);
 			var bridge = this.serialBridges.update(required(params, "id"), optional(params, "alias"), requiredInt(params, "baudRate"),
 					requiredInt(params, "databits"), serialEnum(required(params, "parity"), "PARITY_"),
-					serialEnum(required(params, "stopbits"), "STOPBITS_"), optionalInt(params, "responseTimeoutMs"));
+					serialEnum(required(params, "stopbits"), "STOPBITS_"), optionalInt(params, "responseTimeoutMs"), optionalInt(params, "moduleRestMs"), optionalString(params, "batchLogMode"));
 			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), json(bridge));
+		});
+		builder.handleRequest(BATCH_TIMING_UPDATE, call -> {
+			var params = call.getRequest().getParams();
+			this.authorize(params);
+			var bridges = new JsonArray();
+			for (var bridge : this.serialBridges.updateBatchTiming(requiredExactInt(params, "responseTimeoutMs"),
+					requiredExactInt(params, "moduleRestMs"), optionalString(params, "batchLogMode"))) bridges.add(json(bridge));
+			var response = new JsonObject();
+			response.add("bridges", bridges);
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), response);
 		});
 	}
 
@@ -61,6 +72,8 @@ public class BmsSerialBridgeJsonApi implements JsonApi {
 		json.addProperty("stopbits", value.stopbits());
 		json.addProperty("batchAcquisition", value.batchAcquisition());
 		json.addProperty("responseTimeoutMs", value.responseTimeoutMs());
+		json.addProperty("moduleRestMs", value.moduleRestMs());
+		json.addProperty("batchLogMode", value.batchLogMode());
 		return json;
 	}
 
@@ -76,6 +89,14 @@ public class BmsSerialBridgeJsonApi implements JsonApi {
 
 	private static String optional(JsonObject params, String property) {
 		return !params.has(property) || params.get(property).isJsonNull() ? "" : params.get(property).getAsString();
+	}
+
+	private static String optionalString(JsonObject params, String property) {
+		if (!params.has(property) || params.get(property).isJsonNull()) return null;
+		if (!params.get(property).isJsonPrimitive() || !params.getAsJsonPrimitive(property).isString()) {
+			throw new IllegalArgumentException(property + " must be a string");
+		}
+		return params.get(property).getAsString();
 	}
 
 	private static int requiredInt(JsonObject params, String property) {
@@ -94,5 +115,11 @@ public class BmsSerialBridgeJsonApi implements JsonApi {
 		} catch (ArithmeticException | NumberFormatException e) {
 			throw new IllegalArgumentException(property + " must be an integer", e);
 		}
+	}
+
+	private static int requiredExactInt(JsonObject params, String property) {
+		var value = optionalInt(params, property);
+		if (value == null) throw new IllegalArgumentException("Missing " + property);
+		return value;
 	}
 }

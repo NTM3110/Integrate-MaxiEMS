@@ -54,3 +54,8 @@ after="$(sha256sum "$fixture/state")"
 readonly after
 [[ "$before" == "$after" ]]
 /usr/bin/printf 'helper validation and profile protocol corpus passed; fixture state unchanged\n'
+
+/usr/bin/grep -Fq '/usr/local/libexec/maxiems-deploy-helper bms-migrate-demo-to-real,' "$sudoers"
+! /usr/bin/grep -Fq '/usr/local/libexec/maxiems-deploy-helper bms-migrate-demo-to-real *' "$sudoers"
+/usr/bin/grep -Fq 'bms-ready|bms-migrate-demo-to-real)' "$deploy_helper"
+/usr/bin/grep -Fq 'bms-migrate-demo-to-real) /usr/local/libexec/maxiems-bms-setup migrate-demo-to-real ;;' "$deploy_ops"

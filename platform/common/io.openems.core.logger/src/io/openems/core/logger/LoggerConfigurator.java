@@ -26,6 +26,7 @@ import io.openems.common.utils.DictionaryUtils;
 				"enabled=true" //
 		})
 public class LoggerConfigurator {
+	private static final String BMS_BATCH_LOG_FILE_PROPERTY = "maxiems.bms.batch.log.file";
 
 	private final Logger log = new ContextLogger(LoggerConfigurator.class, "LoggerConfigurator");
 
@@ -67,8 +68,21 @@ public class LoggerConfigurator {
 	}
 
 	static Optional<Dictionary<String, Object>> defaultConfiguration(Configuration config) {
-		if (DictionaryUtils.containsAnyKey(config.getProperties(), "log4j2.rootLogger.level")) {
-			return Optional.empty();
+		var batchLogFile = System.getProperty(BMS_BATCH_LOG_FILE_PROPERTY, "");
+		var existing = config.getProperties();
+		if (DictionaryUtils.containsAnyKey(existing, "log4j2.rootLogger.level")) {
+			if (batchLogFile.isBlank() || DictionaryUtils.containsAnyKey(existing, "log4j2.logger.bmsBatch.name")) {
+				return Optional.empty();
+			}
+			var updated = new Hashtable<String, Object>();
+			for (var keys = existing.keys(); keys.hasMoreElements();) {
+				var key = keys.nextElement();
+				if (!key.equals("service.pid") && !key.equals("service.factoryPid")) {
+					updated.put(key, existing.get(key));
+				}
+			}
+			addBmsBatchFile(updated, batchLogFile);
+			return Optional.of(updated);
 		}
 		var log4j = new Hashtable<String, Object>();
 
@@ -83,8 +97,33 @@ public class LoggerConfigurator {
 		log4j.put("log4j2.rootLogger.level", "INFO");
 		log4j.put("log4j2.rootLogger.appenderRef.console.ref", "console");
 		log4j.put("log4j2.rootLogger.appenderRef.paxosgi.ref", "paxosgi");
+		if (!batchLogFile.isBlank()) {
+			addBmsBatchFile(log4j, batchLogFile);
+		}
 
 		return Optional.of(log4j);
+	}
+
+	private static void addBmsBatchFile(Dictionary<String, Object> log4j, String file) {
+		log4j.put("log4j2.appender.bmsBatch.type", "RollingFile");
+		log4j.put("log4j2.appender.bmsBatch.name", "bmsBatch");
+		log4j.put("log4j2.appender.bmsBatch.fileName", file);
+		log4j.put("log4j2.appender.bmsBatch.filePattern", file + ".%i.gz");
+		log4j.put("log4j2.appender.bmsBatch.layout.type", "PatternLayout");
+		log4j.put("log4j2.appender.bmsBatch.layout.pattern", "%d{ISO8601} %-5p %m%n");
+		log4j.put("log4j2.appender.bmsBatch.policies.type", "Policies");
+		log4j.put("log4j2.appender.bmsBatch.policies.size.type", "SizeBasedTriggeringPolicy");
+		log4j.put("log4j2.appender.bmsBatch.policies.size.size", "10 MB");
+		log4j.put("log4j2.appender.bmsBatch.strategy.type", "DefaultRolloverStrategy");
+		log4j.put("log4j2.appender.bmsBatch.strategy.max", "5");
+		log4j.put("log4j2.logger.bmsBatch.name", "io.openems.edge.bms.bridge.modbus.BmsModbusBatchWorker");
+		log4j.put("log4j2.logger.bmsBatch.level", "INFO");
+		log4j.put("log4j2.logger.bmsBatch.additivity", "true");
+		log4j.put("log4j2.logger.bmsBatch.appenderRef.bmsBatch.ref", "bmsBatch");
+		log4j.put("log4j2.logger.bmsScan.name", "io.openems.edge.bms.service.maintenance.implement.BmsMaintenanceServiceImpl");
+		log4j.put("log4j2.logger.bmsScan.level", "INFO");
+		log4j.put("log4j2.logger.bmsScan.additivity", "true");
+		log4j.put("log4j2.logger.bmsScan.appenderRef.bmsBatch.ref", "bmsBatch");
 	}
 
 	static Optional<Dictionary<String, Object>> fileConfiguration(Configuration config, String xmlConfigFile) {

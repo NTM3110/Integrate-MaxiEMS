@@ -80,7 +80,10 @@ public class StringJsonApiTest {
 		var detail = call(builder, StringJsonApi.GET_DATA, indexParams()).getAsJsonObject("result");
 		assertEquals("str1", detail.get("id").getAsString());
 		assertEquals("DISABLED", detail.get("socCheckpointPolicy").getAsString());
+		assertEquals("POSITIVE", detail.get("dischargeCurrentDirection").getAsString());
 		assertEquals(126.2, detail.getAsJsonObject("stringData").get("midpointVoltage").getAsDouble(), 0.001);
+		assertEquals(126.2, detail.getAsJsonObject("stringData").get("midpointLeftVoltage").getAsDouble(), 0.001);
+		assertEquals(126.8, detail.getAsJsonObject("stringData").get("midpointRightVoltage").getAsDouble(), 0.001);
 		assertEquals(7, detail.getAsJsonObject("calculationStatus").get("snapshotSequence").getAsLong());
 		assertTrue(detail.get("monitoring").isJsonNull());
 		assertEquals("TA warning", detail.getAsJsonArray("cellsData").get(0).getAsJsonObject()
@@ -104,12 +107,15 @@ public class StringJsonApiTest {
 		call(builder, StringJsonApi.CREATE, mutationParams(false));
 		var update = mutationParams(true);
 		update.addProperty("socCheckpointPolicy", "PERSIST_DATABASE");
+		update.addProperty("dischargeCurrentDirection", "NEGATIVE");
 		call(builder, StringJsonApi.UPDATE, update);
 		call(builder, StringJsonApi.LIST, tokenParams());
 		call(builder, StringJsonApi.DELETE, indexParams());
 		assertEquals(1, operations.creates);
 		assertEquals(1, operations.lastCreate.stringIndex());
 		assertEquals("str1", operations.lastCreate.stringName());
+		assertEquals(null, operations.lastCreate.dischargeCurrentDirection());
+		assertEquals(io.openems.edge.bms.service.discharge.model.DischargeCurrentDirection.NEGATIVE, operations.lastUpdate.dischargeCurrentDirection());
 		assertEquals(1, operations.updates);
 		assertEquals(SocCheckpointPolicy.PERSIST_DATABASE, operations.lastUpdate.socCheckpointPolicy());
 		assertEquals(1, operations.deletes);
@@ -140,6 +146,24 @@ public class StringJsonApiTest {
 		call(builder, StringJsonApi.CREATE, valid);
 		assertEquals(7, operations.lastCreate.stringIndex());
 		assertEquals("str7", operations.lastCreate.stringName());
+	}
+
+	@Test
+	public void directionRejectsInvalidInputAndKeepsOmittedUpdateUnspecified() throws Exception {
+		var operations = new Operations();
+		var builder = new JsonApiBuilder();
+		api(Set.of(PlatformRole.PLATFORM_ADMIN), operations).buildJsonApiRoutes(builder);
+		var update = mutationParams(true);
+		update.addProperty("dischargeCurrentDirection", "BACKWARDS");
+		assertErrorContains(call(builder, StringJsonApi.UPDATE, update), "must be POSITIVE or NEGATIVE");
+		assertEquals(0, operations.updates);
+		update.remove("dischargeCurrentDirection");
+		call(builder, StringJsonApi.UPDATE, update);
+		assertEquals(null, operations.lastUpdate.dischargeCurrentDirection());
+		update.addProperty("dischargeCurrentDirection", "POSITIVE");
+		call(builder, StringJsonApi.UPDATE, update);
+		assertEquals(io.openems.edge.bms.service.discharge.model.DischargeCurrentDirection.POSITIVE,
+				operations.lastUpdate.dischargeCurrentDirection());
 	}
 
 	private static void assertErrorContains(JsonObject response, String expected) {

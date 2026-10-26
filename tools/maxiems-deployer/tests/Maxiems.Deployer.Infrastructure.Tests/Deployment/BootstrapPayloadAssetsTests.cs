@@ -8,6 +8,21 @@ namespace Maxiems.Deployer.Infrastructure.Tests.Deployment;
 public sealed class BootstrapPayloadAssetsTests
 {
     [TestMethod]
+    public void WildcardProfileMigrationIsRejected()
+    {
+        using var payload = CreatePayload(ProfileAwareSudoers + "/usr/local/libexec/maxiems-deploy-helper bms-migrate-demo-to-real *\n");
+        Assert.Throws<InvalidDataException>(() => BootstrapPayloadAssets.ValidateCompatibility(payload.Path));
+    }
+
+    [TestMethod]
+    public void PayloadWithoutExplicitProfileMigrationProtocolIsRejected()
+    {
+        using var payload = CreatePayload(ProfileAwareSudoers.Replace(
+            "/usr/local/libexec/maxiems-deploy-helper bms-migrate-demo-to-real", "missing-migration", StringComparison.Ordinal));
+        Assert.Throws<InvalidDataException>(() => BootstrapPayloadAssets.ValidateCompatibility(payload.Path));
+    }
+
+    [TestMethod]
     public void ProfileAwareBootstrapProtocolIsAccepted()
     {
         using var payload = CreatePayload(ProfileAwareSudoers);
@@ -207,7 +222,10 @@ public sealed class BootstrapPayloadAssetsTests
         "/usr/local/libexec/maxiems-deploy-helper runtime-config preserve, \\\n" +
         "/usr/local/libexec/maxiems-deploy-helper bms-setup real, \\\n" +
         "/usr/local/libexec/maxiems-deploy-helper bms-setup demo, \\\n" +
+        "/usr/local/libexec/maxiems-deploy-helper bms-migrate-demo-to-real, \\\n" +
         "/usr/local/libexec/maxiems-deploy-helper diagnostics, \\\n" +
+        "/usr/local/sbin/maxiems-journal-helper status, \\\n" +
+        "/usr/local/sbin/maxiems-journal-helper configure *, \\\n" +
         "/usr/local/sbin/maxiems-keyboard normal, \\\n" +
         "/usr/local/sbin/maxiems-keyboard dialer, \\\n" +
         "/usr/local/sbin/maxiems-keyboard hide\n";
@@ -229,6 +247,9 @@ public sealed class BootstrapPayloadAssetsTests
                 require_arg_count 2 "$#"
                 [[ "$2" == 'real' || "$2" == 'demo' ]] || die 'invalid BMS deployment profile'
                 ;;
+            bms-ready|bms-migrate-demo-to-real)
+                require_arg_count 1 "$#"
+                ;;
             status|diagnostics)
                 require_arg_count 1 "$#"
                 ;;
@@ -236,9 +257,16 @@ public sealed class BootstrapPayloadAssetsTests
         Add(archive, "remote/usr/local/libexec/maxiems-deploy-ops",
             "if [[ \"$2\" == 'managed' ]]; then\n" +
             "bms-setup) /usr/local/libexec/maxiems-bms-setup setup \"$2\" ;;\n" +
+            "bms-migrate-demo-to-real) /usr/local/libexec/maxiems-bms-setup migrate-demo-to-real ;;\n" +
             "diagnostics)\n  diagnostics\n  ;;\n");
         Add(archive, "remote/usr/local/libexec/maxiems-bms-setup",
-            "if os.geteuid() != 0 or (sys.argv[1:] not in (['setup', 'real'], ['setup', 'demo'], ['ready'])):\n");
+            "if os.geteuid() != 0 or (sys.argv[1:] not in (['setup', 'real'], ['setup', 'demo'], ['ready'], ['migrate-demo-to-real'])):\n");
+        Add(archive, "remote/etc/systemd/system/maxiems-edge.service",
+            "LogNamespace=maxiems-edge\n");
+        Add(archive, "remote/usr/local/sbin/maxiems-journal-helper",
+            "systemd-journald@maxiems-edge.service\nExpected seven integer journal limits\n");
+        Add(archive, "remote/etc/systemd/journald@maxiems-edge.conf.d/60-maxiems-limits.conf",
+            "[Journal]\nStorage=persistent\nCompress=yes\nSystemMaxUse=128M\nSystemKeepFree=1024M\n");
         if (includeKiosk)
         {
             Add(archive, "remote/etc/systemd/system/maxiems-kiosk.service",
@@ -261,9 +289,8 @@ public sealed class BootstrapPayloadAssetsTests
                 "if [ \"$(/usr/bin/id -un)\" = admin ] && \\\n" +
                 "    [ -z \"${SSH_CONNECTION:-}\" ] && \\\n" +
                 "    [ -z \"${SSH_TTY:-}\" ] && \\\n" +
-                "    [ \"$maxiems_kiosk_tty\" = /dev/tty1 ] && \\\n" +
-                "    [ -z \"${WAYLAND_DISPLAY:-}\" ] && \\\n" +
-                "    [ -z \"${DISPLAY:-}\" ]; then\n" +
+                "    [ \"$maxiems_kiosk_tty\" = /dev/tty1 ]; then\n" +
+                "    unset WAYLAND_DISPLAY DISPLAY\n" +
                 "    exec /usr/bin/sway\nfi\n");
             Add(archive, "helpers/maxiems-keyboard-controller",
                 keyboardController ?? "fifo=/var/lib/maxiems/kbd/kbd-command\n" +

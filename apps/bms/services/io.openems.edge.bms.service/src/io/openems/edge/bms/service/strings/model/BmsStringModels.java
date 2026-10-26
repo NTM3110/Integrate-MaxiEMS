@@ -2,6 +2,8 @@ package io.openems.edge.bms.service.strings.model;
 
 import java.util.List;
 
+import io.openems.edge.bms.service.discharge.model.DischargeCurrentDirection;
+
 import io.openems.edge.bms.service.calculation.model.BmsCalculationSnapshot.EstimatorProvenance;
 import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot;
 
@@ -14,7 +16,8 @@ public final class BmsStringModels {
 	public record Definition(int stringIndex, String stringName, int cellQty, String cellBrand, String cellModel,
 			double ratedCapacity, double cutoffVoltage, double floatVoltage, double boostVoltage, double rNew,
 			double highResistanceThreshold, double highTemperatureThreshold, double lowVoltageThreshold,
-			double highVoltageThreshold, String bridgeId, int startTaUnitId, SocCheckpointPolicy socCheckpointPolicy) {
+			double highVoltageThreshold, String bridgeId, int startTaUnitId, SocCheckpointPolicy socCheckpointPolicy,
+			DischargeCurrentDirection dischargeCurrentDirection) {
 		public Definition(int stringIndex, String stringName, int cellQty, String cellBrand, String cellModel,
 				double ratedCapacity, double cutoffVoltage, double floatVoltage, double boostVoltage, double rNew,
 				double highResistanceThreshold, double highTemperatureThreshold, double lowVoltageThreshold,
@@ -22,6 +25,22 @@ public final class BmsStringModels {
 			this(stringIndex, stringName, cellQty, cellBrand, cellModel, ratedCapacity, cutoffVoltage, floatVoltage,
 					boostVoltage, rNew, highResistanceThreshold, highTemperatureThreshold, lowVoltageThreshold,
 					highVoltageThreshold, bridgeId, startTaUnitId, SocCheckpointPolicy.DISABLED);
+		}
+
+		public Definition(int stringIndex, String stringName, int cellQty, String cellBrand, String cellModel,
+				double ratedCapacity, double cutoffVoltage, double floatVoltage, double boostVoltage, double rNew,
+				double highResistanceThreshold, double highTemperatureThreshold, double lowVoltageThreshold,
+				double highVoltageThreshold, String bridgeId, int startTaUnitId, SocCheckpointPolicy socCheckpointPolicy) {
+			this(stringIndex, stringName, cellQty, cellBrand, cellModel, ratedCapacity, cutoffVoltage, floatVoltage,
+					boostVoltage, rNew, highResistanceThreshold, highTemperatureThreshold, lowVoltageThreshold,
+					highVoltageThreshold, bridgeId, startTaUnitId, socCheckpointPolicy, null);
+		}
+
+		/** Null in a mutation means preserve on update; lifecycle resolves new strings to POSITIVE. */
+		public Definition withCurrentDirection(DischargeCurrentDirection direction) {
+			return new Definition(stringIndex, stringName, cellQty, cellBrand, cellModel, ratedCapacity,
+					cutoffVoltage, floatVoltage, boostVoltage, rNew, highResistanceThreshold, highTemperatureThreshold,
+					lowVoltageThreshold, highVoltageThreshold, bridgeId, startTaUnitId, socCheckpointPolicy, direction);
 		}
 
 		public Definition {

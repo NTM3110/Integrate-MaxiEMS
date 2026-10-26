@@ -409,12 +409,13 @@ không nằm trong inventory nên contract này không tạo vòng self-referenc
 `payloadArchiveSha256` tiếp tục kiểm tra nguyên vẹn byte của file ZIP. Release
 `SHA256SUMS` ghi thêm dòng comment `# payloadHash: <64 hex>` để tra cứu nhanh;
 `sha256sum -c SHA256SUMS` bỏ qua dòng comment này và vẫn kiểm tra các file.
-Full release còn có `release.txt` cạnh `payload.zip`, được bao phủ bởi
-`SHA256SUMS`. File gồm release ID, build UTC, Git revision và canonical
-`payloadHash`. Sau khi xác thực ZIP, target helper tạo cùng nội dung trong
-`/opt/maxiems/releases/<release-id>/release.txt`; `/opt/maxiems/current/release.txt`
-luôn theo bản active. `release.txt` không thuộc canonical payload inventory vì
-nó chứa chính release ID/hash. Release cũ chưa có file thì đọc `manifest.json`.
+Full release chứa `release.txt` lịch sử cộng dồn từ root workspace và
+`build-info.txt` chứa release ID, build UTC, Git revision và canonical payload
+hash. Cả hai có trong `SHA256SUMS`. Lịch sử nằm trong inventory payload;
+metadata kỹ thuật được sinh từ manifest đã xác thực sau inventory để tránh
+vòng hash. Trên target, `/opt/maxiems/current/` chứa cả hai file. Manifest
+format 2 thêm `releaseVersion` tùy chọn; bundle cũ không có field này vẫn được
+đọc, metadata cũ vẫn ở `release.txt`. Không sửa artifact đã phát hành.
 
 ## 8. Build release
 

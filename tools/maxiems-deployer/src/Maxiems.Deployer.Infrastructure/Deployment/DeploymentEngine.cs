@@ -326,7 +326,8 @@ public sealed class DeploymentEngine(
 
         await run.PhaseAsync(DeploymentPhase.StageRelease, async () =>
         {
-            if (!RequiresReleaseTransaction(redeploy, quiesceLegacy))
+            if (!RequiresReleaseTransaction(redeploy, quiesceLegacy,
+                request.ProfileMigration != DeploymentProfileMigration.None))
             {
                 return;
             }
@@ -400,10 +401,17 @@ public sealed class DeploymentEngine(
                 .EnsureAsync(request.AdministratorPassword, cancellationToken)
                 .ConfigureAwait(false);
 
-            await operations
-                .RunAsync("bms-setup", [request.TargetProfile.ToString().ToLowerInvariant()],
-                    cancellationToken)
-                .ConfigureAwait(false);
+            if (request.ProfileMigration == DeploymentProfileMigration.DemoToReal)
+            {
+                // ConfigAdmin must not republish stale port settings during on-disk migration.
+                await operations.RunAsync("service", ["stop"], cancellationToken).ConfigureAwait(false);
+                await operations.RunAsync("bms-migrate-demo-to-real", [], cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                await operations.RunAsync("bms-setup", [request.TargetProfile.ToString().ToLowerInvariant()],
+                    cancellationToken).ConfigureAwait(false);
+            }
         }).ConfigureAwait(false);
 
         await run.PhaseAsync(DeploymentPhase.StartServices, async () =>
@@ -730,6 +738,10 @@ public sealed class DeploymentEngine(
 
     private static ComponentManifest? Validate(DeploymentExecutionRequest request)
     {
+        if (!Enum.IsDefined(request.ProfileMigration)
+            || request.ProfileMigration == DeploymentProfileMigration.DemoToReal
+                && request.TargetProfile != DeploymentTargetProfile.Real)
+            throw new ArgumentException("Profile migration requires demo-to-real with target real.");
         if (!File.Exists(request.PrivateKeyPath) || !File.Exists(request.PrivateKeyPath + ".pub"))
         {
             throw new FileNotFoundException("SSH private/public key pair was not found.");
@@ -783,7 +795,8 @@ public sealed class DeploymentEngine(
 
     internal static bool ShouldQuiesceLegacy(bool active, bool enabled) => active || enabled;
 
-    internal static bool RequiresReleaseTransaction(bool redeploy, bool quiesceLegacy) => !redeploy || quiesceLegacy;
+    internal static bool RequiresReleaseTransaction(bool redeploy, bool quiesceLegacy, bool profileMigration = false) =>
+        !redeploy || quiesceLegacy || profileMigration;
 
     internal static bool RequiresRecoveryConnection(
         bool transactionActive,

@@ -7,6 +7,7 @@ public final class BmsSerialBridgeModels {
 	}
 
 	public record SerialBridge(String id, String alias, boolean enabled, String portName, int baudRate, int databits,
-			String parity, String stopbits, boolean batchAcquisition, int responseTimeoutMs) {
+			String parity, String stopbits, boolean batchAcquisition, int responseTimeoutMs, int moduleRestMs,
+			String batchLogMode) {
 	}
 }

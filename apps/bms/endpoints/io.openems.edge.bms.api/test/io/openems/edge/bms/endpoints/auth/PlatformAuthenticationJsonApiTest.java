@@ -56,6 +56,25 @@ public class PlatformAuthenticationJsonApiTest {
 				updateCall.getResponse().toJsonObject().getAsJsonObject("result").get("name").getAsString());
 	}
 
+	@Test
+	public void nonExpiringLoginReturnsExplicitNullDeadline() throws Exception {
+		var principal = new AuthenticatedPrincipal(UUID.randomUUID(), "operator", "Operator",
+				Set.of(PlatformRole.BMS_OPERATOR));
+		var api = new PlatformAuthenticationJsonApi();
+		setAuthentication(api, new AvailableAuthenticationService(true, principal));
+		var builder = new JsonApiBuilder();
+		api.buildJsonApiRoutes(builder);
+		var params = new JsonObject();
+		params.addProperty("username", "operator");
+		params.addProperty("password", "test-password");
+		var call = new Call<JsonrpcRequest, JsonrpcResponse>(
+				new GenericJsonrpcRequest(PlatformAuthenticationJsonApi.AUTHENTICATE, params));
+		builder.handle(call);
+		var result = call.getResponse().toJsonObject().getAsJsonObject("result");
+		assertEquals("valid", result.get("token").getAsString());
+		assertEquals(true, result.get("expiresAt").isJsonNull());
+	}
+
 	private static void assertReadyResponse(boolean available) throws Exception {
 		var api = new PlatformAuthenticationJsonApi();
 		setAuthentication(api, new AvailableAuthenticationService(available));
@@ -93,7 +112,7 @@ public class PlatformAuthenticationJsonApiTest {
 
 		@Override
 		public Optional<Login> authenticate(String username, char[] password) {
-			return Optional.empty();
+			return Optional.ofNullable(this.principal).map(value -> new Login("valid", value, null));
 		}
 
 		@Override

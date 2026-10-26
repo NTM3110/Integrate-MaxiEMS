@@ -9,6 +9,10 @@ import org.osgi.service.component.annotations.Component;
 import org.osgi.service.component.annotations.ConfigurationPolicy;
 import org.osgi.service.component.annotations.Deactivate;
 import org.osgi.service.component.annotations.Modified;
+import org.osgi.service.component.annotations.Reference;
+import org.osgi.service.component.annotations.ReferenceCardinality;
+import org.osgi.service.component.annotations.ReferencePolicy;
+import io.openems.edge.bms.bridge.modbus.api.BmsFirstFullBatchStore;
 import org.osgi.service.event.Event;
 import org.osgi.service.event.EventHandler;
 import org.osgi.service.event.propertytypes.EventTopics;
@@ -54,6 +58,8 @@ public class BridgeBmsModbusSerialImpl extends AbstractModbusBridge implements B
 	private volatile int responseTimeoutMs = 100;
 	private volatile boolean configuredEnabled;
 	private SerialConnection connection;
+	@Reference(cardinality = ReferenceCardinality.OPTIONAL, policy = ReferencePolicy.DYNAMIC)
+	private volatile BmsFirstFullBatchStore firstFullBatchStore;
 	private final BmsModbusBatchWorker batchWorker = new BmsModbusBatchWorker(
 			task -> task.execute(this),
 			elements -> Stream.of(elements).forEach(element -> element.invalidate(this)),
@@ -73,6 +79,10 @@ public class BridgeBmsModbusSerialImpl extends AbstractModbusBridge implements B
 
 	@Activate
 	private void activate(ComponentContext context, ConfigBmsSerial config) {
+		this.batchWorker.setFirstFullBatchSaver(batch -> {
+			var store = this.firstFullBatchStore;
+			return store != null && store.save(this.id(), batch);
+		});
 		this.applyConfig(config);
 		super.activate(context, this.commonConfig(config));
 	}
@@ -98,12 +108,17 @@ public class BridgeBmsModbusSerialImpl extends AbstractModbusBridge implements B
 		if (config.responseTimeoutMs() < 10 || config.responseTimeoutMs() > 10_000) {
 			throw new IllegalArgumentException("responseTimeoutMs must be between 10 and 10000 ms");
 		}
+		if (config.moduleRestMs() < 0 || config.moduleRestMs() > 20_000) {
+			throw new IllegalArgumentException("moduleRestMs must be between 0 and 20000 ms");
+		}
 		this.portName = config.portName();
 		this.baudrate = config.baudRate();
 		this.databits = config.databits();
 		this.stopbits = config.stopbits();
 		this.parity = config.parity();
 		this.responseTimeoutMs = config.responseTimeoutMs();
+		this.batchWorker.setResponseTiming(config.responseTimeoutMs(), config.moduleRestMs());
+		this.batchWorker.setBatchLogMode(config.batchLogMode());
 		this.configuredEnabled = config.enabled();
 	}
 

@@ -104,6 +104,6 @@ public class StringManagementService implements StringManagementOperations {
 				request.cellModel(), request.ratedCapacity(), request.cutoffVoltage(), request.floatVoltage(),
 				request.boostVoltage(), request.rNew(), request.highResistanceThreshold(),
 				request.highTemperatureThreshold(), request.lowVoltageThreshold(), request.highVoltageThreshold(),
-				request.bridgeId(), request.startTaUnitId(), request.socCheckpointPolicy());
+				request.bridgeId(), request.startTaUnitId(), request.socCheckpointPolicy(), request.dischargeCurrentDirection());
 	}
 }

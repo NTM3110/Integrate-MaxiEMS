@@ -28,16 +28,17 @@ class BmsPayloadTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'different SvelteKit bootstrap keys'):
                 payload.validate_ui_bootstrap(ui)
 
-    def test_release_text_is_derived_from_verified_manifest_on_build_and_target(self):
+    def test_build_identity_is_separate_from_verified_cumulative_history(self):
         builder = (ROOT / 'build-bms-release.sh').read_text()
         target = (ROOT / 'remote/usr/local/libexec/maxiems-deploy-ops').read_text()
         expression = r'"releaseId=\(.releaseId)\nbuildTimestampUtc=\(.buildTimestampUtc)\ngitRevision=\(.gitRevision)\npayloadHash=\(.payloadHash)"'
         self.assertIn(expression, builder)
         self.assertIn(expression, target)
-        self.assertIn('"$output/release.txt"', builder)
+        self.assertIn('"$output/build-info.txt"', builder)
+        self.assertIn('unzip -p "$output/payload.zip" release.txt', builder)
         self.assertLess(target.index("'payload file inventory mismatch'"),
-                        target.index('"$staging/release.txt"'))
-        self.assertIn("/usr/bin/printf 'release.txt\\n' >> \"$expected_files\"", target)
+                        target.index('> "$staging/build-info.txt"'))
+        self.assertIn("/usr/bin/printf 'build-info.txt\\n' >> \"$expected_files\"", target)
         self.assertIn("'installed release identity mismatch'", target)
 
         manifest = {'releaseId': '20261013010000-123456789abc',
@@ -60,13 +61,23 @@ class BmsPayloadTest(unittest.TestCase):
             root = Path(temporary)
             jar = root / 'BMSApp.jar'
             with zipfile.ZipFile(jar, 'w') as archive:
-                for bundle in ('bms.service', 'bms.api', 'shared.postgresql', 'controller.api.rest'):
+                for bundle in ('bms.bridge.modbus', 'bms.service', 'bms.api', 'shared.postgresql', 'controller.api.rest'):
                     inner = io.BytesIO()
                     with zipfile.ZipFile(inner, 'w') as content:
                         content.writestr('io/openems/edge/bms/endpoints/time/BmsTimeJsonApi.class', b'fixture')
                         content.writestr('io/openems/edge/bms/endpoints/tcp/BmsTcpBridgeJsonApi.class', b'fixture')
                         content.writestr('io/openems/edge/bms/endpoints/modbus/BmsModbusServerJsonApi.class', b'fixture')
+                        content.writestr('io/openems/edge/bms/endpoints/journal/BmsJournalJsonApi.class', b'fixture')
+                        content.writestr('io/openems/edge/bms/service/journal/implement/BmsJournalServiceImpl.class', b'fixture')
+                        content.writestr('io/openems/edge/bms/service/serial/implement/BmsSerialBridgeServiceImpl.class', b'fixture')
+                        content.writestr('io/openems/edge/bms/bridge/modbus/api/BatchLogMode.class', b'fixture')
+                        content.writestr('io/openems/edge/bms/bridge/modbus/BmsModbusBatchWorker.class', b'fixture')
                     archive.writestr(f'jar/io.openems.edge.{bundle}.jar', inner.getvalue())
+                logger = io.BytesIO()
+                with zipfile.ZipFile(logger, 'w') as content:
+                    content.writestr('io/openems/core/logger/LoggerConfigurator.class',
+                                     b'maxiems.bms.batch.log.file')
+                archive.writestr('jar/io.openems.core.logger.jar', logger.getvalue())
             ui = root / 'ui'
             (ui / 'config').mkdir(parents=True)
             (ui / '_app/immutable/chunks').mkdir(parents=True)
@@ -92,6 +103,11 @@ class BmsPayloadTest(unittest.TestCase):
             with zipfile.ZipFile(root / 'a.zip') as archive:
                 manifest = json.loads(archive.read('manifest.json'))
                 self.assertEqual(2, manifest['formatVersion'])
+                self.assertEqual('v0.0.22', manifest['releaseVersion'])
+                self.assertEqual((payload.WORKSPACE / 'release.txt').read_bytes(),
+                                 archive.read('release.txt'))
+                self.assertIn(b'v0.0.21 - 2026-08-26', archive.read('release.txt'))
+                self.assertNotIn('build-info.txt', archive.namelist())
                 self.assertEqual('2026-09-30T03:34:22Z', manifest['sourceTimestampUtc'])
                 self.assertEqual('2026-10-05T01:16:56Z', manifest['buildTimestampUtc'])
                 self.assertEqual('20261005011656-' + manifest['payloadHash'][:12],
@@ -155,9 +171,18 @@ class BmsPayloadTest(unittest.TestCase):
                 self.assertIn('maxiems-deploy-helper bms-setup real', sudoers)
                 self.assertIn('maxiems-deploy-helper bms-setup demo', sudoers)
                 self.assertNotIn('maxiems-deploy-helper bms-setup *', sudoers)
+                self.assertIn('maxiems-deploy-helper bms-migrate-demo-to-real,', sudoers)
+                self.assertNotIn('maxiems-deploy-helper bms-migrate-demo-to-real *', sudoers)
                 self.assertIn('/usr/local/sbin/maxiems-keyboard normal', sudoers)
                 self.assertIn('/usr/local/sbin/maxiems-keyboard dialer', sudoers)
                 self.assertIn('/usr/local/sbin/maxiems-keyboard hide', sudoers)
+                self.assertIn('/usr/local/sbin/maxiems-journal-helper status', sudoers)
+                self.assertIn('/usr/local/sbin/maxiems-journal-helper configure *', sudoers)
+                edge_unit = archive.read('remote/etc/systemd/system/maxiems-edge.service').decode()
+                self.assertIn('LogNamespace=maxiems-edge', edge_unit)
+                journal_limits = archive.read(
+                    'remote/etc/systemd/journald@maxiems-edge.conf.d/60-maxiems-limits.conf').decode()
+                self.assertIn('SystemMaxUse=128M', journal_limits)
                 deploy_helper = archive.read('remote/usr/local/libexec/maxiems-deploy-helper').decode()
                 self.assertIn("$2\" == 'real' || \"$2\" == 'demo'", deploy_helper)
                 deploy_ops = archive.read('remote/usr/local/libexec/maxiems-deploy-ops').decode()
@@ -165,7 +190,7 @@ class BmsPayloadTest(unittest.TestCase):
                 active = json.loads(archive.read('ui/config/device-config.json'))
                 self.assertEqual('bms', active['device']['product'])
                 self.assertTrue(active['connectivity']['tcp'])
-                for helper in ('maxiems-network-helper', 'maxiems-time-helper', 'maxiems-system-helper'):
+                for helper in ('maxiems-network-helper', 'maxiems-time-helper', 'maxiems-journal-helper', 'maxiems-system-helper'):
                     self.assertIn(f'remote/usr/local/sbin/{helper}', archive.namelist())
                     self.assertNotIn(f'remote/usr/local/libexec/{helper}', archive.namelist())
                 self.assertFalse(any('__pycache__' in name or name.endswith('.pyc')
@@ -177,6 +202,7 @@ class BmsPayloadTest(unittest.TestCase):
             self.assertEqual('20261005011656-' + manifest['payloadHash'][:12],
                              release_info['releaseId'])
             self.assertEqual(manifest['releaseId'], release_info['releaseId'])
+            self.assertEqual(manifest['releaseVersion'], release_info['releaseVersion'])
             self.assertEqual(archive_hash, release_info['payloadArchiveSha256'])
             self.assertEqual(manifest['payloadHash'], release_info['payloadHash'])
             self.assertEqual(manifest['sourceTimestampUtc'], release_info['sourceTimestampUtc'])
@@ -203,9 +229,72 @@ class BmsPayloadTest(unittest.TestCase):
             with zipfile.ZipFile(inner, 'w') as content:
                 content.writestr('old-api.class', b'fixture')
             with zipfile.ZipFile(jar, 'w') as archive:
-                for bundle in ('bms.service', 'bms.api', 'shared.postgresql', 'controller.api.rest'):
+                for bundle in ('bms.bridge.modbus', 'bms.service', 'bms.api', 'shared.postgresql', 'controller.api.rest'):
                     archive.writestr(f'jar/io.openems.edge.{bundle}.jar', inner.getvalue())
+                archive.writestr('jar/io.openems.core.logger.jar', inner.getvalue())
             with self.assertRaisesRegex(ValueError, 'Stale BMS API'):
+                payload.build(jar, root / 'ui', root / 'packages', ['arm64'], root / 'out.zip',
+                              'a' * 40, '2026-10-01T00:00:00Z', '2026-10-05T00:00:00Z')
+
+    def test_rejects_stale_logger_bundle_before_packaging(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            jar = root / 'BMSApp.jar'
+            api = io.BytesIO()
+            with zipfile.ZipFile(api, 'w') as content:
+                for name in ('time/BmsTimeJsonApi', 'tcp/BmsTcpBridgeJsonApi',
+                             'modbus/BmsModbusServerJsonApi', 'journal/BmsJournalJsonApi'):
+                    content.writestr(f'io/openems/edge/bms/endpoints/{name}.class', b'fixture')
+            with zipfile.ZipFile(jar, 'w') as archive:
+                service = io.BytesIO()
+                with zipfile.ZipFile(service, 'w') as content:
+                    content.writestr('io/openems/edge/bms/service/journal/implement/BmsJournalServiceImpl.class', b'fixture')
+                    content.writestr('io/openems/edge/bms/service/serial/implement/BmsSerialBridgeServiceImpl.class', b'fixture')
+                bridge = io.BytesIO()
+                with zipfile.ZipFile(bridge, 'w') as content:
+                    content.writestr('io/openems/edge/bms/bridge/modbus/api/BatchLogMode.class', b'fixture')
+                    content.writestr('io/openems/edge/bms/bridge/modbus/BmsModbusBatchWorker.class', b'fixture')
+                archive.writestr('jar/io.openems.edge.bms.service.jar', service.getvalue())
+                archive.writestr('jar/io.openems.edge.bms.bridge.modbus.jar', bridge.getvalue())
+                for bundle in ('shared.postgresql', 'controller.api.rest'):
+                    archive.writestr(f'jar/io.openems.edge.{bundle}.jar', b'fixture')
+                archive.writestr('jar/io.openems.edge.bms.api.jar', api.getvalue())
+                logger = io.BytesIO()
+                with zipfile.ZipFile(logger, 'w') as content:
+                    content.writestr('io/openems/core/logger/LoggerConfigurator.class', b'old logger')
+                archive.writestr('jar/io.openems.core.logger.jar', logger.getvalue())
+            with self.assertRaisesRegex(ValueError, 'Stale Core.Logger'):
+                payload.build(jar, root / 'ui', root / 'packages', ['arm64'], root / 'out.zip',
+                              'a' * 40, '2026-10-01T00:00:00Z', '2026-10-05T00:00:00Z')
+
+    def test_rejects_stale_batch_bridge_before_packaging(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            jar = root / 'BMSApp.jar'
+            api = io.BytesIO()
+            with zipfile.ZipFile(api, 'w') as content:
+                for name in ('time/BmsTimeJsonApi', 'tcp/BmsTcpBridgeJsonApi',
+                             'modbus/BmsModbusServerJsonApi', 'journal/BmsJournalJsonApi'):
+                    content.writestr(f'io/openems/edge/bms/endpoints/{name}.class', b'fixture')
+            service = io.BytesIO()
+            with zipfile.ZipFile(service, 'w') as content:
+                content.writestr('io/openems/edge/bms/service/journal/implement/BmsJournalServiceImpl.class', b'fixture')
+                content.writestr('io/openems/edge/bms/service/serial/implement/BmsSerialBridgeServiceImpl.class', b'fixture')
+            bridge = io.BytesIO()
+            with zipfile.ZipFile(bridge, 'w') as content:
+                content.writestr('old-batch-worker.class', b'fixture')
+            logger = io.BytesIO()
+            with zipfile.ZipFile(logger, 'w') as content:
+                content.writestr('io/openems/core/logger/LoggerConfigurator.class',
+                                 b'maxiems.bms.batch.log.file')
+            with zipfile.ZipFile(jar, 'w') as archive:
+                archive.writestr('jar/io.openems.edge.bms.api.jar', api.getvalue())
+                archive.writestr('jar/io.openems.edge.bms.service.jar', service.getvalue())
+                archive.writestr('jar/io.openems.edge.bms.bridge.modbus.jar', bridge.getvalue())
+                archive.writestr('jar/io.openems.core.logger.jar', logger.getvalue())
+                for bundle in ('shared.postgresql', 'controller.api.rest'):
+                    archive.writestr(f'jar/io.openems.edge.{bundle}.jar', b'fixture')
+            with self.assertRaisesRegex(ValueError, 'Stale BMS batch bridge'):
                 payload.build(jar, root / 'ui', root / 'packages', ['arm64'], root / 'out.zip',
                               'a' * 40, '2026-10-01T00:00:00Z', '2026-10-05T00:00:00Z')
 

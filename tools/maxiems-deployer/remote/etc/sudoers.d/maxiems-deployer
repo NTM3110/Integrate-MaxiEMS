@@ -6,6 +6,7 @@ Cmnd_Alias MAXIEMS_DEPLOY = /usr/local/libexec/maxiems-deploy-helper install-pre
  /usr/local/libexec/maxiems-deploy-helper runtime-config preserve, \
  /usr/local/libexec/maxiems-deploy-helper bms-setup real, \
  /usr/local/libexec/maxiems-deploy-helper bms-setup demo, \
+ /usr/local/libexec/maxiems-deploy-helper bms-migrate-demo-to-real, \
  /usr/local/libexec/maxiems-deploy-helper bms-ready, \
  /usr/local/libexec/maxiems-deploy-helper reboot, \
  /usr/local/libexec/maxiems-deploy-helper bootstrap-status, \
@@ -36,6 +37,8 @@ openems ALL=(root) NOPASSWD: MAXIEMS_NETWORK
 
 Cmnd_Alias MAXIEMS_BMS = /usr/local/sbin/maxiems-time-helper status, \
  /usr/local/sbin/maxiems-time-helper configure *, \
+ /usr/local/sbin/maxiems-journal-helper status, \
+ /usr/local/sbin/maxiems-journal-helper configure *, \
  /usr/local/sbin/maxiems-system-helper reboot, \
  /usr/local/sbin/maxiems-wifi status, \
  /usr/local/sbin/maxiems-wifi scan, \

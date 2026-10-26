@@ -16,7 +16,7 @@ case "$operation" in
 		require_arg_count 2 "$#"
 		[[ "$2" == 'managed' || "$2" == 'preserve' ]] || die 'invalid kiosk mode'
 		;;
-	bms-ready)
+	bms-ready|bms-migrate-demo-to-real)
 		require_arg_count 1 "$#"
 		;;
 	bms-setup)

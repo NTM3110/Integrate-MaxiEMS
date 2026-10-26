@@ -16,7 +16,7 @@ public sealed class OpenEmsReadinessProbe(
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(timeout, TimeSpan.Zero);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(pollInterval, TimeSpan.Zero);
         var deadline = this.timeProvider.GetUtcNow() + timeout;
-        OpenEmsJsonRpcException? lastFailure = null;
+        Exception? lastFailure = null;
         do
         {
             var remaining = deadline - this.timeProvider.GetUtcNow();
@@ -31,9 +31,13 @@ public sealed class OpenEmsReadinessProbe(
             {
                 lastFailure = exception;
             }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested)
             {
-                break;
+                lastFailure = exception;
+                if (attempt.IsCancellationRequested || this.timeProvider.GetUtcNow() >= deadline)
+                {
+                    break;
+                }
             }
             remaining = deadline - this.timeProvider.GetUtcNow();
             if (remaining <= TimeSpan.Zero)

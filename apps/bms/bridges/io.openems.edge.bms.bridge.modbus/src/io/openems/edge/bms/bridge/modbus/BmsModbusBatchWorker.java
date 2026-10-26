@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.IntSupplier;
@@ -18,6 +19,7 @@ import org.slf4j.LoggerFactory;
 
 import io.openems.edge.bms.bridge.modbus.api.BmsModbusBatchBridge.CompletedBatch;
 import io.openems.edge.bms.bridge.modbus.api.BmsModbusBatchBridge.Outcome;
+import io.openems.edge.bms.bridge.modbus.api.BatchLogMode;
 import io.openems.edge.bridge.modbus.api.ModbusProtocol;
 import io.openems.edge.bridge.modbus.api.element.ModbusElement;
 import io.openems.edge.bridge.modbus.api.task.ReadTask;
@@ -27,7 +29,6 @@ import io.openems.edge.bridge.modbus.api.task.WriteTask;
 
 /** One serial-port worker: registered components are read in stable ID order. */
 final class BmsModbusBatchWorker {
-	static final long PROCESSING_MS = 10_000;
 	private static final Logger LOG = LoggerFactory.getLogger(BmsModbusBatchWorker.class);
 
 	private record Registration(ModbusProtocol protocol, List<Task> tasks) {
@@ -54,6 +55,28 @@ final class BmsModbusBatchWorker {
 	private Thread thread;
 	private String bridgeId = "unknown";
 	private long cycleId;
+	private boolean firstFullBatchSaved;
+	private volatile int responseTimeoutMs = 100;
+	private volatile int moduleRestMs;
+	private volatile BatchLogMode batchLogMode = BatchLogMode.SUMMARY_AND_FAILURES;
+	private Predicate<CompletedBatch> saveFirstFullBatch = batch -> false;
+
+	void setResponseTiming(int responseTimeoutMs, int moduleRestMs) {
+		this.responseTimeoutMs = responseTimeoutMs;
+		this.moduleRestMs = moduleRestMs;
+	}
+
+	void setBatchLogMode(BatchLogMode batchLogMode) {
+		this.batchLogMode = java.util.Objects.requireNonNull(batchLogMode);
+	}
+
+	boolean shouldLogCellResult(ExecuteState result) {
+		return this.batchLogMode == BatchLogMode.ALL_CELL_RESULTS || !(result instanceof ExecuteState.Ok);
+	}
+
+	synchronized void setFirstFullBatchSaver(Predicate<CompletedBatch> saver) {
+		this.saveFirstFullBatch = saver;
+	}
 
 	BmsModbusBatchWorker(Function<Task, ExecuteState> execute, Consumer<ModbusElement[]> invalidate,
 			IntSupplier invalidateAfterErrors, LongSupplier clock, Consumer<CompletedBatch> completed,
@@ -71,11 +94,13 @@ final class BmsModbusBatchWorker {
 		if (tasks.stream().anyMatch(task -> !(task instanceof ReadTask) || task instanceof WriteTask)) {
 			throw new IllegalArgumentException("BMS batch bridge accepts read-only protocols: " + sourceId);
 		}
+		this.firstFullBatchSaved = false;
 		this.registrations.put(sourceId, new Registration(protocol, tasks));
 		this.retryStates.remove(sourceId);
 	}
 
 	synchronized void removeProtocol(String sourceId) {
+		this.firstFullBatchSaved = false;
 		var registration = this.registrations.remove(sourceId);
 		this.retryStates.remove(sourceId);
 		if (registration != null) {
@@ -113,19 +138,45 @@ final class BmsModbusBatchWorker {
 			}
 			var sourceId = entry.getKey();
 			var retry = this.retryState(sourceId);
-			if (cycle < retry.nextEligibleCycle) {
+			if (this.canSkip() && cycle < retry.nextEligibleCycle) {
 				outcomes.put(sourceId, Outcome.SKIPPED);
+				LOG.info("BMS batch cell result: bridge={} generation={} batchId={} source={} outcome=SKIPPED durationMs=0 durationUs=0 error=backoff",
+						this.bridgeId, this.generation, cycle, sourceId);
 				continue;
 			}
 			var tasks = new ArrayList<>(entry.getValue().tasks);
 			tasks.sort(Comparator.comparingInt(Task::getStartAddress));
 			var outcome = Outcome.SUCCESS;
 			for (var task : tasks) {
+				int minimumSlotMs = this.responseTimeoutMs;
+				int extraRestMs = this.moduleRestMs;
 				ExecuteState result;
+				var taskStartedAt = System.nanoTime();
 				try {
 					result = this.execute.apply(task);
 				} catch (Exception e) {
 					result = new ExecuteState.Error(e);
+				}
+				var durationUs = TimeUnit.NANOSECONDS.toMicros(System.nanoTime() - taskStartedAt);
+				if (this.shouldLogCellResult(result)) {
+					LOG.info("BMS batch cell result: bridge={} generation={} batchId={} source={} address={} outcome={} durationMs={} durationUs={} minimumSlotMs={} extraRestMs={} error={}",
+							this.bridgeId, this.generation, cycle, sourceId, task.getStartAddress(),
+							result instanceof ExecuteState.Ok ? Outcome.SUCCESS : Outcome.FAILED,
+							durationUs / 1_000, durationUs, minimumSlotMs, extraRestMs, errorSummary(result));
+				}
+				try {
+					long remainingNanos = TimeUnit.MILLISECONDS.toNanos(minimumSlotMs)
+							- (System.nanoTime() - taskStartedAt);
+					if (!this.cancellationRequested && remainingNanos > 0) {
+						TimeUnit.NANOSECONDS.sleep(remainingNanos);
+					}
+					if (!this.cancellationRequested && extraRestMs > 0) {
+						TimeUnit.MILLISECONDS.sleep(extraRestMs);
+					}
+				} catch (InterruptedException e) {
+					Thread.currentThread().interrupt();
+					this.cancellationRequested = true;
+					return null;
 				}
 				if (!(result instanceof ExecuteState.Ok)) {
 					outcome = Outcome.FAILED;
@@ -137,7 +188,7 @@ final class BmsModbusBatchWorker {
 				retry.nextEligibleCycle = cycle + 1;
 			} else {
 				retry.failures++;
-				var waitCycles = retry.failures == 1 ? 1 : retry.failures == 2 ? 2 : 10;
+				var waitCycles = retry.failures < 10 ? 1 : retry.failures < 20 ? 2 : 10;
 				retry.nextEligibleCycle = cycle + waitCycles;
 				if (retry.failures >= this.invalidateAfterErrors.getAsInt()) {
 					tasks.forEach(task -> this.invalidate.accept(task.getElements()));
@@ -159,7 +210,40 @@ final class BmsModbusBatchWorker {
 				outcomes.values().stream().filter(outcome -> outcome == Outcome.SUCCESS).count(),
 				failedIds.size(), outcomes.values().stream().filter(outcome -> outcome == Outcome.SKIPPED).count(),
 				failedIds);
-		return new CompletedBatch(this.generation, cycle, startedAt, completedAt, outcomes);
+		var batch = new CompletedBatch(this.generation, cycle, startedAt, completedAt, outcomes);
+		this.saveFullBatch(snapshot, batch);
+		return batch;
+	}
+
+	static String errorSummary(ExecuteState result) {
+		if (result instanceof ExecuteState.Ok) {
+			return "none";
+		}
+		var detail = result instanceof ExecuteState.Error error
+				? error.exception().toString() : String.valueOf(result);
+		detail = detail.replace('\r', ' ').replace('\n', ' ').replace('\t', ' ');
+		return detail.substring(0, Math.min(detail.length(), 512));
+	}
+
+	private synchronized boolean canSkip() {
+		return this.firstFullBatchSaved;
+	}
+
+	private synchronized void saveFullBatch(Map<String, Registration> snapshot, CompletedBatch batch) {
+		if (this.firstFullBatchSaved || !snapshot.equals(this.registrations)
+				|| snapshot.values().stream().anyMatch(source -> source.tasks().isEmpty())
+				|| batch.outcomes().values().stream().anyMatch(outcome -> outcome != Outcome.SUCCESS)) {
+			return;
+		}
+		try {
+			this.firstFullBatchSaved = this.saveFirstFullBatch.test(batch);
+			if (this.firstFullBatchSaved) {
+				LOG.info("First full BMS batch saved: bridge={} generation={} batchId={}; retry backoff enabled",
+						this.bridgeId, batch.generation(), batch.batchId());
+			}
+		} catch (RuntimeException e) {
+			LOG.warn("Unable to save first full BMS batch; retry skipping remains disabled", e);
+		}
 	}
 
 	synchronized void start(String id) {
@@ -176,6 +260,8 @@ final class BmsModbusBatchWorker {
 		this.generation = UUID.randomUUID().toString();
 		this.bridgeId = id;
 		this.cycleId = 0;
+		this.retryStates.clear();
+		this.firstFullBatchSaved = false;
 		this.thread = new Thread(this::run, "bms-modbus-batch-" + id);
 		this.thread.start();
 	}
@@ -223,8 +309,7 @@ final class BmsModbusBatchWorker {
 				this.completed.accept(batch);
 				// No request from the next batch may overwrite a channel until the
 				// calculator has consumed this batch, even if Core.Cycle is delayed.
-				while (this.running && (!this.acknowledged.test(batch)
-						|| this.clock.getAsLong() < batch.completedAt() + PROCESSING_MS)) {
+				while (this.running && !this.acknowledged.test(batch)) {
 					this.waitingForAck = !this.acknowledged.test(batch);
 					if (!this.pause(100)) return;
 				}

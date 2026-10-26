@@ -15,6 +15,7 @@ import io.openems.edge.bms.service.monitoring.model.ActiveCalibrationContext;
 import io.openems.edge.bms.service.monitoring.model.BmsCurrentDirectionMapping;
 import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot.ModeQuality;
 import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot.Alarm;
+import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot.AlarmEvaluation;
 import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot.OperatingMode;
 
 public class BmsMonitoringPublisherTest {
@@ -27,8 +28,22 @@ public class BmsMonitoringPublisherTest {
 		var context = ActiveCalibrationContext.none();
 		var policy = BmsMonitoringPolicy.defaults();
 		var direction = BmsCurrentDirectionMapping.NEGATIVE;
-		assertNull(publisher.evaluate("str1", null, null, context, policy, direction, now));
+		var missing = publisher.evaluate("str1", null, null, context, policy, direction, now);
+		assertTrue(missing.stale());
+		assertTrue(missing.activeAlarms().contains(Alarm.SENSOR_MODULE_FAILURE));
+		assertNull(missing.calculationSnapshot());
+		assertNull(missing.string().batteryVoltageV());
+		assertTrue(missing.cells().isEmpty());
+		assertEquals(AlarmEvaluation.AVAILABLE, missing.alarmEvaluations().get(Alarm.SENSOR_MODULE_FAILURE));
+		for (var alarm : Alarm.values()) {
+			if (alarm != Alarm.SENSOR_MODULE_FAILURE) {
+				assertEquals(AlarmEvaluation.UNAVAILABLE, missing.alarmEvaluations().get(alarm));
+			}
+		}
+		assertSame(missing, publisher.evaluate("str1", null, null, context, policy, direction, now + 1));
 		var first = publisher.evaluate("str1", source, null, context, policy, direction, now);
+		assertEquals(missing.publicationRevision() + 1, first.publicationRevision());
+		assertFalse(first.activeAlarms().contains(Alarm.SENSOR_MODULE_FAILURE));
 		var outage = publisher.evaluate("str1", null, null, context, policy, direction, now + 1);
 		assertTrue(outage.stale());
 		assertTrue(outage.activeAlarms().contains(Alarm.SENSOR_MODULE_FAILURE));

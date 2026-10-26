@@ -52,6 +52,111 @@ class SetupTests(unittest.TestCase):
             return hashlib.pbkdf2_hmac('sha256', self.password, salt, 600000).hex() + ':' + salt.hex()
         return ''
 
+    def seed_exact_old_demo(self):
+        fixture = ROOT / 'tests/helpers/fixtures/20261020040824-6509d8be90a6/maxiems-bms-setup.py'
+        legacy_loader = importlib.machinery.SourceFileLoader('legacy_bms_setup', str(fixture))
+        legacy_spec = importlib.util.spec_from_loader(legacy_loader.name, legacy_loader)
+        legacy = importlib.util.module_from_spec(legacy_spec)
+        legacy_loader.exec_module(legacy)
+        legacy.CONFIG, legacy.STATE = module.CONFIG, module.STATE
+        with patch.object(legacy, 'sql', self.sql):
+            legacy.setup('demo')
+
+    def config_snapshot(self):
+        return {str(p.relative_to(module.CONFIG)): p.read_bytes() for p in module.CONFIG.rglob('*.config')}
+
+    def test_exact_old_demo_release_migrates_and_repeats_without_reset(self):
+        self.seed_exact_old_demo()
+        credentials = (module.STATE / 'database.json').read_bytes()
+        custom = module.config_path('Bridge.BmsModbus.Serial.maxiems-modbus1')
+        custom.write_text(custom.read_text().replace('/dev/ttyBMS3', '/dev/ttyUSB2')
+                          .replace('baudRate=I"9600"', 'baudRate=I"19200"'))
+        self.statements.clear()
+        module.migrate_demo_to_real()
+        self.assertEqual('real\n', (module.STATE / module.PROFILE_MARKER).read_text())
+        for index, port in enumerate(['/dev/ttyS1', '/dev/ttyUSB2', '/dev/ttyS9']):
+            text = module.config_path(f'Bridge.BmsModbus.Serial.maxiems-modbus{index}').read_text()
+            self.assertIn(f'portName="{port}"', text)
+            self.assertIn(f'id="modbus{index}"', text)
+        self.assertIn('baudRate=I"19200"', module.config_path('Bridge.BmsModbus.Serial.maxiems-modbus1').read_text())
+        self.assertEqual(credentials, (module.STATE / 'database.json').read_bytes())
+        self.assertFalse(any(q.startswith('CREATE') for q in self.statements))
+        before = self.config_snapshot()
+        module.migrate_demo_to_real()
+        self.assertEqual(before, self.config_snapshot())
+        with self.assertRaisesRegex(RuntimeError, 'differs'):
+            module.setup('demo')
+
+    def test_no_flag_old_demo_upgrade_is_rejected(self):
+        self.seed_exact_old_demo()
+        before = self.config_snapshot()
+        with self.assertRaisesRegex(RuntimeError, 'differs'):
+            module.setup('real')
+        self.assertEqual(before, self.config_snapshot())
+
+    def test_invalid_last_bridge_fails_before_any_mutation_or_sql(self):
+        self.seed_exact_old_demo()
+        bad = module.config_path('Bridge.BmsModbus.Serial.maxiems-modbus2')
+        bad.write_text(bad.read_text().replace('/dev/ttyBMS5', '/dev/ttyBMS1'))
+        before = self.config_snapshot()
+        self.statements.clear()
+        with self.assertRaisesRegex(RuntimeError, 'unsupported or mismatched'):
+            module.migrate_demo_to_real()
+        self.assertEqual(before, self.config_snapshot())
+        self.assertEqual([], self.statements)
+        self.assertEqual('demo\n', (module.STATE / module.PROFILE_MARKER).read_text())
+
+    def test_legacy_factory_demo_migrates_with_profile(self):
+        self.seed_exact_old_demo()
+        for index in range(3):
+            new = module.config_path(f'Bridge.BmsModbus.Serial.maxiems-modbus{index}')
+            old = module.config_path(f'Bridge.Modbus.Serial.maxiems-modbus{index}')
+            old.parent.mkdir(parents=True, exist_ok=True)
+            old.write_text(new.read_text().replace('Bridge.BmsModbus.Serial', 'Bridge.Modbus.Serial'))
+            new.unlink()
+        module.migrate_demo_to_real()
+        self.assertFalse(module.config_path('Bridge.Modbus.Serial.maxiems-modbus0').exists())
+        self.assertIn('portName="/dev/ttyS1"', module.config_path('Bridge.BmsModbus.Serial.maxiems-modbus0').read_text())
+
+    def test_custom_port_collision_is_rejected_before_mutation_or_sql(self):
+        self.seed_exact_old_demo()
+        bridge = module.config_path('Bridge.BmsModbus.Serial.maxiems-modbus1')
+        bridge.write_text(bridge.read_text().replace('/dev/ttyBMS3', '/dev/ttyS1'))
+        before = self.config_snapshot()
+        self.statements.clear()
+        with self.assertRaisesRegex(RuntimeError, 'one physical port'):
+            module.migrate_demo_to_real()
+        self.assertEqual(before, self.config_snapshot())
+        self.assertEqual([], self.statements)
+        self.assertEqual('demo\n', (module.STATE / module.PROFILE_MARKER).read_text())
+
+    def test_partial_failure_restores_old_factory_ports_and_profile(self):
+        self.seed_exact_old_demo()
+        before = self.config_snapshot()
+        original = module.atomic_replace
+        calls = 0
+        def fail_once(path, content, metadata):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise OSError('injected write failure')
+            return original(path, content, metadata)
+        with patch.object(module, 'atomic_replace', side_effect=fail_once):
+            with self.assertRaisesRegex(OSError, 'injected'):
+                module.migrate_demo_to_real()
+        self.assertEqual(before, self.config_snapshot())
+        self.assertEqual('demo\n', (module.STATE / module.PROFILE_MARKER).read_text())
+
+    def test_active_in_process_demo_is_rejected(self):
+        self.seed_exact_old_demo()
+        simulator = module.CONFIG / 'simulator.config'
+        simulator.write_text('service.factoryPid="Bms.Huasu.Demo"\nenabled=B"true"\n')
+        with self.assertRaisesRegex(RuntimeError, 'in-process'):
+            module.migrate_demo_to_real()
+        simulator.write_text('service.pid="io.openems.edge.bms.huasu.demo.BmsHuasuDemoImpl"\n')
+        with self.assertRaisesRegex(RuntimeError, 'in-process'):
+            module.migrate_demo_to_real()
+
     def test_fresh_real_setup_generates_db_secret_and_three_serial_bridges(self):
         module.setup('real')
         files = list(module.CONFIG.rglob('*.config'))
@@ -61,6 +166,7 @@ class SetupTests(unittest.TestCase):
         self.assertIn('portName="/dev/ttyS7"', bridges[1])
         self.assertIn('portName="/dev/ttyS9"', bridges[2])
         self.assertTrue(all('responseTimeoutMs=I"100"' in bridge for bridge in bridges))
+        self.assertTrue(all('batchLogMode="SUMMARY_AND_FAILURES"' in bridge for bridge in bridges))
         self.assertIn('bootstrapAdminPassword="admin"', module.config_path(module.AUTH_PID).read_text())
         self.assertEqual(0o600, (module.STATE / 'database.json').stat().st_mode & 0o777)
         self.assertFalse(any('CREATE TABLE' in q for q in self.statements))
@@ -128,6 +234,7 @@ class SetupTests(unittest.TestCase):
         self.assertIn('portName="/dev/ttyS1"', migrated)
         self.assertIn('baudRate=I"19200"', migrated)
         self.assertIn('responseTimeoutMs=I"100"', migrated)
+        self.assertIn('batchLogMode="SUMMARY_AND_FAILURES"', migrated)
         module.setup('real')
         self.assertEqual(migrated, new.read_text())
 

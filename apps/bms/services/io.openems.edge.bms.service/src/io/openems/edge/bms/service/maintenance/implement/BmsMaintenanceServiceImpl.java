@@ -1,6 +1,8 @@
 package io.openems.edge.bms.service.maintenance.implement;
 
 import io.openems.edge.bms.service.maintenance.contracts.BmsMaintenanceService;
+import io.openems.edge.bms.service.maintenance.contracts.BmsMaintenanceService.IrScanLoop;
+import io.openems.edge.bms.service.modbus.contracts.BmsModbusServerService;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -12,6 +14,8 @@ import java.util.concurrent.Executors;
 import org.osgi.service.component.annotations.Component;
 import org.osgi.service.component.annotations.Deactivate;
 import org.osgi.service.component.annotations.Reference;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import com.ghgande.j2mod.modbus.Modbus;
 import com.ghgande.j2mod.modbus.io.ModbusSerialTransaction;
@@ -39,12 +43,15 @@ import io.openems.edge.common.startstop.StartStop;
  */
 @Component(name = "io.openems.edge.bms.core.maintenance.BmsMaintenanceServiceImpl", service = BmsMaintenanceService.class)
 public class BmsMaintenanceServiceImpl implements BmsMaintenanceService {
+	private static final Logger LOG = LoggerFactory.getLogger(BmsMaintenanceServiceImpl.class);
 	private static final int TC_ID = 206;
 	private static final int TC_MODULE_CHECK_REGISTER = 0x0000;
 	private static final int TC_CURRENT_REGISTER = 0x0003;
 	private static final int TC_RANGE_REGISTER = 0x000e;
 	private static final int TC_CALIBRATION_REGISTER = 0x000f;
 	private static final int TC_WRITE_RETRIES = 3;
+	private static final int MAX_IR_SCAN_LOOPS = 10;
+	private static final long IR_SCAN_LOOP_PAUSE_MS = 10_000;
 	private final ExecutorService executor = Executors.newSingleThreadExecutor();
 	private final Object lock = new Object();
 	private volatile Mutable status = new Mutable();
@@ -53,6 +60,7 @@ public class BmsMaintenanceServiceImpl implements BmsMaintenanceService {
 
 	@Reference private BmsStringLifecycle strings;
 	@Reference private ComponentManager componentManager;
+	@Reference private BmsModbusServerService modbusServer;
 	@Reference private BmsDatabase database;
 	private final CopyOnWriteArrayList<BmsMonitoringSnapshotProvider> monitoringProviders = new CopyOnWriteArrayList<>();
 
@@ -74,9 +82,12 @@ public class BmsMaintenanceServiceImpl implements BmsMaintenanceService {
 	}
 
 	@Override public TaskStatus status() { synchronized (this.lock) { return this.status.snapshot(); } }
-	@Override public TaskStatus scanIr(int stringIndex, int startId, int endId) throws OpenemsException {
+	@Override public TaskStatus scanIr(int stringIndex, int startId, int endId, int loops) throws OpenemsException {
 		validateRange(startId, endId);
-		return this.start("ir-scan", stringIndex, null, startId, endId);
+		if (loops < 1 || loops > MAX_IR_SCAN_LOOPS) {
+			throw new OpenemsException("IR scan loops must be between 1 and " + MAX_IR_SCAN_LOOPS);
+		}
+		return this.start("ir-scan", stringIndex, null, startId, endId, loops);
 	}
 	@Override public TaskStatus activateIr(int stringIndex, int startId, int endId) throws OpenemsException {
 		validateRange(startId, endId);
@@ -97,6 +108,32 @@ public class BmsMaintenanceServiceImpl implements BmsMaintenanceService {
 			throw new OpenemsException(e.getMessage());
 		}
 		return this.start("address-change", stringIndex, null, null, null, moduleType, oldId, newId);
+	}
+	@Override public TaskStatus scanIr(String bridgeId, int startId, int endId, int loops) throws OpenemsException {
+		return this.scanIr(bridgeId, startId, endId, loops, 0, 100);
+	}
+	@Override public TaskStatus scanIr(String bridgeId, int startId, int endId, int loops, int moduleRestMs, int responseTimeoutMs) throws OpenemsException {
+		validateRange(startId, endId);
+		if (loops < 1 || loops > MAX_IR_SCAN_LOOPS) throw new OpenemsException("IR scan loops must be between 1 and " + MAX_IR_SCAN_LOOPS);
+		if (moduleRestMs < 0 || moduleRestMs > 20_000) throw new OpenemsException("Module rest must be between 0 and 20000 ms");
+		if (responseTimeoutMs < 10 || responseTimeoutMs > 10_000) throw new OpenemsException("Response timeout must be between 10 and 10000 ms");
+		return this.start("ir-scan", bridgeId, null, null, startId, endId, null, null, null, loops, moduleRestMs, responseTimeoutMs);
+	}
+	@Override public TaskStatus activateIr(String bridgeId, int startId, int endId) throws OpenemsException {
+		validateRange(startId, endId);
+		return this.start("ir-activate", bridgeId, null, startId, endId, null, null, null, null);
+	}
+	@Override public TaskStatus tcTask(String bridgeId, String action, Integer value) throws OpenemsException {
+		if (!List.of("tc-read-range", "tc-write-range", "tc-read-current", "tc-calibrate").contains(action)) throw new OpenemsException("Unsupported TC action");
+		if ((action.equals("tc-write-range") || action.equals("tc-calibrate")) && value == null) throw new OpenemsException("A value is required");
+		if (action.equals("tc-write-range") && (value < 0 || value > 0xffff)) throw new OpenemsException("TC range must be between 0 and 65535");
+		if (action.equals("tc-calibrate") && (value < -32767 || value > 32767)) throw new OpenemsException("TC calibration must be between -32767 and 32767");
+		return this.start(action, bridgeId, value, null, null, null, null, null, null);
+	}
+	@Override public TaskStatus addressChange(String bridgeId, String moduleType, int oldId, int newId) throws OpenemsException {
+		try { ModuleAddressChange.validate(moduleType, oldId, newId); }
+		catch (IllegalArgumentException e) { throw new OpenemsException(e.getMessage()); }
+		return this.start("address-change", bridgeId, null, null, null, moduleType, oldId, newId, null);
 	}
 	@Override public TaskStatus stop() throws OpenemsException { this.stopRequested = true; this.close(); synchronized (this.lock) { this.status.log("Stop requested"); return this.status.snapshot(); } }
 	@Override public String wifi(String action, String ssid, String bssid, String password) throws OpenemsException {
@@ -188,8 +225,12 @@ public class BmsMaintenanceServiceImpl implements BmsMaintenanceService {
 							var frame = matching.get(0).latestFrame();
 							frameCurrent = frame != null && ("str" + index).equals(frame.stringKey())
 									&& frame.capturedAt() != null
-									&& !frame.capturedAt().isBefore(Instant.now()
-											.minusSeconds(matching.get(0).snapshotFreshnessSeconds()))
+									// An active sensor failure is expected to outlive its last fresh
+									// measurement. The committed alarm checkpoint, not measurement age,
+									// proves that this GPIO target reflects the published failure.
+									&& (source == MonitoringAlarmStore.SensorOutputState.ACTIVE
+											|| !frame.capturedAt().isBefore(Instant.now()
+													.minusSeconds(matching.get(0).snapshotFreshnessSeconds())))
 									&& store.sensorOutputCheckpointMatches("str" + index,
 											frame.publicationGeneration(), frame.publicationRevision());
 						}
@@ -213,43 +254,80 @@ public class BmsMaintenanceServiceImpl implements BmsMaintenanceService {
 	}
 
 	private TaskStatus start(String type, int stringIndex, Integer value, Integer startId, Integer endId) throws OpenemsException {
-		return this.start(type, stringIndex, value, startId, endId, null, null, null);
+		return this.start(type, stringIndex, value, startId, endId, null);
+	}
+
+	private TaskStatus start(String type, int stringIndex, Integer value, Integer startId, Integer endId,
+			Integer scanLoops) throws OpenemsException {
+		return this.start(type, stringIndex, value, startId, endId, null, null, null, scanLoops);
 	}
 
 	private TaskStatus start(String type, int stringIndex, Integer value, Integer startId, Integer endId,
 			String moduleType, Integer oldId, Integer newId) throws OpenemsException {
+		return this.start(type, stringIndex, value, startId, endId, moduleType, oldId, newId, null);
+	}
+
+	private TaskStatus start(String type, int stringIndex, Integer value, Integer startId, Integer endId,
+			String moduleType, Integer oldId, Integer newId, Integer scanLoops) throws OpenemsException {
+		io.openems.edge.bms.service.strings.model.BmsStringModels.Definition definition;
+		try { definition = this.strings.get(stringIndex); }
+		catch (Exception e) { throw new OpenemsException("Unable to resolve BMS string " + stringIndex + ": " + e.getMessage()); }
+		return this.start(type, definition.bridgeId(), stringIndex, value, startId, endId, moduleType, oldId, newId, scanLoops);
+	}
+
+	private TaskStatus start(String type, String bridgeId, Integer value, Integer startId, Integer endId,
+			String moduleType, Integer oldId, Integer newId, Integer scanLoops) throws OpenemsException {
+		return this.start(type, bridgeId, null, value, startId, endId, moduleType, oldId, newId, scanLoops);
+	}
+
+	private TaskStatus start(String type, String bridgeId, Integer stringIndex, Integer value, Integer startId, Integer endId,
+			String moduleType, Integer oldId, Integer newId, Integer scanLoops) throws OpenemsException {
+		return this.start(type, bridgeId, stringIndex, value, startId, endId, moduleType, oldId, newId, scanLoops, 0, 1000);
+	}
+
+	private TaskStatus start(String type, String bridgeId, Integer stringIndex, Integer value, Integer startId, Integer endId,
+			String moduleType, Integer oldId, Integer newId, Integer scanLoops, int moduleRestMs, int responseTimeoutMs) throws OpenemsException {
+		if (!List.of("modbus0", "modbus1", "modbus2").contains(bridgeId)) {
+			throw new OpenemsException("Select PORT1, PORT2 or PORT3");
+		}
+		try {
+			if (this.modbusServer.get().ports().stream().anyMatch(port -> bridgeId.equals(port.id())
+					&& "MODBUS_SERVER".equals(port.owner()))) {
+				throw new OpenemsException("Serial port is reserved by the BMS Modbus Server");
+			}
+			BridgeModbusSerial selected = this.componentManager.getComponent(bridgeId);
+			if (selected == null) throw new OpenemsException("Serial bridge " + bridgeId + " is unavailable");
+		} catch (OpenemsException e) { throw e; }
+		catch (Exception e) { throw new OpenemsException("Serial bridge " + bridgeId + " is unavailable: " + e.getMessage()); }
 		synchronized (this.lock) {
 			if (this.status.running) throw new OpenemsException("Maintenance task already running");
-			io.openems.edge.bms.service.strings.model.BmsStringModels.Definition definition;
-			try {
-				definition = this.strings.get(stringIndex);
-			} catch (Exception e) {
-				throw new OpenemsException("Unable to resolve BMS string " + stringIndex + ": " + e.getMessage());
-			}
-			this.status = new Mutable(type, stringIndex, definition.bridgeId(), startId, endId);
+			this.status = new Mutable(type, stringIndex, bridgeId, startId, endId);
 			this.status.moduleType = moduleType;
 			this.status.oldId = oldId;
 			this.status.newId = newId;
+			this.status.scanLoops = scanLoops;
 			this.status.phase = type.equals("address-change") ? "queued" : null;
 			this.status.verification = type.equals("address-change") ? "NOT_STARTED" : null;
 			this.stopRequested = false;
-			this.executor.submit(() -> this.run(type, definition, value, startId, endId, moduleType, oldId, newId));
+			this.executor.submit(() -> this.run(type, bridgeId, value, startId, endId, moduleType, oldId, newId, scanLoops, moduleRestMs, responseTimeoutMs));
 			return this.status.snapshot();
 		}
 	}
 
-	private void run(String type, io.openems.edge.bms.service.strings.model.BmsStringModels.Definition definition, Integer value,
-			Integer startId, Integer endId, String moduleType, Integer oldId, Integer newId) {
+	private void run(String type, String bridgeId, Integer value,
+			Integer startId, Integer endId, String moduleType, Integer oldId, Integer newId, Integer scanLoops, int moduleRestMs, int responseTimeoutMs) {
 		BridgeModbusSerial bridge = null; StartStop previous = StartStop.START;
 		String state = "completed";
 		String error = null;
 		try {
-			bridge = this.componentManager.getComponent(definition.bridgeId());
+			bridge = this.componentManager.getComponent(bridgeId);
 			previous = bridge.getStartStop();
 			bridge.setStartStop(StartStop.STOP);
-			this.status.serialPort = bridge.getPortName(); this.status.log("Polling paused on bridge " + definition.bridgeId());
-			this.connection = open(bridge); this.status.log("Opened exclusive serial connection");
-			if (type.equals("ir-scan")) scan(startId, endId, false);
+			this.status.serialPort = bridge.getPortName(); this.status.log("Polling paused on bridge " + bridgeId);
+			this.connection = open(bridge);
+			if (type.equals("ir-scan")) this.connection.setTimeout(responseTimeoutMs);
+			this.status.log("Opened exclusive serial connection");
+			if (type.equals("ir-scan")) scanRepeated(startId, endId, scanLoops, moduleRestMs);
 			else if (type.equals("ir-activate")) scan(startId, endId, true);
 			else if (type.equals("address-change")) {
 				var result = ModuleAddressChange.execute(moduleType, oldId, newId,
@@ -291,6 +369,95 @@ public class BmsMaintenanceServiceImpl implements BmsMaintenanceService {
 	private static SerialConnection open(BridgeModbusSerial b) throws Exception {
 		var p = new SerialParameters(); p.setPortName(b.getPortName()); p.setEncoding(Modbus.SERIAL_ENCODING_RTU); p.setBaudRate(b.getBaudrate()); p.setDatabits(b.getDatabits()); p.setStopbits(b.getStopbits().getValue()); p.setParity(b.getParity().getValue()); p.setEcho(false);
 		var c = new SerialConnection(p); c.open(); c.setTimeout(1000); return c;
+	}
+	@FunctionalInterface
+	interface IrReader {
+		int read(int id) throws Exception;
+	}
+
+	private void scanRepeated(int startId, int endId, int loops, int moduleRestMs) {
+		this.scanRepeated(startId, endId, loops, id -> read(id, 1, 3, true)[2], this::pauseBetweenScanLoops,
+				moduleRestMs);
+	}
+
+	void scanRepeated(int startId, int endId, int loops, IrReader reader) {
+		this.scanRepeated(startId, endId, loops, reader, () -> {}, 0);
+	}
+
+	void scanRepeated(int startId, int endId, int loops, IrReader reader, int moduleRestMs) {
+		this.scanRepeated(startId, endId, loops, reader, () -> {}, moduleRestMs);
+	}
+
+	private void scanRepeated(int startId, int endId, int loops, IrReader reader, Runnable pause, int moduleRestMs) {
+		var results = new IrScanResults(startId, endId, loops);
+		for (int loop = 1; loop <= loops && !this.stopRequested; loop++) {
+			this.status.currentLoop = loop;
+			var active = new ArrayList<Integer>();
+			var missing = new ArrayList<Integer>();
+			this.status.log("IR scan loop " + loop + "/" + loops + " started");
+			for (int id = startId; id <= endId && !this.stopRequested; id++) {
+				this.status.currentId = id;
+				this.status.nextId = id;
+				long started = System.nanoTime();
+				try {
+					int ir = reader.read(id);
+					long durationMs = (System.nanoTime() - started) / 1_000_000;
+					active.add(id);
+					results.success(id);
+					if (ir > 0) {
+						this.status.notActivated.remove(Integer.valueOf(id));
+						if (!this.status.activated.contains(id)) this.status.activated.add(id);
+					} else if (!this.status.activated.contains(id)) {
+						if (!this.status.notActivated.contains(id)) this.status.notActivated.add(id);
+					}
+					String line = "IR scan loop " + loop + "/" + loops + " TA " + id
+							+ " SUCCESS IR=" + ir + " durationMs=" + durationMs;
+					this.status.log(line);
+					LOG.info(line);
+					if (!this.stopRequested && moduleRestMs > 0) this.sleepWhileScanRunning(moduleRestMs);
+				} catch (Exception e) {
+					long durationMs = (System.nanoTime() - started) / 1_000_000;
+					missing.add(id);
+					results.failure(id);
+					String error = String.valueOf(e.getMessage()).replace('\n', ' ').replace('\r', ' ');
+					String line = "IR scan loop " + loop + "/" + loops + " TA " + id
+							+ " FAILED durationMs=" + durationMs + " error=" + error;
+					this.status.log(line);
+					LOG.info(line);
+					if (!this.stopRequested && moduleRestMs > 0) this.sleepWhileScanRunning(moduleRestMs);
+				}
+				if (id < endId) this.status.nextId = id + 1;
+				else if (loop < loops) this.status.nextId = startId;
+				else this.status.nextId = null;
+			}
+			if (this.stopRequested) break;
+			results.finishLoop(loop, active, missing);
+			this.status.scanResults.add(results.results().getLast());
+			for (int id : results.activeIds()) {
+				if (!this.status.active.contains(id)) this.status.active.add(id);
+			}
+			for (int id : results.intermittentIds()) {
+				if (!this.status.intermittent.contains(id)) this.status.intermittent.add(id);
+			}
+			this.status.log("IR scan loop " + loop + "/" + loops + " completed: active=" + active.size()
+					+ " missing=" + missing.size());
+			if (loop < loops && !this.stopRequested) {
+				this.status.log("IR scan waiting 10 seconds before loop " + (loop + 1));
+				pause.run();
+			}
+		}
+		this.status.missing.addAll(results.missingIds());
+	}
+
+	private void pauseBetweenScanLoops() {
+		for (long waited = 0; waited < IR_SCAN_LOOP_PAUSE_MS && !this.stopRequested; waited += 100) {
+			this.sleep(100);
+		}
+	}
+	private void sleepWhileScanRunning(long millis) {
+		for (long remaining = millis; remaining > 0 && !this.stopRequested; remaining -= 100) {
+			this.sleep(Math.min(remaining, 100));
+		}
 	}
 	private void scan(int startId, int endId, boolean activate) {
 		for (int id=startId; id<=endId && !this.stopRequested; id++) {
@@ -411,10 +578,11 @@ public class BmsMaintenanceServiceImpl implements BmsMaintenanceService {
 		}
 	}
 	private static String decimalAndHex(int value) { return value + " (0x" + String.format("%04X", value & 0xffff) + ")"; }
-	private int[] read(int id,int start,int count) throws Exception { var r=new ReadMultipleRegistersRequest(start,count); r.setUnitID(id); r.setHeadless(); var t=new ModbusSerialTransaction(this.connection); t.setRequest(r); t.execute(); var x=(ReadMultipleRegistersResponse)t.getResponse(); int[] out=new int[count]; for(int i=0;i<count;i++) out[i]=x.getRegisterValue(i)&0xffff; return out; }
+	private int[] read(int id,int start,int count) throws Exception { return read(id,start,count,false); }
+	private int[] read(int id,int start,int count,boolean scanOnce) throws Exception { var r=new ReadMultipleRegistersRequest(start,count); r.setUnitID(id); r.setHeadless(); var t=new ModbusSerialTransaction(this.connection); if(scanOnce)t.setRetries(0); t.setRequest(r); t.execute(); var x=(ReadMultipleRegistersResponse)t.getResponse(); int[] out=new int[count]; for(int i=0;i<count;i++) out[i]=x.getRegisterValue(i)&0xffff; return out; }
 	private void write(int id,int register,int value) throws Exception { var r=new WriteSingleRegisterRequest(register,new SimpleRegister(value)); r.setUnitID(id); r.setHeadless(); var t=new ModbusSerialTransaction(this.connection); t.setRequest(r); t.execute(); }
 	private void close() { var c=this.connection; if(c!=null) try {c.close();} catch(Exception ignored) {} finally {this.connection=null;} }
 	private void sleep(long ms) { try { Thread.sleep(ms); } catch (InterruptedException e) { Thread.currentThread().interrupt(); this.stopRequested=true; } }
 	private void finish(String state,String error) { synchronized(this.lock) { this.status.running=false; this.status.state=state; this.status.error=error; } }
-	private static class Mutable { volatile String type="idle",state="idle",bridgeId,serialPort,error,moduleType,phase,verification; volatile Integer stringIndex,startId,endId,currentId,nextId,range,calibration,calibrationRaw,firstCurrent,latestCurrentRaw,latestCurrentSigned,samples=0,successful=0,oldId,newId; volatile Double latestCurrent; volatile boolean running,changed; List<Integer> active=new CopyOnWriteArrayList<>(),missing=new CopyOnWriteArrayList<>(),activated=new CopyOnWriteArrayList<>(),notActivated=new CopyOnWriteArrayList<>(); List<String> output=new CopyOnWriteArrayList<>(); Mutable(){} Mutable(String t,int i,String b,Integer start,Integer end){type=t;stringIndex=i;bridgeId=b;startId=start;endId=end;running=true;state="running";} void log(String s){output.add(Instant.now()+" "+s);if(output.size()>200)output.remove(0);} TaskStatus snapshot(){return new TaskStatus(type,state,stringIndex,bridgeId,serialPort,startId,endId,running,currentId,nextId,List.copyOf(active),List.copyOf(missing),List.copyOf(activated),List.copyOf(notActivated),range,calibration,calibrationRaw,firstCurrent,latestCurrentRaw,latestCurrentSigned,latestCurrent,samples,successful,changed,error,List.copyOf(output),moduleType,oldId,newId,phase,verification);} }
+	private static class Mutable { volatile String type="idle",state="idle",bridgeId,serialPort,error,moduleType,phase,verification; volatile Integer stringIndex,startId,endId,currentId,nextId,range,calibration,calibrationRaw,firstCurrent,latestCurrentRaw,latestCurrentSigned,samples=0,successful=0,oldId,newId,scanLoops,currentLoop; volatile Double latestCurrent; volatile boolean running,changed; List<Integer> active=new CopyOnWriteArrayList<>(),missing=new CopyOnWriteArrayList<>(),intermittent=new CopyOnWriteArrayList<>(),activated=new CopyOnWriteArrayList<>(),notActivated=new CopyOnWriteArrayList<>(); List<IrScanLoop> scanResults=new CopyOnWriteArrayList<>(); List<String> output=new CopyOnWriteArrayList<>(); Mutable(){} Mutable(String t,Integer i,String b,Integer start,Integer end){type=t;stringIndex=i;bridgeId=b;startId=start;endId=end;running=true;state="running";} void log(String s){output.add(Instant.now()+" "+s);if(output.size()>200)output.remove(0);} TaskStatus snapshot(){return new TaskStatus(type,state,stringIndex,bridgeId,serialPort,startId,endId,running,currentId,nextId,List.copyOf(active),List.copyOf(missing),List.copyOf(activated),List.copyOf(notActivated),range,calibration,calibrationRaw,firstCurrent,latestCurrentRaw,latestCurrentSigned,latestCurrent,samples,successful,changed,error,List.copyOf(output),moduleType,oldId,newId,phase,verification,scanLoops,currentLoop,List.copyOf(intermittent),List.copyOf(scanResults));} }
 }

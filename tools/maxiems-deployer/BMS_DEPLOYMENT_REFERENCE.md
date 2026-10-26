@@ -165,7 +165,8 @@ dẫn cần dùng cho chính lần chạy đó.
 | --- | --- |
 | `/opt/maxiems/releases/<release-id>/` | Nội dung của một release đã giải nén và kiểm tra. |
 | `/opt/maxiems/current` | Symlink trỏ release đang được chọn. |
-| `/opt/maxiems/current/release.txt` | Release ID, thời gian build UTC, Git revision, payloadHash. |
+| `/opt/maxiems/current/release.txt` | Lịch sử phiên bản công khai cộng dồn. |
+| `/opt/maxiems/current/build-info.txt` | Release ID, thời gian build UTC, Git revision, payloadHash. |
 | `/opt/maxiems/current/edge/openems.jar` | Executable backend của release. |
 | `/opt/maxiems/current/ui/` | Frontend static của release. |
 | `/var/lib/maxiems/shared/config/` | ConfigAdmin đang dùng, được giữ qua các release. |
@@ -241,6 +242,7 @@ Xem release đang được chọn và thời gian thiết bị:
 
 ```bash
 readlink -f /opt/maxiems/current
+cat /opt/maxiems/current/build-info.txt
 cat /opt/maxiems/current/release.txt
 date -Is
 ```

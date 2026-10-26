@@ -28,18 +28,18 @@ import io.openems.edge.bms.service.monitoring.model.BmsMonitoringModbusMap.Regis
 public class BmsMonitoringModbusMapTest {
 
 	@Test
-	public void shouldExposeTheCompactV3RegisterCatalog() {
-		assertEquals(3, BmsMonitoringModbusMap.CONTRACT_VERSION);
+	public void shouldExposeTheCompactV6RegisterCatalog() {
+		assertEquals(6, BmsMonitoringModbusMap.CONTRACT_VERSION);
 		assertEquals(36, BmsMonitoringModbusMap.LAST_RELATIVE_ADDRESS);
 		assertArrayEquals(new int[] { 1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31, 33 },
 				BmsMonitoringModbusMap.measurementRegisters().stream().mapToInt(value -> value.address()).toArray());
-		assertArrayEquals(new int[] { 100, 100, 100, 1, 100, 1000, 1000, 1000, 1, 1, 10, 10, 10, 100,
+		assertArrayEquals(new int[] { 100, 100, 10, 1, 100, 1000, 1000, 1000, 1, 1, 10, 10, 10, 100,
 				100, 100, 100 }, BmsMonitoringModbusMap.measurementRegisters().stream()
 						.mapToInt(value -> value.scale()).toArray());
 		assertArrayEquals(new String[] { "V", "V", "A", "W", "A", "V", "V", "V", "uOhm", "uOhm",
 				"degC", "degC", "degC", "%", "h", "%", "%" }, BmsMonitoringModbusMap.measurementRegisters()
 						.stream().map(value -> value.unit()).toArray(String[]::new));
-		assertArrayEquals(new String[] { "Battery Voltage", "Midpoint Voltage", "Battery Current",
+		assertArrayEquals(new String[] { "Battery Voltage", "Midpoint Voltage (Left)", "Battery Current",
 				"Battery Power", "Float Current", "Min Cell Voltage", "Max Cell Voltage",
 				"Average Cell Voltage", "Max Cell Resistance", "Average Cell Resistance",
 				"Ambient Temperature", "Max Cell Temperature", "Average Cell Temperature", "Battery SOC",
@@ -68,7 +68,7 @@ public class BmsMonitoringModbusMapTest {
 		var registers = BmsMonitoringModbusMap.registers(frame);
 
 		assertEquals(36, registers.size());
-		var expectedMeasurements = new int[] { 25_325, 12_660, -1_575, -3_989, 15, 2_291, 2_309,
+		var expectedMeasurements = new int[] { 25_325, 12_660, -157, -3_989, 15, 2_291, 2_309,
 				2_302, 1_901, 1_800, 251, 260, 254, 9_995, 1_025, 8_756, 8_001 };
 		for (var index = 0; index < expectedMeasurements.length; index++) {
 			assertEquals("measurement " + index, expectedMeasurements[index],
@@ -154,7 +154,7 @@ public class BmsMonitoringModbusMapTest {
 	private static BmsMonitoringSnapshot frame(UUID generation) {
 		var at = Instant.ofEpochMilli(1_789_000_000_123L);
 		var reference = new BmsMonitoringSnapshot.ReferenceIdentity(42, 2, 100, 1, 200, 201, "curve-hash");
-		var values = new BmsMonitoringSnapshot.StringMeasurements(253.25, 126.60, -15.75, -3989.0, 0.15,
+		var values = new BmsMonitoringSnapshot.StringMeasurements(253.25, 126.60, -15.7, -3989.0, 0.15,
 				2.291, 2.309, 2.302, 1_901, 1_800.4, 25.1, 26.0, 25.4, 99.95, 10.25, 87.56, 80.01);
 		var mode = new ModeEvidence(OperatingMode.FLOAT, ModeSource.TELEMETRY_INFERENCE, at, generation, 77,
 				ModeQuality.VALID, "Stable float");

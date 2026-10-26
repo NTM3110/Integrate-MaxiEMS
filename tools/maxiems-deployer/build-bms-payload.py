@@ -112,16 +112,34 @@ def build(jar, ui, packages, architectures, output, revision, source_timestamp, 
         raise ValueError('BMSApp JAR must be a regular file')
     # Only the ZIP directory is read. Embedded bundles are never extracted.
     with zipfile.ZipFile(jar) as archive:
-        required = {'jar/io.openems.edge.bms.service.jar', 'jar/io.openems.edge.bms.api.jar',
+        required = {'jar/io.openems.core.logger.jar', 'jar/io.openems.edge.bms.bridge.modbus.jar',
+                    'jar/io.openems.edge.bms.service.jar', 'jar/io.openems.edge.bms.api.jar',
                     'jar/io.openems.edge.shared.postgresql.jar', 'jar/io.openems.edge.controller.api.rest.jar'}
         if not required.issubset(archive.namelist()):
             raise ValueError('Export BMSApp again: required BMS/database/management REST bundles missing')
         with zipfile.ZipFile(io.BytesIO(archive.read('jar/io.openems.edge.bms.api.jar'))) as api:
             api_classes = {'io/openems/edge/bms/endpoints/time/BmsTimeJsonApi.class',
                            'io/openems/edge/bms/endpoints/tcp/BmsTcpBridgeJsonApi.class',
-                           'io/openems/edge/bms/endpoints/modbus/BmsModbusServerJsonApi.class'}
+                           'io/openems/edge/bms/endpoints/modbus/BmsModbusServerJsonApi.class',
+                           'io/openems/edge/bms/endpoints/journal/BmsJournalJsonApi.class'}
             if not api_classes.issubset(api.namelist()):
                 raise ValueError('Stale BMS API bundle: build service/API jars before exporting BMSApp')
+        with zipfile.ZipFile(io.BytesIO(archive.read('jar/io.openems.edge.bms.service.jar'))) as service:
+            service_classes = {
+                'io/openems/edge/bms/service/journal/implement/BmsJournalServiceImpl.class',
+                'io/openems/edge/bms/service/serial/implement/BmsSerialBridgeServiceImpl.class',
+            }
+            if not service_classes.issubset(service.namelist()):
+                raise ValueError('Stale BMS service bundle: build it before exporting BMSApp')
+        with zipfile.ZipFile(io.BytesIO(archive.read('jar/io.openems.edge.bms.bridge.modbus.jar'))) as bridge:
+            bridge_classes = {'io/openems/edge/bms/bridge/modbus/api/BatchLogMode.class',
+                              'io/openems/edge/bms/bridge/modbus/BmsModbusBatchWorker.class'}
+            if not bridge_classes.issubset(bridge.namelist()):
+                raise ValueError('Stale BMS batch bridge bundle: build it before exporting BMSApp')
+        with zipfile.ZipFile(io.BytesIO(archive.read('jar/io.openems.core.logger.jar'))) as logger:
+            logger_class = logger.read('io/openems/core/logger/LoggerConfigurator.class')
+            if b'maxiems.bms.batch.log.file' not in logger_class:
+                raise ValueError('Stale Core.Logger bundle: build it before exporting BMSApp')
     if not (ui / 'index.html').is_file():
         raise ValueError('UI dist must contain index.html')
     validate_ui_bootstrap(ui)
@@ -135,7 +153,15 @@ def build(jar, ui, packages, architectures, output, revision, source_timestamp, 
     if (len(header) < 20 or header[:6] != b'\x7fELF\x02\x01'
             or int.from_bytes(header[18:20], 'little') != 183):
         raise ValueError('wvkbd-mobintl must be a 64-bit little-endian AArch64 ELF binary')
+    history = WORKSPACE / 'release.txt'
+    if history.is_symlink() or not history.is_file():
+        raise ValueError('Missing cumulative release.txt')
+    versions = re.findall(r'^v(\d+\.\d+\.\d+) - \d{4}-\d{2}-\d{2}$', history.read_text(), re.M)
+    if not versions or not history.read_text().startswith('MaxiEMS Release History\n'):
+        raise ValueError('Invalid cumulative release.txt')
+    release_version = 'v' + versions[-1]
     files = {
+        'release.txt': history,
         'edge/openems.jar': jar,
         'helpers/maxiems-keyboard-controller': keyboard_controller,
         'helpers/wvkbd-mobintl': keyboard_binary,
@@ -161,7 +187,7 @@ def build(jar, ui, packages, architectures, output, revision, source_timestamp, 
     build_stamp = utc_timestamp(build_timestamp, 'Build timestamp')
     build_timestamp_utc = build_stamp.strftime('%Y-%m-%dT%H:%M:%SZ')
     release_id = build_stamp.strftime('%Y%m%d%H%M%S') + '-' + digest[:12]
-    manifest = {'formatVersion': 2, 'releaseId': release_id, 'gitRevision': revision,
+    manifest = {'formatVersion': 2, 'releaseVersion': release_version, 'releaseId': release_id, 'gitRevision': revision,
                 'sourceTimestampUtc': source_stamp.strftime('%Y-%m-%dT%H:%M:%SZ'),
                 'buildTimestampUtc': build_timestamp_utc,
                 'sourcePaths': [{'kind': 'edge', 'path': str(BMS_JAR.relative_to(REPO))},
@@ -199,6 +225,7 @@ def build(jar, ui, packages, architectures, output, revision, source_timestamp, 
     release_info = {
         'formatVersion': 2,
         'releaseId': release_id,
+        'releaseVersion': release_version,
         'buildTimestampUtc': build_timestamp_utc,
         'sourceTimestampUtc': manifest['sourceTimestampUtc'],
         'gitRevision': revision,
@@ -221,8 +248,10 @@ def main():
     parser.add_argument('--build-backend', action='store_true')
     args = parser.parse_args()
     if args.build_backend:
-        subprocess.run(['bash', './gradlew', ':io.openems.edge.bms.service:jar',
-                        ':io.openems.edge.bms.api:jar', '--offline', '--console=plain'], cwd=REPO, check=True)
+        subprocess.run(['bash', './gradlew', ':io.openems.core.logger:jar', ':io.openems.edge.bms.bridge.modbus:jar',
+                        ':io.openems.edge.bms.service:jar',
+                        ':io.openems.edge.bms.api:jar', ':io.openems.edge.controller.bms:jar',
+                        '--rerun-tasks', '--offline', '--console=plain'], cwd=REPO, check=True)
         for task in ('resolve.BMSApp', 'export.BMSApp'):
             subprocess.run(['bash', './gradlew', task, '--rerun', '--offline', '--console=plain'], cwd=REPO, check=True)
     revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=REPO, text=True).strip()

@@ -9,12 +9,23 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 INSTALLER = ROOT / 'release/install.sh'
+UNINSTALLER = ROOT / 'release/uninstall.sh'
 
 
 class ReleaseInstallerTest(unittest.TestCase):
+    def test_uninstaller_requires_local_mode_before_any_removal(self):
+        for arguments in ((), ('ssh',), ('local', '--purge')):
+            result = subprocess.run(
+                ['bash', str(UNINSTALLER), *arguments], text=True,
+                capture_output=True, check=False)
+            self.assertEqual(64, result.returncode)
+            self.assertIn('Usage:', result.stderr)
+
     def make_release(self, root: Path):
         shutil.copy2(INSTALLER, root / 'install.sh')
         (root / 'install.sh').chmod(0o755)
+        shutil.copy2(UNINSTALLER, root / 'uninstall.sh')
+        (root / 'uninstall.sh').chmod(0o755)
         (root / 'payload.zip').write_bytes(b'verified payload fixture')
         (root / 'maxiems-deployer').write_text(
             '#!/usr/bin/env bash\nset -euo pipefail\n'
@@ -24,7 +35,7 @@ class ReleaseInstallerTest(unittest.TestCase):
         (root / 'maxiems-local-bootstrap-helper').write_text('#!/usr/bin/env bash\nexit 0\n')
         (root / 'maxiems-local-bootstrap-helper').chmod(0o755)
         lines = []
-        for name in ('install.sh', 'maxiems-deployer', 'maxiems-local-bootstrap-helper', 'payload.zip'):
+        for name in ('install.sh', 'uninstall.sh', 'maxiems-deployer', 'maxiems-local-bootstrap-helper', 'payload.zip'):
             digest = hashlib.sha256((root / name).read_bytes()).hexdigest()
             lines.append(f'{digest}  ./{name}\n')
         (root / 'SHA256SUMS').write_text(''.join(lines))
@@ -238,9 +249,12 @@ run_local --deploy-option demo
         publisher = (ROOT / 'publish-linux.sh').read_text()
         verifier = (ROOT / 'verify-linux-release.sh').read_text()
         copy_index = builder.index('release/install.sh')
+        uninstall_copy_index = builder.index('release/uninstall.sh')
         checksum_index = builder.index('find . -type f ! -name SHA256SUMS')
         self.assertLess(copy_index, checksum_index)
+        self.assertLess(uninstall_copy_index, checksum_index)
         self.assertIn('-x install.sh', verifier)
+        self.assertIn('-x uninstall.sh', verifier)
         self.assertIn('-x maxiems-local-bootstrap-helper', verifier)
         self.assertIn('"$output" --cli-only', publisher)
         self.assertIn('--runtime linux-arm64', builder)
@@ -258,6 +272,7 @@ run_local --deploy-option demo
             release = Path(temporary)
             self.make_release(release)
             (release / 'install.sh').unlink()
+            (release / 'uninstall.sh').unlink()
             (release / 'maxiems-local-bootstrap-helper').unlink()
             lines = []
             for name in ('maxiems-deployer', 'payload.zip'):
@@ -310,6 +325,14 @@ run_local --deploy-option demo
             self.assertEqual(0, success.returncode, success.stderr)
 
             (release / 'install.sh').chmod(0o644)
+            rejected = subprocess.run(
+                [str(ROOT / 'verify-linux-release.sh'), str(release)],
+                text=True, capture_output=True, check=False)
+            self.assertEqual(2, rejected.returncode)
+            self.assertIn('local installer assets', rejected.stderr)
+
+            (release / 'install.sh').chmod(0o755)
+            (release / 'uninstall.sh').chmod(0o644)
             rejected = subprocess.run(
                 [str(ROOT / 'verify-linux-release.sh'), str(release)],
                 text=True, capture_output=True, check=False)

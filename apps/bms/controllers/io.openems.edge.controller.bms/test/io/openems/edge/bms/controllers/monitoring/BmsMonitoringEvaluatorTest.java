@@ -197,6 +197,8 @@ public class BmsMonitoringEvaluatorTest {
 		assertEquals(Double.valueOf(1.8), frame.cells().get(1).voltageV());
 		assertEquals(CellMeasurementQuality.FRESH, frame.cells().get(2).quality());
 		assertEquals(Double.valueOf(1.9), frame.cells().get(2).voltageV());
+		assertEquals(Double.valueOf(1.9), frame.string().averageCellVoltageV());
+		assertEquals(Double.valueOf(1.9), frame.string().batteryVoltageV());
 		assertTrue(frame.activeAlarms().contains(Alarm.SENSOR_MODULE_FAILURE));
 		assertEquals(AlarmEvaluation.AVAILABLE, frame.alarmEvaluations().get(Alarm.LOW_CELL_VOLTAGE));
 		assertEquals(AlarmEvaluation.AVAILABLE, frame.alarmEvaluations().get(Alarm.CELL_RESISTANCE));
@@ -217,31 +219,34 @@ public class BmsMonitoringEvaluatorTest {
 		assertNull(frame.cells().get(1).resistanceUohm());
 		assertEquals(CellMeasurementQuality.FRESH, frame.cells().get(2).quality());
 		assertEquals(Double.valueOf(1.9), frame.cells().get(2).voltageV());
-		assertEquals(Double.valueOf(210.0), frame.string().batteryVoltageV());
-		assertEquals(Double.valueOf(105.0), frame.string().midpointVoltageV());
+		assertEquals(Double.valueOf(1.9), frame.string().batteryVoltageV());
+		assertNull(frame.string().midpointVoltageV());
+		assertEquals(Double.valueOf(1.9), frame.string().averageCellVoltageV());
 		assertEquals(Double.valueOf(25.0), frame.string().ambientTemperatureC());
-		assertEquals(AlarmEvaluation.UNAVAILABLE, frame.alarmEvaluations().get(Alarm.LOW_CELL_VOLTAGE));
-		assertEquals(AlarmEvaluation.UNAVAILABLE, frame.alarmEvaluations().get(Alarm.HIGH_CELL_VOLTAGE));
-		assertEquals(AlarmEvaluation.UNAVAILABLE, frame.alarmEvaluations().get(Alarm.CELL_RESISTANCE));
-		assertEquals(AlarmEvaluation.UNAVAILABLE, frame.alarmEvaluations().get(Alarm.CELL_TEMPERATURE));
+		assertEquals(AlarmEvaluation.AVAILABLE, frame.alarmEvaluations().get(Alarm.LOW_CELL_VOLTAGE));
+		assertEquals(AlarmEvaluation.AVAILABLE, frame.alarmEvaluations().get(Alarm.HIGH_CELL_VOLTAGE));
+		assertEquals(AlarmEvaluation.AVAILABLE, frame.alarmEvaluations().get(Alarm.CELL_RESISTANCE));
+		assertEquals(AlarmEvaluation.AVAILABLE, frame.alarmEvaluations().get(Alarm.CELL_TEMPERATURE));
 		assertEquals(AlarmEvaluation.AVAILABLE, frame.alarmEvaluations().get(Alarm.BATTERY_VOLTAGE_LOW));
 		assertEquals(AlarmEvaluation.AVAILABLE, frame.alarmEvaluations().get(Alarm.BATTERY_VOLTAGE_HIGH));
-		assertEquals(AlarmEvaluation.AVAILABLE, frame.alarmEvaluations().get(Alarm.MIDPOINT_VOLTAGE));
+		assertEquals(AlarmEvaluation.UNAVAILABLE, frame.alarmEvaluations().get(Alarm.MIDPOINT_VOLTAGE));
 		assertEquals(AlarmEvaluation.AVAILABLE, frame.alarmEvaluations().get(Alarm.HIGH_AMBIENT_TEMPERATURE));
 		var registers = BmsMonitoringModbusMap.registers(frame);
-		assertEquals(Alarm.SENSOR_MODULE_FAILURE.mask(),
-				registers.get(BmsMonitoringModbusMap.ALARM_ACTIVE_MASK_ADDRESS).intValue());
+		assertTrue((registers.get(BmsMonitoringModbusMap.ALARM_ACTIVE_MASK_ADDRESS)
+				& Alarm.SENSOR_MODULE_FAILURE.mask()) != 0);
+		assertTrue((registers.get(BmsMonitoringModbusMap.ALARM_ACTIVE_MASK_ADDRESS)
+				& Alarm.BATTERY_VOLTAGE_LOW.mask()) != 0);
 		var validity = registers.get(BmsMonitoringModbusMap.ALARM_VALIDITY_MASK_ADDRESS);
-		assertEquals(0, validity & Alarm.LOW_CELL_VOLTAGE.mask());
-		assertEquals(0, validity & Alarm.HIGH_CELL_VOLTAGE.mask());
-		assertEquals(0, validity & Alarm.CELL_RESISTANCE.mask());
-		assertEquals(0, validity & Alarm.CELL_TEMPERATURE.mask());
+		assertTrue((validity & Alarm.LOW_CELL_VOLTAGE.mask()) != 0);
+		assertTrue((validity & Alarm.HIGH_CELL_VOLTAGE.mask()) != 0);
+		assertTrue((validity & Alarm.CELL_RESISTANCE.mask()) != 0);
+		assertTrue((validity & Alarm.CELL_TEMPERATURE.mask()) != 0);
 		assertTrue((validity & Alarm.BATTERY_VOLTAGE_LOW.mask()) != 0);
 		assertTrue((validity & Alarm.BATTERY_VOLTAGE_HIGH.mask()) != 0);
-		assertTrue((validity & Alarm.MIDPOINT_VOLTAGE.mask()) != 0);
+		assertEquals(0, validity & Alarm.MIDPOINT_VOLTAGE.mask());
 		assertTrue((validity & Alarm.SENSOR_MODULE_FAILURE.mask()) != 0);
-		assertEquals(210, signed32(registers, 1) / 100);
-		assertEquals(BmsMonitoringModbusMap.UNAVAILABLE_S32, signed32(registers, 11));
+		assertEquals(190, signed32(registers, 1));
+		assertEquals(1900, signed32(registers, 11));
 	}
 
 	@Test
@@ -290,7 +295,31 @@ public class BmsMonitoringEvaluatorTest {
 				BmsMonitoringPolicy.defaults(), BmsCurrentDirectionMapping.NEGATIVE,
 				mode(retained, OperatingMode.IDLE), now);
 		assertFalse(frame.activeAlarms().contains(Alarm.SENSOR_MODULE_FAILURE));
-		assertEquals(AlarmEvaluation.UNAVAILABLE, frame.alarmEvaluations().get(Alarm.LOW_SOC));
+		assertEquals(AlarmEvaluation.AVAILABLE, frame.alarmEvaluations().get(Alarm.LOW_SOC));
+	}
+
+	@Test
+	public void missingCurrentKeepsIndependentCellAndVoltageAlarmsAvailable() {
+		long now = 1_000_000L;
+		var source = snapshot(now, 253.0, 0.1, 1_800, 95.0);
+		var missingCurrent = new BmsCalculationSnapshot(source.generation(), source.sequence(), source.capturedAt(),
+				source.configuredCellCount(), source.ambientTemperature(), null, null, CurrentQuality.MISSING,
+				"CURRENT_UNAVAILABLE", source.stringSoc(), source.stringSoh(), source.stringVoltage(),
+				source.midpointVoltage(), source.averageVoltage(), source.averageTemperature(),
+				source.averageResistance(), source.maxVoltage(), source.maxVoltageCellIndex(), source.minVoltage(),
+				source.minVoltageCellIndex(), source.maxTemperature(), source.maxTemperatureCellIndex(),
+				source.minTemperature(), source.minTemperatureCellIndex(), source.maxResistance(),
+				source.maxResistanceCellIndex(), source.minResistance(), source.minResistanceCellIndex(),
+				source.cells(), source.stringWarning());
+		var frame = BmsMonitoringEvaluator.evaluate("str1", missingCurrent, baseline(), ActiveCalibrationContext.none(),
+				BmsMonitoringPolicy.defaults(), BmsCurrentDirectionMapping.NEGATIVE,
+				mode(missingCurrent, OperatingMode.IDLE), now);
+		assertFalse(frame.stale());
+		assertNull(frame.string().batteryCurrentA());
+		assertTrue(frame.activeAlarms().contains(Alarm.SENSOR_MODULE_FAILURE));
+		assertTrue(frame.activeAlarms().contains(Alarm.BATTERY_VOLTAGE_HIGH));
+		assertEquals(AlarmEvaluation.AVAILABLE, frame.alarmEvaluations().get(Alarm.LOW_CELL_VOLTAGE));
+		assertEquals(AlarmEvaluation.UNAVAILABLE, frame.alarmEvaluations().get(Alarm.CHARGE_OVERCURRENT));
 	}
 
 	@Test
@@ -321,7 +350,8 @@ public class BmsMonitoringEvaluatorTest {
 				BmsMonitoringPolicy.defaults(), BmsCurrentDirectionMapping.NEGATIVE, mode(missing, OperatingMode.IDLE), now);
 		assertTrue(frame.activeAlarms().contains(Alarm.SENSOR_MODULE_FAILURE));
 		assertEquals(AlarmEvaluation.UNAVAILABLE, frame.alarmEvaluations().get(Alarm.CELL_RESISTANCE));
-		assertEquals(1, frame.activeAlarms().size());
+		assertEquals(Double.valueOf(3.7), frame.string().batteryVoltageV());
+		assertEquals(AlarmEvaluation.AVAILABLE, frame.alarmEvaluations().get(Alarm.LOW_CELL_VOLTAGE));
 	}
 
 	@Test

@@ -12,6 +12,18 @@ public sealed class CliTests
     private static string[] Valid => ["deploy", "--host", "192.168.1.10", "--user", "operator", "--payload", "payload.zip", "--identity", "id_ed25519"];
 
     [TestMethod]
+    public void ProfileMigrationIsExplicitAndOnlyDemoToReal()
+    {
+        Assert.AreEqual(DeploymentProfileMigration.None, CliOptions.Parse(Valid).ProfileMigration);
+        Assert.AreEqual(DeploymentProfileMigration.DemoToReal,
+            CliOptions.Parse([.. Valid, "--migrate-profile", "demo-to-real"]).ProfileMigration);
+        Assert.ThrowsExactly<ArgumentException>(() =>
+            CliOptions.Parse([.. Valid, "--migrate-profile", "real-to-demo"]));
+        Assert.ThrowsExactly<ArgumentException>(() =>
+            CliOptions.Parse([.. Valid, "--deploy-option", "demo", "--migrate-profile", "demo-to-real"]));
+    }
+
+    [TestMethod]
     public void ParseDefaultsAndOptionalReboot()
     {
         var options = CliOptions.Parse([.. Valid, "--require-reboot", "--port", "2222"]);

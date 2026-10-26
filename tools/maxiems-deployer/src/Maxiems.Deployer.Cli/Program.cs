@@ -109,6 +109,7 @@ internal static class Program
             {
                 RequireRebootAcceptance = options.RequireReboot,
                 TargetProfile = options.TargetProfile,
+                ProfileMigration = options.ProfileMigration,
                 KioskMode = options.KioskMode,
                 LocalBootstrap = options.LocalBootstrap,
                 KeepFailedReleaseForInspection = options.KeepFailedReleaseForInspection

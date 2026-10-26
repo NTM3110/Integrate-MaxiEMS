@@ -21,6 +21,10 @@ public static class BootstrapPayloadAssets
     private const string KeyboardControllerEntry = "helpers/maxiems-keyboard-controller";
     private const string KeyboardBinaryEntry = "helpers/wvkbd-mobintl";
     private const string KeyboardHelperEntry = "remote/usr/local/sbin/maxiems-keyboard";
+    private const string EdgeUnitEntry = "remote/etc/systemd/system/maxiems-edge.service";
+    private const string JournalHelperEntry = "remote/usr/local/sbin/maxiems-journal-helper";
+    private const string JournalLimitsEntry =
+        "remote/etc/systemd/journald@maxiems-edge.conf.d/60-maxiems-limits.conf";
 
     private static readonly ImmutableArray<(string Entry, string RemoteName)> Required =
     [
@@ -35,6 +39,7 @@ public static class BootstrapPayloadAssets
         ("remote/usr/local/libexec/maxiems-runtime-config-ops", "maxiems-runtime-config-ops"),
         ("remote/usr/local/libexec/maxiems-kiosk-ops", "maxiems-kiosk-ops"),
         ("remote/usr/local/sbin/maxiems-time-helper", "maxiems-time-helper"),
+        ("remote/usr/local/sbin/maxiems-journal-helper", "maxiems-journal-helper"),
         ("remote/usr/local/sbin/maxiems-system-helper", "maxiems-system-helper"),
         ("remote/usr/local/libexec/maxiems-bms-setup", "maxiems-bms-setup"),
         ("remote/usr/local/sbin/maxiems-wifi", "maxiems-wifi"),
@@ -43,6 +48,7 @@ public static class BootstrapPayloadAssets
         ("remote/usr/local/sbin/maxiems-keyboard", "maxiems-keyboard"),
         ("remote/etc/sudoers.d/maxiems-deployer", "maxiems-deployer.sudoers"),
         ("remote/etc/systemd/system/maxiems-edge.service", "maxiems-edge.service"),
+        ("remote/etc/systemd/journald@maxiems-edge.conf.d/60-maxiems-limits.conf", "maxiems-journal-limits.conf"),
         ("remote/etc/systemd/system/maxiems-gpio-mode.service", "maxiems-gpio-mode.service"),
         ("remote/etc/nginx/sites-available/maxiems", "maxiems.nginx"),
     ];
@@ -106,6 +112,9 @@ public static class BootstrapPayloadAssets
         var kioskProfile = ReadText(entries, KioskProfileEntry);
         var keyboardController = ReadText(entries, KeyboardControllerEntry);
         var keyboardHelper = ReadText(entries, KeyboardHelperEntry);
+        var edgeUnit = ReadText(entries, EdgeUnitEntry);
+        var journalHelper = ReadText(entries, JournalHelperEntry);
+        var journalLimits = ReadText(entries, JournalLimitsEntry);
         if (!entries.TryGetValue(KeyboardBinaryEntry, out var keyboardBinaryEntry))
             throw new InvalidDataException($"Payload is missing bootstrap asset '{KeyboardBinaryEntry}'.");
         using var keyboardBinaryStream = keyboardBinaryEntry.Open();
@@ -125,6 +134,11 @@ public static class BootstrapPayloadAssets
                 "/usr/local/libexec/maxiems-deploy-helper bms-setup real", StringComparer.Ordinal)
             && bmsSetupSudoCommands.Contains(
                 "/usr/local/libexec/maxiems-deploy-helper bms-setup demo", StringComparer.Ordinal);
+        var migrationSudoCommands = sudoers.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .Where(line => line.StartsWith("/usr/local/libexec/maxiems-deploy-helper bms-migrate", StringComparison.Ordinal))
+            .Select(line => line.TrimEnd('\\').TrimEnd().TrimEnd(',')).ToArray();
+        var migrationSudoers = migrationSudoCommands.SequenceEqual(
+            new[] { "/usr/local/libexec/maxiems-deploy-helper bms-migrate-demo-to-real" }, StringComparer.Ordinal);
         var diagnosticsSudoers = sudoers
             .Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
             .Select(line => line.TrimEnd('\\').TrimEnd().TrimEnd(','))
@@ -158,19 +172,30 @@ public static class BootstrapPayloadAssets
 
         var compatible = exactSudoers
             && diagnosticsSudoers
+            && ContainsExecutableLine(edgeUnit, "LogNamespace=maxiems-edge")
+            && journalHelper.Contains("systemd-journald@maxiems-edge.service", StringComparison.Ordinal)
+            && journalHelper.Contains("Expected seven integer journal limits", StringComparison.Ordinal)
+            && sudoers.Contains("/usr/local/sbin/maxiems-journal-helper status", StringComparison.Ordinal)
+            && sudoers.Contains("/usr/local/sbin/maxiems-journal-helper configure *", StringComparison.Ordinal)
+            && ContainsExecutableLine(journalLimits, "SystemMaxUse=128M")
+            && ContainsExecutableLine(journalLimits, "SystemKeepFree=1024M")
             && kioskSudoers
             && ContainsExecutableLine(deployHelper, "require_arg_count 2 \"$#\"")
             && ContainsExecutableLine(deployHelper,
                 "[[ \"$2\" == 'managed' || \"$2\" == 'preserve' ]] || die 'invalid kiosk mode'")
             && ContainsExecutableLine(deployHelper,
                 "[[ \"$2\" == 'real' || \"$2\" == 'demo' ]] || die 'invalid BMS deployment profile'")
+            && ContainsExecutableLine(deployHelper, "bms-ready|bms-migrate-demo-to-real)")
+            && migrationSudoers
+            && ContainsExecutableLine(deployOps,
+                "bms-migrate-demo-to-real) /usr/local/libexec/maxiems-bms-setup migrate-demo-to-real ;;")
             && ContainsExecutableLine(deployHelper, "status|diagnostics)")
             && ContainsExecutableLine(deployOps,
                 "bms-setup) /usr/local/libexec/maxiems-bms-setup setup \"$2\" ;;")
             && ContainsExecutableLine(deployOps, "if [[ \"$2\" == 'managed' ]]; then")
             && ContainsExecutableLine(deployOps, "diagnostics)")
             && ContainsExecutableLine(bmsSetup,
-                "if os.geteuid() != 0 or (sys.argv[1:] not in (['setup', 'real'], ['setup', 'demo'], ['ready'])):")
+                "if os.geteuid() != 0 or (sys.argv[1:] not in (['setup', 'real'], ['setup', 'demo'], ['ready'], ['migrate-demo-to-real'])):")
             && ContainsExecutableLine(kioskUnit, "User=admin")
             && ContainsExecutableLine(kioskUnit, "Group=admin")
             && !ContainsExecutableLine(kioskUnit, "User=root")
@@ -196,11 +221,8 @@ public static class BootstrapPayloadAssets
             && ContainsExecutableLine(kioskProfile,
                 "[ -z \"${SSH_TTY:-}\" ] && \\")
             && ContainsExecutableLine(kioskProfile,
-                "[ \"$maxiems_kiosk_tty\" = /dev/tty1 ] && \\")
-            && ContainsExecutableLine(kioskProfile,
-                "[ -z \"${WAYLAND_DISPLAY:-}\" ] && \\")
-            && ContainsExecutableLine(kioskProfile,
-                "[ -z \"${DISPLAY:-}\" ]; then")
+                "[ \"$maxiems_kiosk_tty\" = /dev/tty1 ]; then")
+            && ContainsExecutableLine(kioskProfile, "unset WAYLAND_DISPLAY DISPLAY")
             && ContainsExecutableLine(kioskProfile, "exec /usr/bin/sway");
         compatible = compatible
             && keyboardController.Contains("/var/lib/maxiems/kbd/kbd-command", StringComparison.Ordinal)

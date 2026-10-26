@@ -17,8 +17,9 @@ import org.osgi.service.metatype.annotations.ObjectClassDefinition;
 			description = "Used once, only when no platform account exists. Set this before first start and clear it afterwards.")
 	String bootstrapAdminPassword() default "admin";
 
-	@AttributeDefinition(name = "Session lifetime in hours")
-	int sessionLifetimeHours() default 8;
+	@AttributeDefinition(name = "Legacy session lifetime (ignored)",
+			description = "Automatic session expiry is disabled. Kept for configuration compatibility; sessions remain valid until explicit logout/revocation or account disablement.")
+	int sessionLifetimeHours() default 0;
 
 	@AttributeDefinition(name = "Minimum password length")
 	int minimumPasswordLength() default 12;

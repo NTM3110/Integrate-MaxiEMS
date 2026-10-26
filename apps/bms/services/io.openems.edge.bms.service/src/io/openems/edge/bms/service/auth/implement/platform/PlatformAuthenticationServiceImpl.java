@@ -11,7 +11,6 @@ import java.security.MessageDigest;
 import java.sql.Timestamp;
 import java.security.SecureRandom;
 import java.sql.SQLException;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.Base64;
@@ -49,13 +48,14 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 	@Reference
 	private BmsDatabase database;
 
-	private volatile Duration sessionLifetime = Duration.ofHours(8);
+	// Preserve the legacy NOT NULL column and rollback compatibility. Token validity
+	// is controlled by explicit revocation and account enablement, never by time.
+	private static final Instant NON_EXPIRING_STORAGE_DATE = Instant.parse("9999-12-31T23:59:59Z");
 	private volatile int minimumPasswordLength = 12;
 
 	@Activate
 	@Modified
 	protected void activate(Config config) {
-		this.sessionLifetime = Duration.ofHours(Math.max(1, config.sessionLifetimeHours()));
 		this.minimumPasswordLength = Math.max(12, config.minimumPasswordLength());
 		if (!config.bootstrapAdminPassword().isBlank()) {
 			this.bootstrapAdministrator(config.bootstrapAdminUsername(), config.bootstrapAdminName(),
@@ -93,10 +93,10 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 				var principal = new AuthenticatedPrincipal(result.getObject("id", UUID.class), result.getString("username"),
 						result.getString("display_name"), this.roles(connection, result.getObject("id", UUID.class)));
 				var token = newToken();
-				var expiresAt = Instant.now().plus(this.sessionLifetime);
+				var expiresAt = NON_EXPIRING_STORAGE_DATE;
 				this.createSession(connection, principal.id(), token, expiresAt);
 				this.audit(connection, principal.id(), "LOGIN_SUCCEEDED", null);
-				return Optional.of(new Login(token, principal, expiresAt));
+				return Optional.of(new Login(token, principal, null));
 			}
 		} catch (SQLException e) {
 			this.log.warn("Platform authentication database operation failed", e);
@@ -121,7 +121,7 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 				var statement = connection.prepareStatement("""
 						SELECT u.id, u.username, u.display_name FROM bms.auth_session s
 						JOIN bms.auth_user u ON u.id = s.user_id
-						WHERE s.token_hash = ? AND s.revoked_at IS NULL AND s.expires_at > now() AND u.enabled = TRUE
+						WHERE s.token_hash = ? AND s.revoked_at IS NULL AND u.enabled = TRUE
 						""")) {
 			statement.setBytes(1, tokenHash);
 			try (var result = statement.executeQuery()) {

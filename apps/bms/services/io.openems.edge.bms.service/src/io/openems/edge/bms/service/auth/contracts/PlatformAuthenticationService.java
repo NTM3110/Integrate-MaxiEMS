@@ -7,6 +7,7 @@ import io.openems.edge.bms.service.auth.model.AuthenticatedPrincipal;
 
 public interface PlatformAuthenticationService {
 
+	/** expiresAt is null when the session has no automatic expiry. */
 	record Login(String token, AuthenticatedPrincipal principal, Instant expiresAt) {
 	}
 

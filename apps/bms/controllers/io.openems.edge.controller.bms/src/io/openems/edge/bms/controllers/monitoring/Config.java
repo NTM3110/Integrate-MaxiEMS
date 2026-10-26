@@ -23,7 +23,7 @@ import org.osgi.service.metatype.annotations.ObjectClassDefinition;
 
 	@AttributeDefinition(name = "Discharge current direction",
 			description = "POSITIVE when positive raw current means discharge; otherwise NEGATIVE")
-	String dischargeCurrentDirection() default "NEGATIVE";
+	String dischargeCurrentDirection() default "POSITIVE";
 
 	@AttributeDefinition(name = "Snapshot freshness (seconds)")
 	int snapshotFreshnessSeconds() default 60;

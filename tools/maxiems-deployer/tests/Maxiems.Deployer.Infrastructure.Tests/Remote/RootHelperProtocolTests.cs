@@ -21,6 +21,17 @@ public sealed class RootHelperProtocolTests
     ];
 
     [TestMethod]
+    public void ProfileMigrationIsClosedAndMarkerIsRollbackProtected()
+    {
+        var deploy = ReadHelper("maxiems-deploy-ops");
+        var helper = ReadHelper("maxiems-deploy-helper");
+        StringAssert.Contains(helper, "bms-ready|bms-migrate-demo-to-real)");
+        StringAssert.Contains(deploy, "bms-migrate-demo-to-real) /usr/local/libexec/maxiems-bms-setup migrate-demo-to-real ;;");
+        StringAssert.Contains(deploy, "snapshot_path \"$transaction\" 'bms-deployment-profile' '/var/lib/maxiems/state/bms/deployment-profile'");
+        StringAssert.Contains(deploy, "restore_path \"$transaction\" 'bms-deployment-profile' '/var/lib/maxiems/state/bms/deployment-profile'");
+    }
+
+    [TestMethod]
     public void EveryShellEntrypointUsesStrictModeAndContainsNoDynamicShell()
     {
         foreach (var name in HelperNames)
@@ -139,7 +150,7 @@ public sealed class RootHelperProtocolTests
     public void PublicRuntimeHelpersUseSingleSbinLayout()
     {
         var remote = RemoteRoot();
-        foreach (var name in new[] { "maxiems-network-helper", "maxiems-time-helper", "maxiems-system-helper",
+        foreach (var name in new[] { "maxiems-network-helper", "maxiems-time-helper", "maxiems-journal-helper", "maxiems-system-helper",
             "maxiems-wifi", "maxiems-netcfg" })
         {
             Assert.IsTrue(File.Exists(Path.Combine(remote, "usr", "local", "sbin", name)), name);
@@ -147,7 +158,7 @@ public sealed class RootHelperProtocolTests
         }
         Assert.IsTrue(File.Exists(Path.Combine(remote, "usr", "local", "libexec", "maxiems-network-ops")));
         var bootstrap = ReadHelper("maxiems-bootstrap-helper");
-        foreach (var name in new[] { "maxiems-network-helper", "maxiems-time-helper", "maxiems-system-helper" })
+        foreach (var name in new[] { "maxiems-network-helper", "maxiems-time-helper", "maxiems-journal-helper", "maxiems-system-helper" })
         {
             StringAssert.Contains(bootstrap, $"/usr/local/libexec/{name}");
         }
@@ -220,7 +231,7 @@ public sealed class RootHelperProtocolTests
         StringAssert.Contains(helper, "cd /\nexec \"$OPS\" \"$@\"");
         StringAssert.Contains(helper, "require_arg_count 1 \"$#\"");
         StringAssert.Contains(deploy, "/usr/bin/systemctl status maxiems-edge.service --no-pager --full --lines=30");
-        StringAssert.Contains(deploy, "/usr/bin/journalctl --unit=maxiems-edge.service --no-pager --output=short-iso --lines=80");
+		StringAssert.Contains(deploy, "/usr/bin/journalctl --namespace=maxiems-edge --unit=maxiems-edge.service --no-pager --output=short-iso --lines=80");
         StringAssert.Contains(deploy, "/usr/bin/ss -H -lnt");
         StringAssert.Contains(deploy, "${output:0:32768}");
         StringAssert.Contains(sudoers, "/usr/local/libexec/maxiems-deploy-helper diagnostics");

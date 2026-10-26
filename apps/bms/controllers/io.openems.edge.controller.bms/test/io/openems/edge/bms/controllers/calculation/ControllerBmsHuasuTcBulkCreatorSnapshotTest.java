@@ -111,13 +111,13 @@ public class ControllerBmsHuasuTcBulkCreatorSnapshotTest {
 		var measuredAt = measuredAt(freshValue);
 		var fresh = ControllerBmsHuasuTcBulkCreatorImpl.adaptCurrent(freshValue, false, null, measuredAt - 1);
 
-		assertEquals(Double.valueOf(1.234), fresh.current());
+		assertEquals(Double.valueOf(123.4), fresh.current());
 		assertEquals(Long.valueOf(measuredAt), fresh.measuredAt());
 		assertEquals(BmsCalculationSnapshot.CurrentQuality.FRESH, fresh.quality());
 		assertNull(fresh.warning());
 
 		var retained = ControllerBmsHuasuTcBulkCreatorImpl.adaptCurrent(freshValue, false,
-				snapshot(1.234, measuredAt), measuredAt - 1);
+				snapshot(123.4, measuredAt), measuredAt - 1);
 		assertEquals(BmsCalculationSnapshot.CurrentQuality.RETAINED, retained.quality());
 		assertEquals("CURRENT_VALUE_RETAINED", retained.warning());
 
@@ -128,14 +128,14 @@ public class ControllerBmsHuasuTcBulkCreatorSnapshotTest {
 		assertEquals(BmsCalculationSnapshot.CurrentQuality.MISSING, missing.quality());
 		assertEquals("CURRENT_DATA_UNAVAILABLE", missing.warning());
 		var missingWithRetainedValue = ControllerBmsHuasuTcBulkCreatorImpl.adaptCurrent(
-				new Value<Integer>(null, null), false, snapshot(1.234, measuredAt), measuredAt - 1);
-		assertEquals(Double.valueOf(1.234), missingWithRetainedValue.current());
+				new Value<Integer>(null, null), false, snapshot(123.4, measuredAt), measuredAt - 1);
+		assertEquals(Double.valueOf(123.4), missingWithRetainedValue.current());
 		assertEquals(Long.valueOf(measuredAt), missingWithRetainedValue.measuredAt());
 		assertEquals(BmsCalculationSnapshot.CurrentQuality.MISSING, missingWithRetainedValue.quality());
 
 		var failed = ControllerBmsHuasuTcBulkCreatorImpl.adaptCurrent(new Value<Integer>(null, null), true,
-				snapshot(1.234, measuredAt), measuredAt - 1);
-		assertEquals(Double.valueOf(1.234), failed.current());
+				snapshot(123.4, measuredAt), measuredAt - 1);
+		assertEquals(Double.valueOf(123.4), failed.current());
 		assertEquals(Long.valueOf(measuredAt), failed.measuredAt());
 		assertEquals(BmsCalculationSnapshot.CurrentQuality.COMMUNICATION_FAILED, failed.quality());
 		assertEquals("MODBUS_COMMUNICATION_FAILED", failed.warning());
@@ -184,17 +184,17 @@ public class ControllerBmsHuasuTcBulkCreatorSnapshotTest {
 		var measuredAt = measuredAt(value);
 		var provenance = ControllerBmsHuasuTcBulkCreatorImpl.adaptCurrent(value, false, null, measuredAt);
 
-		assertEquals(Double.valueOf(-0.5), provenance.current());
+		assertEquals(Double.valueOf(-50.0), provenance.current());
 		assertEquals(Long.valueOf(measuredAt), provenance.measuredAt());
 		assertEquals(BmsCalculationSnapshot.CurrentQuality.RETAINED, provenance.quality());
 	}
 
 	@Test
-	public void midpointUsesFloorHalfAndRejectsIncompleteOrNonFiniteCells() {
+	public void midpointUsesRemainingFreshCellsInFirstHalf() {
 		assertEquals(Double.valueOf(4.5), ControllerBmsHuasuTcBulkCreatorImpl.midpointVoltage(5,
 				new Double[] { 2.2, 2.3, 2.4, 2.5, 2.6 }));
 		assertNull(ControllerBmsHuasuTcBulkCreatorImpl.midpointVoltage(5, new Double[] { 2.2 }));
-		assertNull(ControllerBmsHuasuTcBulkCreatorImpl.midpointVoltage(4,
+		assertEquals(Double.valueOf(2.2), ControllerBmsHuasuTcBulkCreatorImpl.midpointVoltage(4,
 				new Double[] { 2.2, Double.NaN, 2.4, 2.5 }));
 		assertNull(ControllerBmsHuasuTcBulkCreatorImpl.midpointVoltage(1, new Double[] { 2.2 }));
 	}
@@ -228,11 +228,11 @@ public class ControllerBmsHuasuTcBulkCreatorSnapshotTest {
 	}
 
 	@Test
-	public void legacyStartupRetainsPreviousStringEstimateUntilCellsAreReady() {
+	public void legacyStartupDoesNotReusePreviousStringEstimateWithoutLiveCells() {
 		var unavailable = new Double[] { null, null };
-		assertEquals(Double.valueOf(64d), ControllerBmsHuasuTcBulkCreatorImpl.aggregateStringEstimate(
+		assertNull(ControllerBmsHuasuTcBulkCreatorImpl.aggregateStringEstimate(
 				unavailable, 2, false, 64d, true));
-		assertEquals(Double.valueOf(90d), ControllerBmsHuasuTcBulkCreatorImpl.aggregateStringEstimate(
+		assertNull(ControllerBmsHuasuTcBulkCreatorImpl.aggregateStringEstimate(
 				unavailable, 2, false, 90d, false));
 	}
 
@@ -260,11 +260,15 @@ public class ControllerBmsHuasuTcBulkCreatorSnapshotTest {
 				EstimatorQuality.VALID, "fresh cell", null);
 		var cells = Map.of(
 				1, new BmsCalculationSnapshot.Cell(1, 2.1, 25d, 1_800, 70d, 80d, null,
-						"MODBUS_COMMUNICATION_FAILED", retained, retained),
-				2, new BmsCalculationSnapshot.Cell(2, 2.2, 25d, 1_800, 75d, 85d, null, null, fresh, fresh));
+						"MODBUS_COMMUNICATION_FAILED", retained, retained, 1L,
+						BmsCalculationSnapshot.CellQuality.RETAINED),
+				2, new BmsCalculationSnapshot.Cell(2, 2.2, 25d, 1_800, 75d, 85d, null, null, fresh, fresh,
+						2L, BmsCalculationSnapshot.CellQuality.FRESH));
 
-		assertSame(retained, ControllerBmsHuasuTcBulkCreatorImpl.aggregateProvenance(70d, cells, true));
-		assertSame(retained, ControllerBmsHuasuTcBulkCreatorImpl.aggregateProvenance(80d, cells, false));
+		assertNull(ControllerBmsHuasuTcBulkCreatorImpl.aggregateProvenance(70d, cells, true));
+		assertNull(ControllerBmsHuasuTcBulkCreatorImpl.aggregateProvenance(80d, cells, false));
+		assertSame(fresh, ControllerBmsHuasuTcBulkCreatorImpl.aggregateProvenance(75d, cells, true));
+		assertSame(fresh, ControllerBmsHuasuTcBulkCreatorImpl.aggregateProvenance(85d, cells, false));
 	}
 
 	private static long measuredAt(Value<?> value) {

@@ -13,6 +13,10 @@ readonly STATE='/var/lib/maxiems/state/runtime-config'
 	"$SOURCE/etc/systemd/system/maxiems-gpio-mode.service" "$STATE/maxiems-gpio-mode.service"
 /usr/bin/install --owner=root --group=root --mode=0644 \
 	"$SOURCE/etc/nginx/sites-available/maxiems" "$STATE/maxiems.nginx.candidate"
+/usr/bin/install --owner=root --group=root --mode=0644 \
+	"$SOURCE/etc/systemd/journald@maxiems-edge.conf.d/60-maxiems-limits.conf" "$STATE/maxiems-journal-limits.candidate"
+/usr/bin/grep -Fqx 'Storage=persistent' "$STATE/maxiems-journal-limits.candidate"
+/usr/bin/grep -Fqx 'Compress=yes' "$STATE/maxiems-journal-limits.candidate"
 /usr/bin/systemd-analyze verify "$STATE/maxiems-edge-candidate.service" "$STATE/maxiems-gpio-mode.service"
 
 /usr/bin/printf '%s\n' \
@@ -33,12 +37,14 @@ readonly gpio_unit_target='/etc/systemd/system/maxiems-gpio-mode.service'
 readonly nginx_target='/etc/nginx/sites-available/maxiems'
 readonly nginx_link='/etc/nginx/sites-enabled/maxiems'
 readonly default_link='/etc/nginx/sites-enabled/default'
+readonly journal_target='/etc/systemd/journald@maxiems-edge.conf.d/60-maxiems-limits.conf'
 unit_existed=false
 unit_enabled=false
 gpio_unit_existed=false
 gpio_unit_enabled=false
 nginx_existed=false
 default_existed=false
+journal_existed=false
 [[ ! -e "$unit_target" ]] || { /usr/bin/cp -a -- "$unit_target" "$STATE/unit.backup"; unit_existed=true; }
 [[ ! -e "$gpio_unit_target" ]] || { /usr/bin/cp -a -- "$gpio_unit_target" "$STATE/gpio-unit.backup"; gpio_unit_existed=true; }
 /usr/bin/systemctl is-enabled --quiet maxiems-edge.service 2>/dev/null && unit_enabled=true
@@ -46,6 +52,11 @@ default_existed=false
 [[ ! -e "$nginx_target" ]] || { /usr/bin/cp -a -- "$nginx_target" "$STATE/nginx.backup"; nginx_existed=true; }
 [[ ! -e "$default_link" && ! -L "$default_link" ]] \
 	|| { /usr/bin/cp -a --no-dereference "$default_link" "$STATE/default.backup"; default_existed=true; }
+if [[ -e "$journal_target" || -L "$journal_target" ]]; then
+	[[ -f "$journal_target" && ! -L "$journal_target" ]] || exit 65
+	/usr/bin/cp -a -- "$journal_target" "$STATE/journal.backup"
+	journal_existed=true
+fi
 committed=false
 restore_last_good() {
 	if [[ "$committed" == 'true' ]]; then
@@ -65,6 +76,12 @@ restore_last_good() {
 		/usr/bin/cp -a -- "$STATE/nginx.backup" "$nginx_target"
 	else
 		/usr/bin/rm -f -- "$nginx_target"
+	fi
+	if [[ "$journal_existed" == 'true' ]]; then
+		/usr/bin/install --directory --owner=root --group=root --mode=0755 "$(/usr/bin/dirname "$journal_target")"
+		/usr/bin/cp -a -- "$STATE/journal.backup" "$journal_target"
+	else
+		/usr/bin/rm -f -- "$journal_target"
 	fi
 	/usr/bin/rm -f -- "$nginx_link" "$default_link"
 	if [[ "$default_existed" == 'true' ]]; then
@@ -89,6 +106,11 @@ trap restore_last_good EXIT
 	"$STATE/maxiems-gpio-mode.service" "$gpio_unit_target"
 /usr/bin/install --owner=root --group=root --mode=0644 \
 	"$STATE/maxiems.nginx.candidate" "$nginx_target"
+if [[ "$journal_existed" == 'false' ]]; then
+	/usr/bin/install --directory --owner=root --group=root --mode=0755 "$(/usr/bin/dirname "$journal_target")"
+	/usr/bin/install --owner=root --group=root --mode=0644 \
+		"$STATE/maxiems-journal-limits.candidate" "$journal_target"
+fi
 /usr/bin/ln -sfn -- "$nginx_target" "$nginx_link"
 /usr/bin/rm -f -- "$default_link"
 # Retire the recognized old BMS site even when its legacy Java service is stopped.

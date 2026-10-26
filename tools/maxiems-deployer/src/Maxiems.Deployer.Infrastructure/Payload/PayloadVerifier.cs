@@ -4,6 +4,7 @@ using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace Maxiems.Deployer.Infrastructure.Payload;
 
@@ -261,6 +262,14 @@ public static class PayloadVerifier
             mismatches.Add(new("manifest.json", "manifest files array is missing"));
             return false;
         }
+        // releaseVersion bổ sung tùy chọn; manifest cũ không có field vẫn hợp lệ.
+        if (manifest.ReleaseVersion is not null
+            && (!Regex.IsMatch(manifest.ReleaseVersion, @"^v[0-9]+\.[0-9]+\.[0-9]+$")
+                || !manifest.Files.Any(file => file.Path == "release.txt")))
+        {
+            mismatches.Add(new("manifest.json", "public release version requires semver and cumulative release.txt"));
+            return false;
+        }
         if (manifest.Files.Length > MaximumPayloadFiles)
         {
             mismatches.Add(new("manifest.json", "manifest contains too many files"));
@@ -299,7 +308,8 @@ public static class PayloadVerifier
         string? ReleaseId,
         string? BuildTimestampUtc,
         string? PayloadHash,
-        PayloadFile[] Files);
+        PayloadFile[] Files,
+        string? ReleaseVersion = null);
 
     private sealed record PayloadFile(string Path, long Length, string Sha256);
 

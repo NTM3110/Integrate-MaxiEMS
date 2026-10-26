@@ -163,6 +163,35 @@ public class MonitoringAlarmSchemaPostgresTest {
 	}
 
 	@Test
+	public void startupWithoutMeasurementRaisesSensorAndFirstRealFramesCanClearIt() throws Exception {
+		var policy = AlarmLifecyclePolicy.defaults();
+		var previous = frame(100, false, OperatingMode.IDLE, 0.0, 90.0, List.of());
+		assertEquals(ProcessResult.PROCESSED, this.store.process(previous, policy, this.start.plusSeconds(100)));
+		var missing = new BmsMonitoringSnapshot("str1", BmsMonitoringSnapshot.NO_SOURCE_GENERATION, 0,
+				this.start.plusSeconds(200), null, CurrentQuality.MISSING, true, null,
+				new BmsMonitoringSnapshot.StringMeasurements(null, null, null, null, null, null, null,
+						null, null, null, null, null, null, null, null, null, null), Map.of(),
+				previous.thresholds(), ActiveCalibrationContext.none(),
+				ModeEvidence.unknown(BmsMonitoringSnapshot.NO_SOURCE_GENERATION, 0,
+						this.start.plusSeconds(200), "No calculation snapshot"),
+				BmsCurrentDirectionMapping.NEGATIVE, Set.of(Alarm.SENSOR_MODULE_FAILURE),
+				Alarm.SENSOR_MODULE_FAILURE.mask(),
+				List.of(new AlarmDetail(Alarm.SENSOR_MODULE_FAILURE, null, null, null,
+						"No calculation snapshot")), "No calculation snapshot")
+				.withPublication(UUID.randomUUID(), 1);
+		assertEquals(ProcessResult.PROCESSED, this.store.process(missing, policy, this.start.plusSeconds(200)));
+		assertEquals(MonitoringAlarmStore.SensorOutputState.ACTIVE, this.store.sensorOutputState("str1"));
+		assertEquals(ProcessResult.DUPLICATE, this.store.process(missing, policy, this.start.plusSeconds(201)));
+		for (int sequence = 101; sequence <= 103; sequence++) {
+			assertEquals(ProcessResult.PROCESSED, this.store.process(
+					frame(sequence, false, OperatingMode.IDLE, 0.0, 90.0, List.of()), policy,
+					this.start.plusSeconds(sequence + 100)));
+			assertEquals(sequence == 103 ? MonitoringAlarmStore.SensorOutputState.INACTIVE
+					: MonitoringAlarmStore.SensorOutputState.ACTIVE, this.store.sensorOutputState("str1"));
+		}
+	}
+
+	@Test
 	public void unavailableReferenceDoesNotClearExistingFloatAlarm() throws Exception {
 		var policy = AlarmLifecyclePolicy.defaults();
 		var detail = new AlarmDetail(Alarm.FLOAT_CHARGE_OVERCURRENT, null, 1.0, 0.3, "Float current high");

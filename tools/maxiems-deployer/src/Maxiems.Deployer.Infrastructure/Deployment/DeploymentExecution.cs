@@ -10,6 +10,12 @@ public enum DeploymentTargetProfile
     Demo,
 }
 
+public enum DeploymentProfileMigration
+{
+    None,
+    DemoToReal,
+}
+
 public enum DeploymentKioskMode
 {
     Managed,
@@ -52,6 +58,7 @@ public sealed record DeploymentExecutionRequest(
     {
         get; init;
     } = DeploymentTargetProfile.Real;
+    public DeploymentProfileMigration ProfileMigration { get; init; } = DeploymentProfileMigration.None;
     public DeploymentKioskMode KioskMode
     {
         get; init;

@@ -16,7 +16,7 @@ import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot.AlarmE
  */
 public final class BmsMonitoringModbusMap {
 
-	public static final int CONTRACT_VERSION = 3;
+	public static final int CONTRACT_VERSION = 6;
 	public static final int FIRST_RELATIVE_ADDRESS = 1;
 	public static final int LAST_RELATIVE_ADDRESS = 36;
 	public static final int ALARM_ACTIVE_MASK_ADDRESS = 35;
@@ -49,9 +49,9 @@ public final class BmsMonitoringModbusMap {
 	public enum MeasurementRegister {
 		BATTERY_VOLTAGE(1, "Battery Voltage", "V", 100,
 				BmsMonitoringSnapshot.StringMeasurements::batteryVoltageV),
-		MIDPOINT_VOLTAGE(3, "Midpoint Voltage", "V", 100,
+		MIDPOINT_LEFT_VOLTAGE(3, "Midpoint Voltage (Left)", "V", 100,
 				BmsMonitoringSnapshot.StringMeasurements::midpointVoltageV),
-		BATTERY_CURRENT(5, "Battery Current", "A", 100,
+		BATTERY_CURRENT(5, "Battery Current", "A", 10,
 				BmsMonitoringSnapshot.StringMeasurements::batteryCurrentA),
 		BATTERY_POWER(7, "Battery Power", "W", 1,
 				BmsMonitoringSnapshot.StringMeasurements::batteryPowerW),

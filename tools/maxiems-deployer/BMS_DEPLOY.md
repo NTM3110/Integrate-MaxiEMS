@@ -42,12 +42,14 @@ thể thêm `--reuse-backend` làm argument cuối; thay đổi Java cần full 
 ```text
 bms-release/
 ├── install.sh              # entrypoint local/SSH; verifies the whole release
+├── uninstall.sh            # gỡ tích hợp dịch vụ ngay trên appliance
 ├── maxiems-deployer       # CLI + .NET runtime
 ├── maxiems-local-bootstrap-helper # root-owned only during local install
 ├── payload.zip           # BMSApp, static UI, helper, unit, nginx, .deb
 ├── payload.zip.sha256
 ├── payload.zip.manifest.json
-├── release.txt            # release ID, build UTC, Git revision, payloadHash
+├── release.txt            # lịch sử cộng dồn từ root workspace
+├── build-info.txt         # release ID, build UTC, Git revision, payloadHash
 ├── SHA256SUMS
 ├── BMS_DEPLOY.md
 └── LINUX.md
@@ -69,11 +71,55 @@ jq '{releaseId, payloadHash, payloadArchiveSha256}' payload.zip.manifest.json
 `payloadArchiveSha256` và `payload.zip.sha256` là hash byte của ZIP để kiểm tra
 truyền tải; chúng không tham gia release ID. Dòng `# payloadHash:` là comment,
 nên `sha256sum -c SHA256SUMS` vẫn hoạt động bình thường.
-`release.txt` được tạo từ manifest sau khi tính `payloadHash`, và được kiểm tra
-bởi `SHA256SUMS`. Trên thiết bị, helper tạo cùng nội dung từ manifest đã xác thực
-trong `/opt/maxiems/releases/<id>/release.txt`. File này không nằm trong
-inventory dùng để tính release ID, tránh vòng lặp hash. Git revision chỉ là commit
-gốc; nếu source có thay đổi chưa commit, `payloadHash` mới nhận diện đúng nội dung.
+`release.txt` là lịch sử cộng dồn từ root workspace, hiện đến `v0.0.22`;
+file nằm trong payload inventory và được xác minh hash. Manifest format 2 thêm
+`releaseVersion` tùy chọn; `releaseId` UTC/hash vẫn là định danh bất biến.
+`build-info.txt` chứa bốn dòng metadata kỹ thuật, tạo từ manifest sau khi tính
+hash và xác minh inventory. Trên target, cả hai file nằm dưới
+`/opt/maxiems/current/`. Bundle cũ giữ metadata trong `release.txt`; builder
+kiosk-only hỗ trợ cả hai cách đọc. Git revision là HEAD lúc build; nếu source
+chưa commit, `payloadHash` mới nhận diện đúng nội dung artifact.
+
+## Gỡ cài đặt local
+
+Sau khi copy toàn bộ thư mục release lên appliance, chạy tại thư mục đó:
+
+```bash
+sudo ./uninstall.sh local
+```
+
+Script gỡ các system service do MaxiEMS quản lý, tích hợp kiosk/Sway/bàn phím,
+Nginx site và helper. Nó giữ PostgreSQL, ConfigAdmin, dữ liệu đo, tài khoản,
+UI, log và `/opt/maxiems/releases` để có thể cài lại. Script từ chối asset
+không nhận diện được, như kiosk unit hoặc Nginx site đã bị thay bằng nội dung
+khác. Không chạy script để gỡ ứng dụng khác trên cùng thiết bị.
+
+## Log đọc batch BMS
+
+Bridge batch dùng `Response timeout (ms)` mặc định 100 ms cho mỗi lần đọc TA/TC.
+Đây vừa là giới hạn chờ phản hồi, vừa là thời gian tối thiểu tính từ lúc
+bắt đầu request trước khi chuyển sang module khác, kể cả khi đọc thành công
+hay lỗi sớm.
+`Extra rest after each read (ms)` mặc định 0; khi đặt lớn hơn 0, worker nghỉ
+thêm sau kết quả thành công hoặc lỗi, rồi mới đọc module kế tiếp. Ví dụ timeout
+200 ms và rest 20 ms: request hết hạn sau 200 ms, worker chờ thêm 20 ms trước
+TA tiếp theo. Rest nhận 0–20000 ms. `Serial & TCP` → `Batch reading settings`
+có thể áp dụng cùng hai giá trị này cho PORT1–3; đường serial và baud rate riêng
+của từng port được giữ. Cấu hình timeout đã lưu của bridge hiện hữu được giữ
+cho đến khi cập nhật. IR scan cũng nhận timeout 10–10000 ms (mặc định 100 ms)
+và rest sau từng TA ở mọi loop; khoảng nghỉ 10 giây giữa các loop vẫn giữ.
+
+Trên appliance, log OpenEMS mặc định đi qua console của Log4j2 vào journal của
+`maxiems-edge.service`; cấu hình logger còn gửi tới PaxOsgi. Xem bằng
+`sudo journalctl --namespace=maxiems-edge -u maxiems-edge.service -f`. File `/var/log/openems` trước đây
+chủ yếu dùng cho heap dump, không phải file log đọc TA.
+
+Release mới cũng ghi các dòng `BMS batch read`/`BMS batch cell result` và
+`IR scan loop` vào `/var/log/openems/bms-batch.log`. IR Test dùng timeout đọc
+phản hồi và nghỉ thêm sau từng kết quả TA. File đang ghi được xoay
+ở 10 MB, giữ tối đa 5 bản `.gz`; journal vẫn nhận cùng các dòng đó. IR scan
+cho chọn 1–10 lượt, chờ 10 giây giữa lượt; `Missing TA` nghĩa là không có
+lượt nào đọc được, còn `Intermittent TA` có cả lượt thành công và lượt lỗi.
 
 ## Cài lên thiết bị
 
@@ -154,6 +200,7 @@ Trên thiết bị, xem release đang chạy và cấu trúc file bằng:
 
 ```bash
 readlink -f /opt/maxiems/current
+cat /opt/maxiems/current/build-info.txt
 cat /opt/maxiems/current/release.txt
 find "$(readlink -f /opt/maxiems/current)" -maxdepth 2 -type f | sort
 ls -lah /opt/maxiems/releases
@@ -176,7 +223,7 @@ release; schema migration chỉ đi tiến, không tự downgrade/xóa database.
 
 ```bash
 systemctl status maxiems-edge nginx postgresql
-journalctl -u maxiems-edge -n 100 --no-pager
+journalctl --namespace=maxiems-edge -u maxiems-edge -n 100 --no-pager
 sudo -u openems sudo -n /usr/local/sbin/maxiems-time-helper status
 ```
 
@@ -288,3 +335,55 @@ Trên Ubuntu24.04 ARM64 `192.168.4.127`, release
 UI HTTP200, schema1–8, BMS admin login/token/logout và string list rỗng đạt.
 NTP status qua nginx trả synchronized=true, error=null. Giữ server/timezone cũ;
 chưa thử configure NTP/WAN/Wi-Fi hoặc reboot thiết bị. Frontend source không sửa.
+
+## Chuyển cài đặt demo sang thiết bị thật
+
+Không cần uninstall hoặc xóa database. Gói phát hành có migration profile cho phép đổi có chủ đích từ `demo` sang `real`. Lệnh này chỉ có trong gói được build sau thay đổi migration; các gói đã phát hành trước đó không tự có thêm flag.
+
+Trên target, mở đúng thư mục gói mới rồi chạy:
+
+```bash
+sudo ./install.sh local --deploy-option real --migrate-profile demo-to-real --kiosk preserve
+```
+
+Installer local chuyển nguyên flag sang CLI. Nếu deploy qua SSH, thêm cùng cặp `--deploy-option real --migrate-profile demo-to-real` vào lệnh `maxiems-deployer deploy` hiện có. `--deploy-option real` đơn lẻ vẫn bị chặn nếu marker đang là `demo`. Không xóa hay sửa tay `/var/lib/maxiems/state/bms/deployment-profile` để vượt kiểm tra.
+
+Trước khi đổi file, helper kiểm tra marker, credential state được quản lý và toàn bộ ba bridge `modbus0..2`. Mỗi ID phải có đúng một config thuộc factory legacy `Bridge.Modbus.Serial` hoặc factory batch `Bridge.BmsModbus.Serial`; PID/factory/ID phải khớp. Thiếu bridge, duplicate, symlink, port demo sai index hoặc cấu hình demo ngoài ownership đều dừng trước khi ghi.
+
+| Bridge | Port demo được chuyển | Port thật mặc định |
+|---|---|---|
+| `modbus0` | `/dev/ttyBMS1` | `/dev/ttyS1` |
+| `modbus1` | `/dev/ttyBMS3` | `/dev/ttyS7` |
+| `modbus2` | `/dev/ttyBMS5` | `/dev/ttyS9` |
+
+Port vật lý custom dạng `/dev/ttyS<N>`, `/dev/ttyUSB<N>` hoặc `/dev/ttyACM<N>` được giữ nguyên. Path khác, bao gồm alias serial không thuộc allowlist, được từ chối để người vận hành xác minh. Migration không kiểm tra dây nối, danh tính module hay xác nhận dữ liệu thực tế; sau cài đặt phải kiểm tra port và batch acquisition trên target.
+
+Bridge ID, baud/parity/timing/log mode hiện có, strings, tài khoản, mật khẩu và PostgreSQL được giữ. Factory legacy được chuyển sang batch bằng migration factory hiện hành. Marker chỉ ghi `real` sau khi tất cả port đã được ghi atomic thành công. Chạy lại flag trên profile `real` là idempotent nếu cả ba bridge đã dùng port vật lý hợp lệ. Chuyển `real` sang `demo` và marker không rõ nguồn không được hỗ trợ.
+
+Simulator PTY là process ngoài quyền quản lý của deployer; migration ngắt toàn bộ bridge được quản lý khỏi PTY bằng cách đổi port. Simulator đó có thể vẫn chạy nhưng không cấp dữ liệu cho ba bridge thật. Nếu còn component BMS demo/simulator chạy bên trong OpenEMS, migration từ chối và yêu cầu disable component trước; không âm thầm xóa config.
+
+Transaction deploy snapshot cả profile marker và config bridge legacy/batch trước mutation. Nếu ghi dở thất bại, helper phục hồi các file đã chụp; nếu bước sau của deploy thất bại, transaction ngoài phục hồi marker/config cùng release cũ. PostgreSQL và credentials không bị xóa. Rollback release/config không đồng nghĩa rollback schema PostgreSQL hoặc xóa dữ liệu đo đã ghi sau nâng cấp; downgrade schema cần kế hoạch và backup database riêng.
+
+## Release được đánh số và quản lý migration thế nào?
+
+`releaseId` hiện có dạng `YYYYMMDDHHMMSS-<12 ký tự hash>`. Phần thời gian là **UTC lúc build**, không phải giờ local và không phải số phiên bản schema. Ví dụ `20261020040824-6509d8be90a6` được build lúc `2026-10-20T04:08:24Z` và có prefix canonical payload hash `6509d8be90a6`.
+
+| Metadata | Ý nghĩa và cách dùng |
+|---|---|
+| `releaseId` | Tên deployment bất biến và thư mục `/opt/maxiems/releases/<releaseId>`; `current` trỏ đến bản đang chạy. Không dùng như semver hay khóa quyết định migration. |
+| `buildTimestampUtc` | Thời điểm build UTC đầy đủ. Tên thư mục gói dễ đọc do người build đặt; không phải nguồn xác định bản đang chạy. |
+| `payloadHash` | SHA-256 của danh sách file được sắp theo path, mỗi entry gồm path, length và SHA-256 nội dung. Canonical payload hash khác SHA-256 của archive ZIP. Prefix 12 ký tự được đưa vào release ID; full hash được dùng để verify/reuse payload. |
+| `gitRevision` | HEAD Git tại lúc build, phục vụ truy vết nguồn. Workspace có thể chứa thay đổi chưa commit nên field này không chứng minh source sạch hoặc nội dung giống commit; payload hash xác định nội dung artifact. |
+| `bms.schema_version` | Phiên bản schema PostgreSQL, do migration backend quản lý riêng. Không lấy ngày release hoặc hash để chạy SQL. |
+| `deployment-profile` | Trạng thái cấu hình appliance `demo`/`real`. Chỉ đổi bằng migration profile được operator chọn rõ. |
+
+Hiện có ba lớp migration: (1) backend nâng schema database theo version/migration feature; (2) deployer chuyển config được quản lý, ví dụ legacy bridge factory hoặc manifest component, theo trạng thái config thực tế; (3) chuyển profile bằng operation đóng `demo-to-real`. Không duyệt tất cả release theo thứ tự timestamp và không cần cài lần lượt từng bản trung gian. Mỗi migration phải xác định precondition, ownership, snapshot, idempotence và đường rollback; cấu hình không rõ nguồn bị chặn thay vì đoán.
+
+Deployment report ghi phase và kết quả, còn snapshot transaction giữ marker/config trước thay đổi để phục hồi. Đây là lịch sử deployment, không phải ledger migration schema. Xem báo cáo CLI in ở cuối lần deploy và đọc bản đang active trên target:
+
+```bash
+readlink -f /opt/maxiems/current
+cat /opt/maxiems/current/build-info.txt
+cat /opt/maxiems/current/release.txt
+sudo cat /var/lib/maxiems/state/bms/deployment-profile
+```

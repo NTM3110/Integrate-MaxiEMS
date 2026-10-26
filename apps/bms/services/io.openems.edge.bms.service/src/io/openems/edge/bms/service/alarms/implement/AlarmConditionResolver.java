@@ -36,12 +36,19 @@ public final class AlarmConditionResolver {
 			}
 			return new Result(Observation.CLEAR, null, previousThreshold, "Frame and module quality recovered");
 		}
-		if (degraded(frame)) {
+		if (frame.stale()) {
 			return new Result(Observation.SUSPENDED, null, previousThreshold, "Frame quality is degraded");
 		}
 		if (frame.alarmEvaluations().get(alarm) == BmsMonitoringSnapshot.AlarmEvaluation.UNAVAILABLE) {
 			return new Result(Observation.SUSPENDED, null, previousThreshold,
 					"Required reference or input is unavailable");
+		}
+		if (cellIndex != null && cellAlarm(alarm)) {
+			var subject = cell(frame, cellIndex);
+			if (subject == null || subject.quality() != BmsMonitoringSnapshot.CellMeasurementQuality.FRESH) {
+				return new Result(Observation.SUSPENDED, null, previousThreshold,
+						"Cell has no fresh measurement in this batch");
+			}
 		}
 		if (alarm == Alarm.FLOAT_CHARGE_OVERCURRENT || alarm == Alarm.CHARGE_OVERCURRENT) {
 			var mode = frame.operatingMode();
@@ -90,7 +97,14 @@ public final class AlarmConditionResolver {
 	}
 
 	private static boolean degraded(BmsMonitoringSnapshot frame) {
-		return frame.stale() || frame.currentQuality() != CurrentQuality.FRESH;
+		return frame.stale() || frame.currentQuality() == CurrentQuality.MISSING
+				|| frame.currentQuality() == CurrentQuality.COMMUNICATION_FAILED
+				|| frame.currentQuality() == CurrentQuality.TIMESTAMP_MISSING;
+	}
+
+	private static boolean cellAlarm(Alarm alarm) {
+		return alarm == Alarm.LOW_CELL_VOLTAGE || alarm == Alarm.HIGH_CELL_VOLTAGE
+				|| alarm == Alarm.CELL_RESISTANCE || alarm == Alarm.CELL_TEMPERATURE;
 	}
 
 	private static Double observed(BmsMonitoringSnapshot frame, Alarm alarm, Integer cellIndex) {
@@ -123,9 +137,14 @@ public final class AlarmConditionResolver {
 		case BATTERY_VOLTAGE_HIGH -> threshold.batteryVoltageHighV();
 		case CELL_RESISTANCE -> cell(frame, cellIndex) == null ? null
 				: cell(frame, cellIndex).resistanceAlarmThresholdUohm();
-		case CELL_TEMPERATURE -> value.averageCellTemperatureC() == null || value.ambientTemperatureC() == null
-				? null : Math.min(value.averageCellTemperatureC() + threshold.cellTemperatureAboveAverageC(),
-						value.ambientTemperatureC() + threshold.cellTemperatureAboveAmbientC());
+		case CELL_TEMPERATURE -> {
+			Double averageLimit = value.averageCellTemperatureC() == null ? null
+					: value.averageCellTemperatureC() + threshold.cellTemperatureAboveAverageC();
+			Double ambientLimit = value.ambientTemperatureC() == null ? null
+					: value.ambientTemperatureC() + threshold.cellTemperatureAboveAmbientC();
+			yield averageLimit == null ? ambientLimit
+					: ambientLimit == null ? averageLimit : Math.min(averageLimit, ambientLimit);
+		}
 		case FLOAT_CHARGE_OVERCURRENT -> threshold.floatChargeOvercurrentA();
 		case CHARGE_OVERCURRENT -> threshold.chargeOvercurrentA();
 		case LOW_SOC -> threshold.lowSocPct();

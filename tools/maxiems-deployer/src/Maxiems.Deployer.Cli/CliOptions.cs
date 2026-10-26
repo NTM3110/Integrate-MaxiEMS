@@ -7,9 +7,9 @@ namespace Maxiems.Deployer.Cli;
 
 public sealed record CliOptions(HostEndpoint Endpoint, string Username, string Payload,
     string Identity, string? Manifest, bool RequireReboot, DeploymentTargetProfile TargetProfile,
-    bool KeepFailedReleaseForInspection, DeploymentKioskMode KioskMode, bool LocalBootstrap)
+    bool KeepFailedReleaseForInspection, DeploymentKioskMode KioskMode, bool LocalBootstrap, DeploymentProfileMigration ProfileMigration = DeploymentProfileMigration.None)
 {
-    public const string Usage = "maxiems-deployer deploy --host <host> [--port 22] --user <bootstrap-user> --payload <payload.zip> --identity <private-key> [--manifest <components.json>] [--deploy-option real|demo] [--kiosk managed|preserve] [--require-reboot] [--keep-failed-release]\nmaxiems-deployer verify-payload <payload.zip>";
+    public const string Usage = "maxiems-deployer deploy --host <host> [--port 22] --user <bootstrap-user> --payload <payload.zip> --identity <private-key> [--manifest <components.json>] [--deploy-option real|demo] [--migrate-profile demo-to-real] [--kiosk managed|preserve] [--require-reboot] [--keep-failed-release]\nmaxiems-deployer verify-payload <payload.zip>";
 
     public static CliOptions Parse(string[] args)
     {
@@ -44,7 +44,7 @@ public sealed record CliOptions(HostEndpoint Endpoint, string Username, string P
                 localBootstrap = true;
                 continue;
             }
-            if (name is not ("--host" or "--port" or "--user" or "--payload" or "--identity" or "--manifest" or "--deploy-option" or "--kiosk")
+            if (name is not ("--host" or "--port" or "--user" or "--payload" or "--identity" or "--manifest" or "--deploy-option" or "--kiosk" or "--migrate-profile")
                 || index + 1 >= args.Length || args[index + 1].StartsWith("--", StringComparison.Ordinal)
                 || !values.TryAdd(name, args[++index]))
             {
@@ -73,6 +73,11 @@ public sealed record CliOptions(HostEndpoint Endpoint, string Username, string P
         {
             throw new ArgumentException("Deploy option must be real or demo.");
         }
+        var migration = values.GetValueOrDefault("--migrate-profile");
+        if (migration is not (null or "demo-to-real") || migration is not null && targetProfile != "real")
+        {
+            throw new ArgumentException("Profile migration supports only demo-to-real with --deploy-option real.");
+        }
         var kioskMode = values.GetValueOrDefault("--kiosk") ?? "managed";
         if (kioskMode is not ("managed" or "preserve"))
         {
@@ -83,7 +88,7 @@ public sealed record CliOptions(HostEndpoint Endpoint, string Username, string P
                 ? Path.GetFullPath(manifest) : null, reboot,
             targetProfile == "demo" ? DeploymentTargetProfile.Demo : DeploymentTargetProfile.Real,
             keepFailedRelease, kioskMode == "preserve" ? DeploymentKioskMode.Preserve : DeploymentKioskMode.Managed,
-            localBootstrap);
+            localBootstrap, migration is null ? DeploymentProfileMigration.None : DeploymentProfileMigration.DemoToReal);
     }
 
     internal static bool IsLoopbackLiteral(string host) =>

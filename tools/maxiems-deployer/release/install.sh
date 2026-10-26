@@ -184,7 +184,7 @@ create_local_bootstrap() {
 	temporary_helper='/usr/local/libexec/maxiems-local-bootstrap-helper'
 	[[ ! -e "$temporary_helper" ]] || die "Refusing existing local bootstrap helper: $temporary_helper"
 	[[ ! -e "$temporary_sudoers" ]] || die "Refusing existing local bootstrap sudoers: $temporary_sudoers"
-	/usr/bin/install -o root -g root -m 0700 \
+	/usr/bin/install -D -o root -g root -m 0700 \
 		"$release_root/maxiems-local-bootstrap-helper" "$temporary_helper"
 	temporary_helper_created=1
 	{

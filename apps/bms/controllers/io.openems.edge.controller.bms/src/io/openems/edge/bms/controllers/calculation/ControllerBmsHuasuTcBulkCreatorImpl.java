@@ -378,8 +378,8 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 				this.snapshotGenerationStartedAt);
 		/*
 		 * BmsHuasuTcImpl already converts the Modbus signed-magnitude word to a
-		 * signed value in milliamperes. Decode it exactly once in the driver; here
-		 * only scale milliamperes to amperes.
+		 * signed value in deciamperes. Decode it exactly once in the driver; here
+		 * only scale deciamperes to amperes.
 		 */
 		var hasCurrent = currentProvenance.current() != null
 				&& currentProvenance.quality() == BmsCalculationSnapshot.CurrentQuality.FRESH;
@@ -559,12 +559,14 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 		}
 		this.hasCalculatedSoc = calculatedSocCount > 0;
 		this.hasCalculatedSoh = calculatedSohCount > 0;
-		this.calculatedStringSoc = aggregateStringEstimate(socs, count, estimatorMode.baselineAware(),
+		this.calculatedStringSoc = aggregateStringEstimate(freshOnly(socs, cellQualities), count, estimatorMode.baselineAware(),
 				previousSnapshot == null ? null : previousSnapshot.stringSoc(), true);
-		this.calculatedStringSoh = aggregateStringEstimate(sohs, count, estimatorMode.baselineAware(),
+		this.calculatedStringSoh = aggregateStringEstimate(freshOnly(sohs, cellQualities), count, estimatorMode.baselineAware(),
 				previousSnapshot == null ? null : previousSnapshot.stringSoh(), false);
 		if (hasTaMeasurements) {
-			this.writeCalculatedTcChannels(tc, count, voltages, temperatures, resistances, socs, sohs);
+			this.writeCalculatedTcChannels(tc, count, freshOnly(voltages, cellQualities),
+					freshOnly(temperatures, cellQualities), freshOnly(resistances, cellQualities),
+					freshOnly(socs, cellQualities), freshOnly(sohs, cellQualities));
 		}
 		// Publish all configured cell slots even if one or every device failed to
 		// provide values. Missing device data is represented only on that cell.
@@ -801,6 +803,7 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 			Map<Integer, BmsCalculationSnapshot.Cell> cells, boolean soc) {
 		if (aggregate == null) return null;
 		for (var cell : cells.values()) {
+			if (cell.quality() != BmsCalculationSnapshot.CellQuality.FRESH) continue;
 			var value = soc ? cell.soc() : cell.soh();
 			if (value != null && Double.compare(value, aggregate) == 0) {
 				return soc ? cell.socEstimator() : cell.sohEstimator();
@@ -831,12 +834,15 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 							: cellQualities[offset]));
 		}
 
-		var maxVoltage = Helper.getMaxVoltageBattery(count, voltages);
-		var minVoltage = Helper.getMinVoltageBattery(count, voltages);
-		var maxTemperature = Helper.getMaxTemperatureBattery(count, temperatures);
-		var minTemperature = Helper.getMinTemperatureBattery(count, temperatures);
-		var maxResistance = Helper.getMaxResistanceBattery(count, resistances);
-		var minResistance = Helper.getMinResistanceBattery(count, resistances);
+		var liveVoltages = freshOnly(voltages, cellQualities);
+		var liveTemperatures = freshOnly(temperatures, cellQualities);
+		var liveResistances = freshOnly(resistances, cellQualities);
+		var maxVoltage = Helper.getMaxVoltageBattery(count, liveVoltages);
+		var minVoltage = Helper.getMinVoltageBattery(count, liveVoltages);
+		var maxTemperature = Helper.getMaxTemperatureBattery(count, liveTemperatures);
+		var minTemperature = Helper.getMinTemperatureBattery(count, liveTemperatures);
+		var maxResistance = Helper.getMaxResistanceBattery(count, liveResistances);
+		var minResistance = Helper.getMinResistanceBattery(count, liveResistances);
 		var ambientTemperature = ambientTemperature(ambientRaw, previousSnapshot);
 		var baselineEstimator = EstimatorMode.parse(this.config.estimatorMode()).baselineAware();
 		var complete = new BmsCalculationSnapshot(this.snapshotGeneration, ++this.snapshotSequence, capturedAt, count,
@@ -844,11 +850,11 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 				currentProvenance.current(), currentProvenance.measuredAt(), currentProvenance.quality(),
 				currentProvenance.warning(),
 				this.calculatedStringSoc, this.calculatedStringSoh,
-				hasValue(voltages) ? Helper.calculateStringVoltage(count, voltages) : null,
-				midpointVoltage(count, voltages),
-				hasPositiveValue(voltages) ? finite(Helper.getAverageVoltageBattery(count, voltages)) : null,
-				hasPositiveValue(temperatures) ? finite(Helper.getAverageTemperatureBattery(count, temperatures)) : null,
-				hasPositiveValue(resistances) ? finite(Helper.getAverageResistanceBattery(count, resistances)) : null,
+				hasValue(liveVoltages) ? Helper.calculateStringVoltage(count, liveVoltages) : null,
+				midpointVoltage(count, liveVoltages),
+				hasPositiveValue(liveVoltages) ? finite(Helper.getAverageVoltageBattery(count, liveVoltages)) : null,
+				hasPositiveValue(liveTemperatures) ? finite(Helper.getAverageTemperatureBattery(count, liveTemperatures)) : null,
+				hasPositiveValue(liveResistances) ? finite(Helper.getAverageResistanceBattery(count, liveResistances)) : null,
 				value(maxVoltage), index(maxVoltage), value(minVoltage), index(minVoltage),
 				value(maxTemperature), index(maxTemperature), value(minTemperature), index(minTemperature),
 				integerValue(maxResistance), index(maxResistance), integerValue(minResistance), index(minResistance), cells,
@@ -888,7 +894,7 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 		var rawCurrent = value == null ? null : value.get();
 		var sourceMeasuredAt = rawCurrent == null || value.getTimestamp() == null ? null
 				: value.getTimestamp().atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
-		var current = rawCurrent == null ? null : rawCurrent / 1000d;
+		var current = rawCurrent == null ? null : rawCurrent / 10d;
 
 		if (communicationFailed) {
 			return retainCurrent(current, sourceMeasuredAt, previousSnapshot,
@@ -939,6 +945,14 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 		return false;
 	}
 
+	private static Double[] freshOnly(Double[] values, BmsCalculationSnapshot.CellQuality[] qualities) {
+		var live = new Double[values.length];
+		for (var offset = 0; offset < values.length; offset++) {
+			if (qualities[offset] == BmsCalculationSnapshot.CellQuality.FRESH) live[offset] = values[offset];
+		}
+		return live;
+	}
+
 	private static boolean hasPositiveValue(Double[] values) {
 		for (var value : values) {
 			if (value != null && Double.isFinite(value) && value > 0) return true;
@@ -952,17 +966,17 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 			return null;
 		}
 		double sum = 0.0;
+		int available = 0;
 		for (var offset = 0; offset < midpointCellCount; offset++) {
 			var voltage = voltages[offset];
-			if (voltage == null || !Double.isFinite(voltage)) {
-				return null;
-			}
+			if (voltage == null || !Double.isFinite(voltage)) continue;
 			sum += voltage;
+			available++;
 			if (!Double.isFinite(sum)) {
 				return null;
 			}
 		}
-		return sum;
+		return available == 0 ? null : sum;
 	}
 
 	static Double ambientTemperature(Integer ambientRaw, BmsCalculationSnapshot previousSnapshot) {
@@ -981,7 +995,7 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 			return soc ? Helper.calculateStringSOC(configuredCellCount, values)
 					: Helper.calculateStringSOH(configuredCellCount, values);
 		}
-		return baselineAware ? null : previousValue;
+		return null;
 	}
 
 	private static Double value(Helper.Result result) {
@@ -1064,23 +1078,46 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 		var maxResistance = Helper.getMaxResistanceBattery(count, resistances);
 		var minResistance = Helper.getMinResistanceBattery(count, resistances);
 		if (this.calculatedStringSoc != null) tc._setStringSoC(this.calculatedStringSoc);
+		else tc.channel(BmsHuasuTc.ChannelId.STRING_SOC).setNextValue(null);
 		if (this.calculatedStringSoh != null) tc._setStringSoH(this.calculatedStringSoh);
-		tc._setStringVoltage(Helper.calculateStringVoltage(count, voltages));
-		tc._setAvgVoltage(Helper.getAverageVoltageBattery(count, voltages));
-		tc._setAvgTemperature(Helper.getAverageTemperatureBattery(count, temperatures));
-		tc._setAvgResistance(Helper.getAverageResistanceBattery(count, resistances));
-		tc._setMaxVoltage(maxVoltage.value);
-		tc._setMaxVoltageCellIndex(maxVoltage.index);
-		tc._setMinVoltage(minVoltage.value);
-		tc._setMinVoltageCellIndex(minVoltage.index);
-		tc._setMaxTemperature(maxTemperature.value);
-		tc._setMaxTemperatureCellIndex(maxTemperature.index);
-		tc._setMinTemperature(minTemperature.value);
-		tc._setMinTemperatureCellIndex(minTemperature.index);
-		tc._setMaxResistance((int) maxResistance.value);
-		tc._setMaxResistanceCellIndex(maxResistance.index);
-		tc._setMinResistance((int) minResistance.value);
-		tc._setMinResistanceCellIndex(minResistance.index);
+		else tc.channel(BmsHuasuTc.ChannelId.STRING_SOH).setNextValue(null);
+		if (hasPositiveValue(voltages)) {
+			tc._setStringVoltage(Helper.calculateStringVoltage(count, voltages));
+			tc._setAvgVoltage(Helper.getAverageVoltageBattery(count, voltages));
+			tc._setMaxVoltage(maxVoltage.value);
+			tc._setMaxVoltageCellIndex(maxVoltage.index);
+			tc._setMinVoltage(minVoltage.value);
+			tc._setMinVoltageCellIndex(minVoltage.index);
+		} else {
+			for (var id : new BmsHuasuTc.ChannelId[] { BmsHuasuTc.ChannelId.STRING_VOLTAGE,
+					BmsHuasuTc.ChannelId.AVG_VOLTAGE, BmsHuasuTc.ChannelId.MAX_VOLTAGE,
+					BmsHuasuTc.ChannelId.MAX_VOLTAGE_CELL_INDEX, BmsHuasuTc.ChannelId.MIN_VOLTAGE,
+					BmsHuasuTc.ChannelId.MIN_VOLTAGE_CELL_INDEX }) tc.channel(id).setNextValue(null);
+		}
+		if (hasValue(temperatures)) {
+			tc._setAvgTemperature(Helper.getAverageTemperatureBattery(count, temperatures));
+			tc._setMaxTemperature(maxTemperature.value);
+			tc._setMaxTemperatureCellIndex(maxTemperature.index);
+			tc._setMinTemperature(minTemperature.value);
+			tc._setMinTemperatureCellIndex(minTemperature.index);
+		} else {
+			for (var id : new BmsHuasuTc.ChannelId[] { BmsHuasuTc.ChannelId.AVG_TEMPERATURE,
+					BmsHuasuTc.ChannelId.MAX_TEMPERATURE, BmsHuasuTc.ChannelId.MAX_TEMPERATURE_CELL_INDEX,
+					BmsHuasuTc.ChannelId.MIN_TEMPERATURE,
+					BmsHuasuTc.ChannelId.MIN_TEMPERATURE_CELL_INDEX }) tc.channel(id).setNextValue(null);
+		}
+		if (hasPositiveValue(resistances)) {
+			tc._setAvgResistance(Helper.getAverageResistanceBattery(count, resistances));
+			tc._setMaxResistance((int) maxResistance.value);
+			tc._setMaxResistanceCellIndex(maxResistance.index);
+			tc._setMinResistance((int) minResistance.value);
+			tc._setMinResistanceCellIndex(minResistance.index);
+		} else {
+			for (var id : new BmsHuasuTc.ChannelId[] { BmsHuasuTc.ChannelId.AVG_RESISTANCE,
+					BmsHuasuTc.ChannelId.MAX_RESISTANCE, BmsHuasuTc.ChannelId.MAX_RESISTANCE_CELL_INDEX,
+					BmsHuasuTc.ChannelId.MIN_RESISTANCE,
+					BmsHuasuTc.ChannelId.MIN_RESISTANCE_CELL_INDEX }) tc.channel(id).setNextValue(null);
+		}
 	}
 
 	private BmsHuasuTc tc() throws OpenemsNamedException {

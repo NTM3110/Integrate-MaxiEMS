@@ -40,6 +40,8 @@ public class BmsModbusProcessImageTest {
 		for (var firstOffset : new int[] { 1_000, 2_000, 10_000 }) {
 			var voltage = image.getInputRegisterRange(firstOffset, 2);
 			assertEquals(25_325, (voltage[0].getValue() << 16) | voltage[1].getValue());
+			var current = image.getInputRegisterRange(firstOffset + 4, 2);
+			assertEquals(-157, (current[0].getValue() << 16) | current[1].getValue());
 			assertEquals(1, image.getInputRegister(firstOffset + 34).getValue());
 			assertEquals(0x0fff, image.getInputRegister(firstOffset + 35).getValue());
 		}
@@ -152,7 +154,7 @@ public class BmsModbusProcessImageTest {
 	private static BmsMonitoringSnapshot monitoringFrame(BmsCalculationSnapshot calculation) {
 		var generation = UUID.fromString("10203040-5060-7080-90a0-b0c0d0e0f000");
 		var at = java.time.Instant.ofEpochMilli(1_789_000_000_123L);
-		var values = new BmsMonitoringSnapshot.StringMeasurements(253.25, 126.6, -15.75, -3989.0, 0.15,
+		var values = new BmsMonitoringSnapshot.StringMeasurements(253.25, 126.6, -15.7, -3989.0, 0.15,
 				2.291, 2.309, 2.302, 1901, 1800.4, 25.1, 26.0, 25.4, 99.95, 10.25, 87.56, 80.01);
 		var alarmEvaluations = new EnumMap<Alarm, AlarmEvaluation>(Alarm.class);
 		for (var alarm : Alarm.values()) alarmEvaluations.put(alarm, AlarmEvaluation.AVAILABLE);
