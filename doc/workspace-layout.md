@@ -45,6 +45,9 @@ Gradle trước rồi dùng `.bnd-workspace` làm Bnd workspace và import các 
 qua view đó; không import cả đường dẫn thật và symlink như hai project khác nhau.
 Luồng Bndtools GUI chưa được kiểm thử trong môi trường này.
 
+Danh sách JAR cục bộ cần có khi clone và checksum nằm trong
+[`vendored-jars.md`](vendored-jars.md).
+
 ## Thêm bundle và tìm đường dẫn cũ
 
 Đặt bundle vào app/chức năng phù hợp, giữ tên bundle duy nhất và thêm `bnd.bnd`.

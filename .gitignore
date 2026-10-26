@@ -123,6 +123,14 @@ __pycache__/
 *.rar
 /*.deb
 
+# Required vendored build inputs; keep generated JARs and dependency caches ignored.
+!/apps/ems/controllers/io.openems.edge.controller.generic.jsonlogic/lib/json-logic-java-1.0.0.jar
+!/apps/ems/services/io.openems.edge.io.revpi/lib/librevpi-dio-java.jar
+!/platform/protocols/io.openems.edge.bridge.onewire/lib/RXTXcomm.jar
+!/platform/wrappers/io.openems.wrapper/lib/Java-WebSocket.jar
+!/platform/wrappers/io.openems.wrapper/lib/Java-WebSocket-sources.jar
+!/platform/wrappers/io.openems.wrapper/lib/imr-java-client-1.0.0.jar
+
 # virtual machine crash logs, see http://www.java.com/en/download/help/error_hotspot.xml
 hs_err_pid*
 
