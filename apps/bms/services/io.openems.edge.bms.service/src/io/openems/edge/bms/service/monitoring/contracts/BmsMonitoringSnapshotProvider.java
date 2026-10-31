@@ -12,6 +12,7 @@ public interface BmsMonitoringSnapshotProvider extends OpenemsComponent {
 	BmsMonitoringSnapshot latestFrame();
 
 	/** Maximum age of a frame before its source is no longer current. */
+    default double currentDeadbandA() { return 0.2; }
 	default int snapshotFreshnessSeconds() {
 		return 60;
 	}

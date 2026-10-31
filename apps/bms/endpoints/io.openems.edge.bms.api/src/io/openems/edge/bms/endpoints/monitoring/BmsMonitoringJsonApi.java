@@ -74,11 +74,22 @@ public class BmsMonitoringJsonApi implements JsonApi {
 			authorizeRead(params);
 			var values = this.alarms.listWithCheckpoint(optionalString(params, "stringKey"),
 					optionalBoolean(params, "includeCleared", false), optionalInt(params, "offset", 0),
-					optionalInt(params, "limit", 100));
+					optionalInt(params, "limit", 100), new MonitoringAlarmService.AlarmFilter(
+                            optionalString(params, "alarm"), optionalString(params, "status"),
+                            params.has("cellIndex") && !params.get("cellIndex").isJsonNull() ? optionalInt(params, "cellIndex", 0) : null,
+                            optionalString(params, "from") == null ? null : Instant.parse(optionalString(params, "from")),
+                            optionalString(params, "to") == null ? null : Instant.parse(optionalString(params, "to")),
+                            alarmCursorAt(params),alarmCursorId(params)));
 			var result = new JsonObject();
 			var array = new JsonArray();
 			values.alarms().forEach(value -> array.add(occurrence(value)));
 			result.add("alarms", array);
+            String nextCursor=null;
+            if(values.alarms().size()==optionalInt(params,"limit",100)) {
+                var last=values.alarms().get(values.alarms().size()-1);
+                nextCursor=java.util.Base64.getUrlEncoder().withoutPadding().encodeToString((last.raisedAt()+"|"+last.id()).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            result.addProperty("nextCursor",nextCursor);
 			result.add("processorCheckpoint", processorCheckpoint(values.processorCheckpoint()));
 			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), result);
 		});
@@ -93,6 +104,17 @@ public class BmsMonitoringJsonApi implements JsonApi {
 			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), result);
 		});
 	}
+
+    private static String[] alarmCursor(JsonObject params) {
+        var cursor=optionalString(params,"cursor");if(cursor==null)return null;
+        try {
+            if(cursor.length()>160)throw new IllegalArgumentException();
+            var parts=new String(java.util.Base64.getUrlDecoder().decode(cursor),java.nio.charset.StandardCharsets.UTF_8).split("\\|",-1);
+            if(parts.length!=2)throw new IllegalArgumentException();Instant.parse(parts[0]);if(Long.parseLong(parts[1])<1)throw new IllegalArgumentException();return parts;
+        }catch(RuntimeException error){throw new IllegalArgumentException("Invalid alarm cursor");}
+    }
+    private static Instant alarmCursorAt(JsonObject params){var parts=alarmCursor(params);return parts==null?null:Instant.parse(parts[0]);}
+    private static Long alarmCursorId(JsonObject params){var parts=alarmCursor(params);return parts==null?null:Long.valueOf(parts[1]);}
 
 	private BmsMonitoringSnapshotProvider provider(String stringKey) {
 		BmsMonitoringSnapshotProvider match = null;
@@ -155,7 +177,6 @@ public class BmsMonitoringJsonApi implements JsonApi {
 		add(json, "currentMeasuredAtEpochMs", value.currentMeasuredAt());
 		json.addProperty("currentQuality", value.currentQuality().name());
 		json.addProperty("stale", value.stale());
-		json.add("reference", reference(value.reference()));
 		json.add("measurements", measurements(value.string()));
 		var cells = new JsonArray();
 		value.cells().entrySet().stream().sorted(java.util.Map.Entry.comparingByKey())
@@ -174,19 +195,6 @@ public class BmsMonitoringJsonApi implements JsonApi {
 		value.alarmDetails().forEach(detail -> details.add(alarmDetail(detail)));
 		json.add("alarmDetails", details);
 		add(json, "qualityWarning", value.qualityWarning());
-		return json;
-	}
-
-	private static JsonObject reference(BmsMonitoringSnapshot.ReferenceIdentity value) {
-		if (value == null) return null;
-		var json = new JsonObject();
-		json.addProperty("calibrationEventId", value.calibrationEventId());
-		json.addProperty("curveVersionId", value.curveVersionId());
-		json.addProperty("calibrationProcessId", value.calibrationProcessId());
-		json.addProperty("processAttemptNumber", value.processAttemptNumber());
-		json.addProperty("recoveryFloatSampleId", value.recoveryFloatSampleId());
-		json.addProperty("vocSampleId", value.vocSampleId());
-		json.addProperty("contentHash", value.contentHash());
 		return json;
 	}
 
@@ -238,18 +246,6 @@ public class BmsMonitoringJsonApi implements JsonApi {
 		add(json, "state", value.state());
 		json.addProperty("quality", value.quality().name());
 		add(json, "note", value.note());
-		var reference = value.reference();
-		if (reference == null) {
-			json.add("reference", JsonNull.INSTANCE);
-		} else {
-			var identity = new JsonObject();
-			add(identity, "calibrationEventId", reference.calibrationEventId());
-			add(identity, "curveVersionId", reference.curveVersionId());
-			add(identity, "calibrationProcessId", reference.calibrationProcessId());
-			add(identity, "processAttemptNumber", reference.processAttemptNumber());
-			add(identity, "contentHash", reference.contentHash());
-			json.add("reference", identity);
-		}
 		return json;
 	}
 
@@ -269,6 +265,7 @@ public class BmsMonitoringJsonApi implements JsonApi {
 		add(json, "lowSocPct", value.lowSocPct());
 		add(json, "highAmbientTemperatureC", value.highAmbientTemperatureC());
 		add(json, "midpointImbalanceV", value.midpointImbalanceV());
+        json.addProperty("policyVersion",value.policyVersion());
 		return json;
 	}
 
@@ -329,9 +326,12 @@ public class BmsMonitoringJsonApi implements JsonApi {
 		json.addProperty("triggerGeneration", value.triggerGeneration().toString());
 		json.addProperty("triggerSequence", value.triggerSequence());
 		json.addProperty("triggerCapturedAt", value.triggerCapturedAt().toString());
-		json.add("reference", reference(value.reference()));
 		json.add("activeCalibration", activeCalibration(value.activeCalibration()));
 		json.addProperty("policyVersion", value.policyVersion());
+        json.addProperty("triggerPolicyVersion",value.triggerPolicyVersion());
+        json.addProperty("triggerReferenceKind",value.triggerFacts()==null?null:value.triggerFacts().referenceKind());
+        json.addProperty("triggerReferenceValue",value.triggerFacts()==null?null:value.triggerFacts().referenceValue());
+        json.addProperty("unit",value.triggerFacts()==null?null:value.triggerFacts().unit());
 		json.addProperty("raiseSamples", value.raiseSamples());
 		json.addProperty("clearSamples", value.clearSamples());
 		json.addProperty("hysteresisValue", value.hysteresisValue());
@@ -364,7 +364,6 @@ public class BmsMonitoringJsonApi implements JsonApi {
 		json.addProperty("sourceGeneration", value.sourceGeneration().toString());
 		json.addProperty("sourceSequence", value.sourceSequence());
 		json.addProperty("sourceCapturedAt", value.sourceCapturedAt().toString());
-		json.add("reference", reference(value.reference()));
 		json.addProperty("policyVersion", value.policyVersion());
 		return json;
 	}

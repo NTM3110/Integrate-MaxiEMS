@@ -221,7 +221,7 @@ public class ControllerBmsHuasuTcBulkCreatorSnapshotTest {
 				unavailable, 3, true, null, false));
 
 		var partial = new Double[] { null, 72d, 81d };
-		assertEquals(Double.valueOf(72d), ControllerBmsHuasuTcBulkCreatorImpl.aggregateStringEstimate(
+		assertEquals(Double.valueOf(76.5d), ControllerBmsHuasuTcBulkCreatorImpl.aggregateStringEstimate(
 				partial, 3, true, null, true));
 		assertEquals(Double.valueOf(72d), ControllerBmsHuasuTcBulkCreatorImpl.aggregateStringEstimate(
 				partial, 3, true, null, false));
@@ -242,9 +242,9 @@ public class ControllerBmsHuasuTcBulkCreatorSnapshotTest {
 		var curve = new InitialBaselineReferenceDataset.CurveVersion(2, 60, 3, 1, 200, 180, 190,
 				1, 1, "content", now);
 		var dataset = new InitialBaselineReferenceDataset(42, UUID.randomUUID(), "str1", 1, 200, now, now,
-				UUID.randomUUID(), curve, null, null, Map.of(), List.of(), List.of());
+				UUID.randomUUID(), curve, null, null, Map.of(), List.of(), List.of(), Map.of(), now);
 
-		assertEquals("42:2:60:3:content", ControllerBmsHuasuTcBulkCreatorImpl.referenceIdentity(dataset));
+		assertEquals("42:60:3:"+now, ControllerBmsHuasuTcBulkCreatorImpl.referenceIdentity(dataset));
 		assertTrue(ControllerBmsHuasuTcBulkCreatorImpl.fresh(now, now.plusSeconds(120).toEpochMilli(), 120));
 		assertFalse(ControllerBmsHuasuTcBulkCreatorImpl.fresh(now, now.plusSeconds(121).toEpochMilli(), 120));
 		assertFalse(ControllerBmsHuasuTcBulkCreatorImpl.fresh(now.plusSeconds(1), now.toEpochMilli(), 120));
@@ -265,10 +265,47 @@ public class ControllerBmsHuasuTcBulkCreatorSnapshotTest {
 				2, new BmsCalculationSnapshot.Cell(2, 2.2, 25d, 1_800, 75d, 85d, null, null, fresh, fresh,
 						2L, BmsCalculationSnapshot.CellQuality.FRESH));
 
-		assertNull(ControllerBmsHuasuTcBulkCreatorImpl.aggregateProvenance(70d, cells, true));
+		var average = ControllerBmsHuasuTcBulkCreatorImpl.aggregateProvenance(75d, cells, true);
+		assertEquals("CELL_AVERAGE", average.method());
+		assertEquals("PUBLISHED_BASELINE", average.state());
+		assertEquals(EstimatorQuality.VALID, average.quality());
 		assertNull(ControllerBmsHuasuTcBulkCreatorImpl.aggregateProvenance(80d, cells, false));
-		assertSame(fresh, ControllerBmsHuasuTcBulkCreatorImpl.aggregateProvenance(75d, cells, true));
+
 		assertSame(fresh, ControllerBmsHuasuTcBulkCreatorImpl.aggregateProvenance(85d, cells, false));
+	}
+
+	@Test
+	public void socAveragesInEveryModeWhileSohKeepsExistingAggregation() {
+		var values = new Double[] { 60d, 90d, null, Double.NaN, Double.POSITIVE_INFINITY };
+		for (var baselineAware : new boolean[] { true, false }) {
+			assertEquals(Double.valueOf(75d), ControllerBmsHuasuTcBulkCreatorImpl.aggregateStringEstimate(
+					values, 5, baselineAware, 99d, true));
+			assertNull(ControllerBmsHuasuTcBulkCreatorImpl.aggregateStringEstimate(
+					new Double[] { null, Double.NaN, Double.NEGATIVE_INFINITY }, 3, baselineAware, 99d, true));
+		}
+		assertEquals(Double.valueOf(60d), ControllerBmsHuasuTcBulkCreatorImpl.aggregateStringEstimate(
+				values, 5, true, null, false));
+		assertEquals(Double.valueOf(75d), ControllerBmsHuasuTcBulkCreatorImpl.aggregateStringEstimate(
+				values, 5, false, null, false));
+	}
+
+	@Test
+	public void averageProvenanceDoesNotBorrowMatchingCellsBaselineIdentity() {
+		var identity = new BmsCalculationSnapshot.EstimatorReferenceIdentity(42L, 2L, 3L, 1, "hash");
+		var baseline = new EstimatorProvenance("BASELINE_COULOMB_COUNTING", "PUBLISHED_BASELINE",
+				EstimatorQuality.AUTHORITATIVE, "baseline", identity);
+		var fallback = new EstimatorProvenance("VOLTAGE_FALLBACK", "NO_REFERENCE",
+				EstimatorQuality.ESTIMATED, "fallback", null);
+		var cells = Map.of(
+				1, new BmsCalculationSnapshot.Cell(1, 2.1, 25d, 1_800, 60d, 80d, null, null, baseline, baseline),
+				2, new BmsCalculationSnapshot.Cell(2, 2.1, 25d, 1_800, 75d, 85d, null, null, baseline, baseline),
+				3, new BmsCalculationSnapshot.Cell(3, 2.1, 25d, 1_800, 90d, 90d, null, null, fallback, fallback));
+		var result = ControllerBmsHuasuTcBulkCreatorImpl.aggregateProvenance(75d, cells, true);
+		assertEquals("CELL_AVERAGE", result.method());
+		assertEquals("MIXED_ESTIMATORS", result.state());
+		assertEquals(EstimatorQuality.ESTIMATED, result.quality());
+		assertNull(result.reference());
+		assertSame(baseline, ControllerBmsHuasuTcBulkCreatorImpl.aggregateProvenance(80d, cells, false));
 	}
 
 	private static long measuredAt(Value<?> value) {

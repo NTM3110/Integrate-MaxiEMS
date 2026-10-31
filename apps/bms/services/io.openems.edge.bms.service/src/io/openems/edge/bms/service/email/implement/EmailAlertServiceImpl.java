@@ -1,6 +1,6 @@
 package io.openems.edge.bms.service.email.implement;
 
-import io.openems.edge.bms.service.email.implement.persistence.EmailAlertEventRepository;
+import io.openems.edge.bms.service.email.implement.persistence.AlarmEmailStore;
 
 import io.openems.edge.bms.service.email.contracts.EmailAlertService;
 import io.openems.edge.bms.service.email.contracts.EmailTransport;
@@ -15,15 +15,11 @@ import java.io.OutputStreamWriter;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
-import java.util.ArrayList;
 import java.util.Dictionary;
 import java.util.Hashtable;
 import java.util.List;
-import java.util.Map;
 import java.util.Timer;
 import java.util.TimerTask;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
 
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
@@ -31,15 +27,11 @@ import javax.net.ssl.SSLSocketFactory;
 import org.osgi.service.component.annotations.Activate;
 import org.osgi.service.component.annotations.Component;
 import org.osgi.service.component.annotations.Reference;
-import org.osgi.service.component.annotations.ReferenceCardinality;
-import org.osgi.service.component.annotations.ReferencePolicy;
 import org.osgi.service.cm.Configuration;
 import org.osgi.service.cm.ConfigurationAdmin;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import io.openems.edge.bms.service.calculation.contracts.BmsStringCalculator;
-import io.openems.edge.bms.service.strings.contracts.StringRepository;
 
 /**
  * Keeps SMTP credentials in the protected ConfigAdmin store. The JSON API only
@@ -50,17 +42,14 @@ import io.openems.edge.bms.service.strings.contracts.StringRepository;
 public class EmailAlertServiceImpl implements EmailAlertService {
 	static final String PID = "io.openems.edge.bms.platform.email";
 	private static final Logger LOG = LoggerFactory.getLogger(EmailAlertServiceImpl.class);
-	private static final List<String> SUPPORTED_CATEGORIES = List.of("missing-stale-data", "high-resistance", "high-temperature", "low-voltage", "high-voltage");
-	private final Map<String, Long> activeEvents = new ConcurrentHashMap<>();
-	private final Map<String, DeliveryStatus> deliveryStatus = new ConcurrentHashMap<>();
-	private final CopyOnWriteArrayList<BmsStringCalculator> calculators = new CopyOnWriteArrayList<>();
+	private static final List<String> SUPPORTED_CATEGORIES = java.util.stream.Stream.concat(
+            java.util.stream.Stream.of("missing-stale-data", "high-resistance", "high-temperature", "low-voltage", "high-voltage"),
+            java.util.Arrays.stream(io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot.Alarm.values()).map(Enum::name)).toList();
 
 	@Reference
 	private ConfigurationAdmin configurationAdmin;
 	@Reference
-	private EmailAlertEventRepository events;
-	@Reference
-	private StringRepository strings;
+	private io.openems.edge.bms.service.persistence.implement.BmsDatabase database;
 	@Reference
 	private EmailTransport transport;
 	private volatile Settings settings = defaults();
@@ -70,19 +59,16 @@ public class EmailAlertServiceImpl implements EmailAlertService {
 	@Activate
 	protected void activate() {
 		this.reload();
-		this.reloadDeliveryState();
 		this.evaluator = new Timer("maxiems-email-evaluator", true);
 		this.evaluator.scheduleAtFixedRate(new TimerTask() {
-			@Override public void run() { evaluateSnapshots(); }
+			@Override public void run() { processCommittedAlarms(); }
 		}, 15_000L, 15_000L);
 	}
 
 	@org.osgi.service.component.annotations.Deactivate
 	protected synchronized void deactivate() { if (this.evaluator != null) this.evaluator.cancel(); }
 
-	@Reference(cardinality = ReferenceCardinality.MULTIPLE, policy = ReferencePolicy.DYNAMIC)
-	protected void addCalculator(BmsStringCalculator calculator) { this.calculators.addIfAbsent(calculator); }
-	protected void removeCalculator(BmsStringCalculator calculator) { this.calculators.remove(calculator); }
+
 
 	@Override
 	public Settings getSettings() {
@@ -124,90 +110,33 @@ public class EmailAlertServiceImpl implements EmailAlertService {
 		}
 	}
 
-	@Override
-	public List<DeliveryStatus> getDeliveryStatus() {
-		return this.deliveryStatus.values().stream().sorted((left, right) -> Long.compare(right.updatedAt(), left.updatedAt())).toList();
-	}
-
-	/** Called by future snapshot wiring; state remains here so delivery is deduplicated. */
-	void evaluate(String identity, boolean active, String subject, String body) {
-		var current = this.settings;
-		var category = identity.substring(0, identity.indexOf(':'));
-		if (!current.enabled() || !current.categories().contains(category)) return;
-		var now = System.currentTimeMillis(); var previous = this.activeEvents.get(identity);
-		if (active && (previous == null || now - previous >= current.reminderMinutes() * 60_000L)) {
-			this.activeEvents.put(identity, now); updateStatus(identity, true, now, "PENDING"); deliverAsync(identity, current, subject, body);
-		} else if (!active && previous != null) {
-			this.activeEvents.remove(identity);
-			updateStatus(identity, false, previous, "RECOVERED");
-			if (current.sendRecovery()) deliverAsync(identity, current, "Recovered: " + subject, body);
-		}
-	}
-
-	private void evaluateSnapshots() {
-		var now = System.currentTimeMillis();
-		for (var calculator : this.calculators) {
-			try {
-				var snapshot = calculator.latestSnapshot();
-				var unavailable = hasUnavailableData(snapshot, now);
-				var identity = "missing-stale-data:" + calculator.id();
-				evaluate(identity, unavailable, "BMS data unavailable for " + calculator.id(),
-						snapshot == null || now - snapshot.capturedAt() >= 60_000L ? "The latest BMS snapshot is missing or older than 60 seconds." : "A BMS cell reported partial or unavailable data.");
-				// Retained values in stale or partial snapshots are diagnostics, not fresh
-				// measurements. Keep any existing threshold event active until a complete
-				// snapshot can prove recovery, but do not create false threshold alerts.
-				if (snapshot != null && !unavailable) evaluateThresholds(calculator, snapshot);
-			} catch (Exception e) {
-				// A calculator disappearing or failing must never affect polling or other calculators.
-				LOG.debug("Skipping email evaluation for a BMS calculator: {}", safeError(e));
-			}
-		}
-	}
-	static boolean hasUnavailableData(io.openems.edge.bms.service.calculation.model.BmsCalculationSnapshot snapshot, long now) {
-		return snapshot == null || now - snapshot.capturedAt() >= 60_000L || snapshot.stringWarning() != null
-				|| snapshot.cells().values().stream().anyMatch(cell -> cell.availabilityWarning() != null);
-	}
-
-	private void evaluateThresholds(BmsStringCalculator calculator, io.openems.edge.bms.service.calculation.model.BmsCalculationSnapshot snapshot) throws java.sql.SQLException {
-		var matcher = java.util.regex.Pattern.compile("str(\\d+)").matcher(calculator.id());
-		if (!matcher.find()) return;
-		var definition = this.strings.findByIndex(Integer.parseInt(matcher.group(1))).orElse(null);
-		if (definition == null) return;
-		for (var cell : snapshot.cells().values()) {
-			evaluate(thresholdIdentity("high-resistance", definition.stringKey(), cell.cellId()), above(cell.internalResistance(), definition.highResistanceThreshold()), "High internal resistance on " + definition.displayName(), "Cell " + cell.cellId() + " exceeded its configured internal-resistance threshold.");
-			evaluate(thresholdIdentity("high-temperature", definition.stringKey(), cell.cellId()), above(cell.temperature(), definition.highTemperatureThreshold()), "High temperature on " + definition.displayName(), "Cell " + cell.cellId() + " exceeded its configured temperature threshold.");
-			evaluate(thresholdIdentity("low-voltage", definition.stringKey(), cell.cellId()), below(cell.voltage(), definition.lowVoltageThreshold()), "Low voltage on " + definition.displayName(), "Cell " + cell.cellId() + " fell below its configured voltage threshold.");
-			evaluate(thresholdIdentity("high-voltage", definition.stringKey(), cell.cellId()), above(cell.voltage(), definition.highVoltageThreshold()), "High voltage on " + definition.displayName(), "Cell " + cell.cellId() + " exceeded its configured voltage threshold.");
-		}
-	}
-	static String thresholdIdentity(String category, String stringKey, int cellId) { return category + ":" + stringKey + ":cell" + cellId; }
-	private static boolean above(Number value, double threshold) { return value != null && threshold > 0 && value.doubleValue() > threshold; }
-	private static boolean below(Number value, double threshold) { return value != null && threshold > 0 && value.doubleValue() < threshold; }
-
-	private void deliverAsync(String identity, Settings current, String subject, String body) {
-		new Thread(() -> deliver(identity, current, subject, body), "maxiems-email-alert").start();
-	}
-
-	/** Kept synchronous for deterministic testing; callers use {@link #deliverAsync}. */
-	void deliver(String identity, Settings current, String subject, String body) {
-		try { this.transport.send(current, this.password, subject, body); updateStatus(identity, this.activeEvents.containsKey(identity), this.activeEvents.getOrDefault(identity, 0L), "SENT"); }
-		catch (Exception e) { updateStatus(identity, this.activeEvents.containsKey(identity), this.activeEvents.getOrDefault(identity, 0L), "FAILED"); LOG.warn("Email alert delivery failed: {}", safeError(e)); }
-	}
-
-	private void reloadDeliveryState() {
-		try {
-			for (var status : this.events.list()) {
-				this.deliveryStatus.put(status.eventKey(), status);
-				if (status.active() && status.lastSentAt() > 0) this.activeEvents.put(status.eventKey(), status.lastSentAt());
-			}
-		} catch (Exception e) { LOG.warn("Unable to load email delivery state: {}", safeError(e)); }
-	}
-
-	private void updateStatus(String eventKey, boolean active, long lastSentAt, String result) {
-		var status = new DeliveryStatus(eventKey, active, lastSentAt, result, System.currentTimeMillis());
-		this.deliveryStatus.put(eventKey, status);
-		try { this.events.save(status); } catch (Exception e) { LOG.warn("Unable to persist email delivery state: {}", safeError(e)); }
-	}
+    @Override public List<DeliveryStatus> getDeliveryStatus() {
+        try { return new AlarmEmailStore(this.database).statuses(); }
+        catch(java.sql.SQLException error) { throw new IllegalStateException("Email delivery status unavailable",error); }
+    }
+    private void processCommittedAlarms() {
+        if (!this.database.isAvailable()) return;
+        var current = this.settings;
+        var store = new AlarmEmailStore(this.database);
+        try {
+            store.enqueue(current, java.time.Instant.now());
+            if (!current.enabled()) return;
+            for (int count=0;count<20;count++) {
+                var delivery=store.claim(java.time.Instant.now()); if(delivery==null)break;
+                boolean success=false;
+                try {
+                    var recipientSettings = new Settings(current.enabled(),current.host(),current.port(),current.security(),
+                            current.username(),current.passwordConfigured(),current.senderAddress(),current.senderName(),
+                            List.of(delivery.recipient()),current.categories(),current.sendRecovery(),current.reminderMinutes());
+                    this.transport.send(recipientSettings,this.password,"BMS " + delivery.kind() + ": " + delivery.alarm(),
+                            "String: " + delivery.stringKey() + "\nCell: " + delivery.cellIndex()
+                            + "\nObserved: " + delivery.observedValue() + " " + delivery.unit() + "\nThreshold: " + delivery.thresholdValue()+" "+delivery.unit()
+                            + "\nReason: " + delivery.reason()); success=true;
+                } catch(Exception error) { LOG.warn("Alarm email delivery failed: {}",safeError(error)); }
+                store.complete(delivery,success,java.time.Instant.now());
+            }
+        } catch(Exception error) { LOG.warn("Unable to process committed alarm email queue: {}",safeError(error)); }
+    }
 
 	private void reload() {
 		try {
@@ -222,7 +151,12 @@ public class EmailAlertServiceImpl implements EmailAlertService {
 	}
 
 	private static Settings defaults() { return new Settings(false, "", 25, "plain", "", false, "", "", List.of(), List.of(), true, 60); }
-	static Settings view(Settings value, String secret) { return new Settings(value.enabled(), value.host(), value.port(), value.security(), value.username(), !secret.isEmpty(), value.senderAddress(), value.senderName(), List.copyOf(value.recipients()), List.copyOf(value.categories()), value.sendRecovery(), value.reminderMinutes()); }
+	static Settings view(Settings value, String secret) { return new Settings(value.enabled(), value.host(), value.port(), value.security(), value.username(), !secret.isEmpty(), value.senderAddress(), value.senderName(), List.copyOf(value.recipients()), canonicalCategories(value.categories()), value.sendRecovery(), value.reminderMinutes()); }
+    private static List<String> canonicalCategories(List<String> categories) {
+        return java.util.Arrays.stream(io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot.Alarm.values())
+                .map(Enum::name).filter(alarm -> AlarmEmailStore.selected(categories,alarm)).toList();
+    }
+
 	static void validate(Settings value, String password) {
 		if (!host(value.host())) throw new IllegalArgumentException("SMTP host is invalid");
 		if (value.port() < 1 || value.port() > 65535) throw new IllegalArgumentException("SMTP port must be between 1 and 65535");

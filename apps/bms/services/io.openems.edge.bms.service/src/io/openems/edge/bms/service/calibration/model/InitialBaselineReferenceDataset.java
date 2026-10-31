@@ -16,7 +16,7 @@ public record InitialBaselineReferenceDataset(long calibrationEventId, UUID stri
 		int cellCount, double ratedCapacityAh, Instant completedAt, Instant approvedAt, UUID approvedBy,
 		CurveVersion curve, PersistedSnapshot recoveryFloatSnapshot, PersistedSnapshot vocSnapshot,
 		Map<String, Evidence> evidence, List<CellCutoff> cellCutoffs, List<CurvePoint> curvePoints,
-		Map<Integer, CellCapacityReference> cellCapacityReferences) {
+		Map<Integer, CellCapacityReference> cellCapacityReferences, Instant selectedAt) {
 
 	public InitialBaselineReferenceDataset {
 		evidence = Map.copyOf(evidence);
@@ -35,6 +35,22 @@ public record InitialBaselineReferenceDataset(long calibrationEventId, UUID stri
 				curve, recoveryFloatSnapshot, vocSnapshot, evidence, cellCutoffs, curvePoints, null);
 	}
 
+
+	public InitialBaselineReferenceDataset(long calibrationEventId, UUID stringId, String stringKey,
+			int cellCount, double ratedCapacityAh, Instant completedAt, Instant approvedAt, UUID approvedBy,
+			CurveVersion curve, PersistedSnapshot recoveryFloatSnapshot, PersistedSnapshot vocSnapshot,
+			Map<String, Evidence> evidence, List<CellCutoff> cellCutoffs, List<CurvePoint> curvePoints,
+			Map<Integer, CellCapacityReference> cellCapacityReferences) {
+		this(calibrationEventId, stringId, stringKey, cellCount, ratedCapacityAh, completedAt, approvedAt, approvedBy,
+				curve, recoveryFloatSnapshot, vocSnapshot, evidence, cellCutoffs, curvePoints, cellCapacityReferences, null);
+	}
+
+	public io.openems.edge.bms.service.calculation.model.SocEstimatorCheckpoint.BaselineSelection selection() {
+		return this.curve == null || this.selectedAt == null ? null
+				: new io.openems.edge.bms.service.calculation.model.SocEstimatorCheckpoint.BaselineSelection(
+						this.calibrationEventId, this.curve.calibrationProcessId(), this.curve.processAttemptNumber(), this.selectedAt);
+	}
+
 	private static Map<Integer, CellCapacityReference> capacityReferences(List<CellCutoff> cutoffs) {
 		var result = new LinkedHashMap<Integer, CellCapacityReference>();
 		for (var cutoff : cutoffs) {
@@ -48,10 +64,11 @@ public record InitialBaselineReferenceDataset(long calibrationEventId, UUID stri
 		return Map.copyOf(result);
 	}
 
-	public record CurveVersion(long id, long calibrationProcessId, int processAttemptNumber,
-			int schemaVersion, double capacityReferenceAh,
-			double stringSafeUsableCapacityAh, double allCellsEndpointAh, int cellCount, int pointCount,
-			String contentHash, Instant publishedAt) {
+	public record CurveVersion(long calibrationProcessId,int processAttemptNumber,int schemaVersion,double capacityReferenceAh,
+			double stringSafeUsableCapacityAh,double allCellsEndpointAh,int cellCount,int pointCount,Instant publishedAt) {
+		/** Source compatibility only: retired trace values are discarded, never retained. */
+		public CurveVersion(long ignoredId,long processId,int attempt,int schemaVersion,double basis,double safe,double all,
+				int cellCount,int pointCount,String ignoredHash,Instant publishedAt){this(processId,attempt,schemaVersion,basis,safe,all,cellCount,pointCount,publishedAt);}
 	}
 
 	public record PersistedSnapshot(long sampleId, long processId, int processAttemptNumber,

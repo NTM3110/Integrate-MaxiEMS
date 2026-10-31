@@ -221,7 +221,7 @@ public class CalibrationJsonApi implements JsonApi {
 			var offset = optionalInt(params, "offset");
 			var limit = optionalInt(params, "limit");
 			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), curvePointPage(this.service.curvePoints(
-					requiredLong(params, "calibrationEventId"), optionalLong(params, "curveVersionId"),
+					requiredLong(params, "calibrationEventId"), optionalLong(params, "calibrationProcessId"),optionalInt(params,"processAttemptNumber"),
 					optionalInt(params, "cellIndex"), offset == null ? 0 : offset, limit == null ? 500 : limit,
 					principal)));
 		});
@@ -383,7 +383,6 @@ public class CalibrationJsonApi implements JsonApi {
 	static JsonObject detail(EventDetail value) {
 		var json = summary(value.event());
 		json.add("configuration", configuration(value.configuration()));
-		add(json, "referenceCalibrationEventId", value.referenceCalibrationEventId());
 		json.add("blockers", strings(value.blockers()));
 		json.add("missingEvidence", strings(value.missingEvidence()));
 		var stages = new JsonArray();
@@ -402,7 +401,6 @@ public class CalibrationJsonApi implements JsonApi {
 
 	private static JsonObject referenceCurve(ReferenceCurve value) {
 		var json = new JsonObject();
-		json.addProperty("curveVersionId", value.curveVersionId());
 		json.addProperty("calibrationEventId", value.calibrationEventId());
 		json.addProperty("stringId", value.stringId().toString());
 		json.addProperty("calibrationStageId", value.calibrationStageId());
@@ -414,8 +412,8 @@ public class CalibrationJsonApi implements JsonApi {
 		json.addProperty("allCellsEndpointAh", value.allCellsEndpointAh());
 		json.addProperty("cellCount", value.cellCount());
 		json.addProperty("pointCount", value.pointCount());
-		json.addProperty("contentHash", value.contentHash());
 		add(json, "publishedAt", value.publishedAt());
+		add(json,"selectedAt",value.selectedAt());
 		json.addProperty("activeBaseline", value.activeBaseline());
 		return json;
 	}
@@ -434,7 +432,6 @@ public class CalibrationJsonApi implements JsonApi {
 
 	private static JsonObject curvePoint(CurvePoint value) {
 		var json = new JsonObject();
-		json.addProperty("curveVersionId", value.curveVersionId());
 		json.addProperty("cellIndex", value.cellIndex());
 		json.addProperty("pointOrder", value.pointOrder());
 		json.addProperty("calibrationSampleId", value.calibrationSampleId());
@@ -506,6 +503,8 @@ public class CalibrationJsonApi implements JsonApi {
 		json.addProperty("safetyFloorVoltagePerCell", value.safetyFloorVoltagePerCell());
 		json.addProperty("floatVoltagePerCell", value.floatVoltagePerCell());
 		json.addProperty("boostVoltagePerCell", value.boostVoltagePerCell());
+		add(json, "floatVoltageTolerancePerCellV", value.floatVoltageTolerancePerCellV());
+		add(json, "boostVoltageTolerancePerCellV", value.boostVoltageTolerancePerCellV());
 		json.addProperty("currentDirection", value.currentDirection().name());
 		json.addProperty("mappingVersion", value.mappingVersion());
 		json.addProperty("floatTemperatureCoefficientMvPerCellC", value.floatTemperatureCoefficientMvPerCellC());
@@ -623,7 +622,6 @@ public class CalibrationJsonApi implements JsonApi {
 		json.add("data", copyOrNull(value.data()));
 		add(json, "generatedAt", value.generatedAt());
 		add(json, "generatedBy", value.generatedBy());
-		json.addProperty("contentHash", value.contentHash());
 		return json;
 	}
 

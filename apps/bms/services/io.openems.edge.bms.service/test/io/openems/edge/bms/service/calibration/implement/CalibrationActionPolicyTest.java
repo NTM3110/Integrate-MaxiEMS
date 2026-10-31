@@ -59,6 +59,21 @@ public class CalibrationActionPolicyTest {
 	}
 
 	@Test
+	public void telemetryBlockersNeverDisableFailureOrAbort() {
+		for (var blocker : List.of("CELL_DATA_INCOMPLETE", "SNAPSHOT_STALE", "CURRENT_MISSING")) {
+			var blocked = detail(EventStatus.BLOCKED, StageState.BLOCKED, blocker, List.of(blocker), List.of());
+			var actions = CalibrationActionPolicy.derive(blocked);
+			assertFalse(find(actions, ActionCode.COMPLETE_STAGE).enabled());
+			assertTrue(find(actions, ActionCode.FAIL_STAGE).enabled());
+			assertTrue(find(actions, ActionCode.ABORT_EVENT).enabled());
+			var failed = CalibrationActionPolicy.derive(detail(EventStatus.BLOCKED, StageState.FAILED, blocker,
+					List.of(blocker), List.of()));
+			assertEquals(1, failed.size());
+			assertTrue(find(failed, ActionCode.ABORT_EVENT).enabled());
+		}
+	}
+
+	@Test
 	public void unrelatedEventGapsDoNotBlockTheCurrentStage() {
 		var actions = CalibrationActionPolicy.derive(detail(EventStatus.ACTIVE, StageState.ACTIVE, null, List.of(),
 				List.of("RIPPLE_BEFORE_LOAD")));

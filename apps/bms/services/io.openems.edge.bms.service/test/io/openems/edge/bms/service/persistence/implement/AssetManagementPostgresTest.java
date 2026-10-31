@@ -6,7 +6,6 @@ import static org.junit.Assert.assertTrue;
 
 import java.sql.Connection;
 import java.sql.SQLException;
-import java.util.Set;
 import java.util.UUID;
 
 import org.junit.After;
@@ -37,8 +36,8 @@ public class AssetManagementPostgresTest {
 		try (var connection = this.source.getConnection(); var query = connection.createStatement();
 				var rows = query.executeQuery("SELECT current_database()")) {
 			rows.next();
-			Assume.assumeFalse(Set.of("maxiems", "demo", "postgres", "template0", "template1")
-					.contains(rows.getString(1).toLowerCase(java.util.Locale.ROOT)));
+			Assume.assumeTrue("Refusing to change a database outside the disposable bms_test_* namespace",
+					rows.getString(1).startsWith("bms_test_"));
 			this.disposable = true;
 		}
 		try (var connection = this.source.getConnection(); var statement = connection.createStatement()) {
@@ -130,9 +129,10 @@ public class AssetManagementPostgresTest {
 	}
 
 	@Test
-	public void migratesLegacyJsonOnceAndKeepsUnknownMetadata() throws Exception {
+	public void migratesKnownLegacyFieldsOnceAndRetiresJsonStorage() throws Exception {
 		var stringId = UUID.randomUUID();
 		var assetId = UUID.randomUUID();
+		createLegacyStorage();
 		try (var connection = this.source.getConnection();
 				var string = connection.prepareStatement("""
 					INSERT INTO bms.bms_string(id,string_index,string_key,display_name,cell_count)
@@ -154,7 +154,7 @@ public class AssetManagementPostgresTest {
 			asset.setObject(1, assetId);
 			asset.setObject(2, stringId);
 			asset.setString(3, "{\"dcLevel\":\"48V\",\"normalVoltage\":\"54.6\","
-					+ "\"commissioningDate\":\"2025-04-12\",\"unknownLegacy\":\"keep\"}");
+					+ "\"commissioningDate\":\"2025-04-12\"}");
 			asset.executeUpdate();
 		}
 		FeatureSchemaMigration.migrate(new Database(this.source));
@@ -164,105 +164,74 @@ public class AssetManagementPostgresTest {
 		assertEquals("54.6", profile.get("normalVoltage").getAsString());
 		assertEquals("2025-04-12", profile.get("commissioningDate").getAsString());
 		assertEquals(20, profile.size());
-		try (var connection = this.source.getConnection(); var statement = connection.prepareStatement(
-				"SELECT metadata->>'unknownLegacy',normal_voltage,jsonb_exists(metadata,'dcLevel'),jsonb_exists(metadata,'normalVoltage') FROM bms.asset WHERE id=?")) {
-			statement.setObject(1, assetId);
-			try (var rows = statement.executeQuery()) {
-				rows.next();
-				assertEquals("keep", rows.getString(1));
-				assertEquals("54.6", rows.getBigDecimal(2).toPlainString());
-				assertTrue(!rows.getBoolean(3));
-				assertTrue(!rows.getBoolean(4));
-			}
+		try(var connection=this.source.getConnection();var query=connection.prepareStatement("SELECT normal_voltage FROM bms.asset WHERE id=?")){
+			query.setObject(1,assetId);try(var row=query.executeQuery()){assertTrue(row.next());assertEquals("54.6",row.getBigDecimal(1).toPlainString());}
+			assertRetiredLegacyStorage(connection);
 		}
-		try (var connection = this.source.getConnection(); var statement = connection.createStatement();
-				var rows = statement.executeQuery("SELECT count(*) FROM bms.site_setting WHERE setting_key='asset_management.site_profile.v1'")) {
-			rows.next();
-			assertEquals(0, rows.getInt(1));
-		}
-		// A relational edit must win over the retained legacy setting on restart.
+
+		// Restart reads only the typed profile after successful cutover.
 		this.assets.save(site("New owner"), null, null, this.actor);
 		FeatureSchemaMigration.migrate(new Database(this.source));
 		assertEquals("New owner", this.assets.getSite().getAsJsonObject("profile").get("owner").getAsString());
-		// Clearing a value removes its old JSON key so a repeated migration cannot
-		// restore it. Unrecognized metadata remains preserved.
+		// Clearing a typed value cannot resurrect any retired JSON source on restart.
 		var cleared = device();
 		cleared.addProperty("dcLevel", "");
 		this.assets.save(site("New owner"), 1, cleared, this.actor);
 		FeatureSchemaMigration.migrate(new Database(this.source));
 		assertEquals("", this.assets.getString(1).getAsJsonObject("profile").get("dcLevel").getAsString());
-		try (var connection = this.source.getConnection(); var statement = connection.prepareStatement(
-				"SELECT metadata->>'unknownLegacy',jsonb_exists(metadata,'dcLevel') FROM bms.asset WHERE id=?")) {
-			statement.setObject(1, assetId);
-			try (var rows = statement.executeQuery()) {
-				rows.next();
-				assertEquals("keep", rows.getString(1));
-				assertTrue(!rows.getBoolean(2));
-			}
-		}
+		try(var connection=this.source.getConnection()){assertRetiredLegacyStorage(connection);}
+
 	}
 
 	@Test
-	public void migrationRetainsMalformedAndConflictingLegacyValues() throws Exception {
-		var stringId = UUID.randomUUID();
-		var assetId = UUID.randomUUID();
-		try (var connection = this.source.getConnection(); var statement = connection.createStatement()) {
-			statement.execute("INSERT INTO bms.site_setting(setting_key,setting_value) VALUES "
-					+ "('asset_management.site_profile.v1','{\"owner\":42}'::jsonb)");
+	public void malformedConflictingOrUnknownLegacyValuesBlockCutoverWithoutLosingSource() throws Exception {
+		var stringId=UUID.randomUUID();var assetId=UUID.randomUUID();createLegacyStorage();
+		try(var connection=this.source.getConnection();var statement=connection.createStatement()){
+			statement.execute("INSERT INTO bms.site_setting(setting_key,setting_value) VALUES ('asset_management.site_profile.v1','{\"owner\":42}'::jsonb)");
 		}
-		FeatureSchemaMigration.migrate(new Database(this.source));
+		assertThrows(SQLException.class,()->FeatureSchemaMigration.migrate(new Database(this.source)));
 		assertTrue(this.assets.getSite().get("profile").isJsonNull());
-		try (var connection = this.source.getConnection(); var statement = connection.createStatement();
-				var rows = statement.executeQuery("SELECT setting_value->>'owner' FROM bms.site_setting "
-						+ "WHERE setting_key='asset_management.site_profile.v1'")) {
-			rows.next();
-			assertEquals("42", rows.getString(1));
+		try(var connection=this.source.getConnection();var statement=connection.createStatement();var row=statement.executeQuery("SELECT setting_value->>'owner' FROM bms.site_setting WHERE setting_key='asset_management.site_profile.v1'")){
+			assertTrue(row.next());assertEquals("42",row.getString(1));
 		}
-		try (var connection = this.source.getConnection();
-				var string = connection.prepareStatement("""
-					INSERT INTO bms.bms_string(id,string_index,string_key,display_name,cell_count)
-					VALUES (?,1,'str1','String 1',2)
-					""");
-				var asset = connection.prepareStatement("""
-					INSERT INTO bms.asset(id,string_id,asset_type,dc_level,metadata)
-					VALUES (?,?,'BMS_STRING_PROFILE','new',CAST(? AS jsonb))
-					""")) {
-			string.setObject(1, stringId);
-			string.executeUpdate();
-			asset.setObject(1, assetId);
-			asset.setObject(2, stringId);
-			asset.setString(3, "{\"dcLevel\":\"old\",\"normalVoltage\":\"bad\","
-					+ "\"currentLimit\":\"12.50\",\"unknownLegacy\":{\"keep\":true}}");
-			asset.executeUpdate();
+		try(var connection=this.source.getConnection();var string=connection.prepareStatement("INSERT INTO bms.bms_string(id,string_index,string_key,display_name,cell_count) VALUES(?,1,'str1','String1',2)");
+				var asset=connection.prepareStatement("INSERT INTO bms.asset(id,string_id,asset_type,dc_level,metadata) VALUES(?,?,'BMS_STRING_PROFILE','new',?::jsonb)")){
+			string.setObject(1,stringId);string.executeUpdate();asset.setObject(1,assetId);asset.setObject(2,stringId);
+			asset.setString(3,"{\"dcLevel\":\"old\",\"normalVoltage\":\"bad\",\"currentLimit\":\"12.50\",\"unknownLegacy\":{\"keep\":true}}");asset.executeUpdate();
 		}
-		this.assets.save(site("Relational owner"), null, null, this.actor);
-		try (var connection = this.source.getConnection(); var statement = connection.createStatement()) {
-			statement.execute("UPDATE bms.site_setting SET setting_value='{\"owner\":\"Legacy owner\"}'::jsonb "
-					+ "WHERE setting_key='asset_management.site_profile.v1'");
+		this.assets.save(site("Relational owner"),null,null,this.actor);
+		try(var connection=this.source.getConnection();var statement=connection.createStatement()){
+			statement.execute("UPDATE bms.site_setting SET setting_value='{\"owner\":\"Legacy owner\"}'::jsonb WHERE setting_key='asset_management.site_profile.v1'");
 		}
-		FeatureSchemaMigration.migrate(new Database(this.source));
-		FeatureSchemaMigration.migrate(new Database(this.source));
-		assertEquals("Relational owner", this.assets.getSite().getAsJsonObject("profile").get("owner").getAsString());
-		assertEquals("new", this.assets.getString(1).getAsJsonObject("profile").get("dcLevel").getAsString());
-		assertEquals("12.50", this.assets.getString(1).getAsJsonObject("profile").get("currentLimit").getAsString());
-		try (var connection = this.source.getConnection(); var statement = connection.prepareStatement("""
-				SELECT metadata->>'dcLevel',metadata->>'normalVoltage',metadata->'unknownLegacy',
-					jsonb_exists(metadata,'currentLimit') FROM bms.asset WHERE id=?
-				""")) {
-			statement.setObject(1, assetId);
-			try (var rows = statement.executeQuery()) {
-				rows.next();
-				assertEquals("old", rows.getString(1));
-				assertEquals("bad", rows.getString(2));
-				assertEquals("{\"keep\": true}", rows.getString(3));
-				assertTrue(!rows.getBoolean(4));
+		assertThrows(SQLException.class,()->FeatureSchemaMigration.migrate(new Database(this.source)));
+		assertEquals("Relational owner",this.assets.getSite().getAsJsonObject("profile").get("owner").getAsString());
+		assertEquals("new",this.assets.getString(1).getAsJsonObject("profile").get("dcLevel").getAsString());
+		try(var connection=this.source.getConnection();var query=connection.prepareStatement("SELECT metadata->>'dcLevel',metadata->>'normalVoltage',metadata->'unknownLegacy',current_limit FROM bms.asset WHERE id=?")){
+			query.setObject(1,assetId);try(var row=query.executeQuery()){
+				assertTrue(row.next());assertEquals("old",row.getString(1));assertEquals("bad",row.getString(2));assertEquals("{\"keep\": true}",row.getString(3));
+				assertTrue("Partial typed changes must roll back with unmapped legacy data",row.getObject(4)==null);
 			}
 		}
-		try (var connection = this.source.getConnection(); var statement = connection.createStatement();
-				var rows = statement.executeQuery("SELECT setting_value->>'owner' FROM bms.site_setting "
-						+ "WHERE setting_key='asset_management.site_profile.v1'")) {
-			rows.next();
-			assertEquals("Legacy owner", rows.getString(1));
+		// Unknown metadata alone is also a blocking error; it is never discarded to finish migration.
+		try(var connection=this.source.getConnection();var statement=connection.createStatement()){
+			statement.execute("DELETE FROM bms.site_setting");
+			try(var update=connection.prepareStatement("UPDATE bms.asset SET metadata='{\"unknownLegacy\":{\"keep\":true}}'::jsonb WHERE id=?")){update.setObject(1,assetId);update.executeUpdate();}
+		}
+		assertThrows(SQLException.class,()->FeatureSchemaMigration.migrate(new Database(this.source)));
+		try(var connection=this.source.getConnection();var query=connection.prepareStatement("SELECT metadata->'unknownLegacy' FROM bms.asset WHERE id=?")){
+			query.setObject(1,assetId);try(var row=query.executeQuery()){assertTrue(row.next());assertEquals("{\"keep\": true}",row.getString(1));}
+		}
+	}
+
+	private void createLegacyStorage()throws SQLException{
+		try(var connection=this.source.getConnection();var statement=connection.createStatement()){
+			statement.execute("CREATE TABLE bms.site_setting(setting_key VARCHAR(120) PRIMARY KEY,setting_value JSONB NOT NULL,updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),updated_by UUID REFERENCES bms.auth_user(id))");
+			statement.execute("ALTER TABLE bms.asset ADD COLUMN metadata JSONB NOT NULL DEFAULT '{}'::jsonb");
+		}
+	}
+	private static void assertRetiredLegacyStorage(Connection connection)throws SQLException{
+		try(var statement=connection.createStatement();var row=statement.executeQuery("SELECT to_regclass('bms.site_setting') IS NULL,NOT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='bms' AND table_name='asset' AND column_name='metadata')")){
+			assertTrue(row.next());assertTrue(row.getBoolean(1));assertTrue(row.getBoolean(2));
 		}
 	}
 

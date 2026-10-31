@@ -17,7 +17,17 @@ public final class BmsStringModels {
 			double ratedCapacity, double cutoffVoltage, double floatVoltage, double boostVoltage, double rNew,
 			double highResistanceThreshold, double highTemperatureThreshold, double lowVoltageThreshold,
 			double highVoltageThreshold, String bridgeId, int startTaUnitId, SocCheckpointPolicy socCheckpointPolicy,
-			DischargeCurrentDirection dischargeCurrentDirection) {
+			DischargeCurrentDirection dischargeCurrentDirection, double floatVoltageToleranceV, double boostVoltageToleranceV) {
+		public Definition(int stringIndex, String stringName, int cellQty, String cellBrand, String cellModel,
+				double ratedCapacity, double cutoffVoltage, double floatVoltage, double boostVoltage, double rNew,
+				double highResistanceThreshold, double highTemperatureThreshold, double lowVoltageThreshold,
+				double highVoltageThreshold, String bridgeId, int startTaUnitId, SocCheckpointPolicy socCheckpointPolicy,
+				DischargeCurrentDirection dischargeCurrentDirection) {
+			this(stringIndex,stringName,cellQty,cellBrand,cellModel,ratedCapacity,cutoffVoltage,floatVoltage,
+				boostVoltage,rNew,highResistanceThreshold,highTemperatureThreshold,lowVoltageThreshold,
+				highVoltageThreshold,bridgeId,startTaUnitId,socCheckpointPolicy,dischargeCurrentDirection,0.10,0.10);
+		}
+
 		public Definition(int stringIndex, String stringName, int cellQty, String cellBrand, String cellModel,
 				double ratedCapacity, double cutoffVoltage, double floatVoltage, double boostVoltage, double rNew,
 				double highResistanceThreshold, double highTemperatureThreshold, double lowVoltageThreshold,
@@ -40,7 +50,7 @@ public final class BmsStringModels {
 		public Definition withCurrentDirection(DischargeCurrentDirection direction) {
 			return new Definition(stringIndex, stringName, cellQty, cellBrand, cellModel, ratedCapacity,
 					cutoffVoltage, floatVoltage, boostVoltage, rNew, highResistanceThreshold, highTemperatureThreshold,
-					lowVoltageThreshold, highVoltageThreshold, bridgeId, startTaUnitId, socCheckpointPolicy, direction);
+					lowVoltageThreshold, highVoltageThreshold, bridgeId, startTaUnitId, socCheckpointPolicy, direction, floatVoltageToleranceV, boostVoltageToleranceV);
 		}
 
 		public Definition {

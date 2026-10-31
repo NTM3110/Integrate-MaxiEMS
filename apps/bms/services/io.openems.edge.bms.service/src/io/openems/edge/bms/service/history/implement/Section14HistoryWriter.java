@@ -1,0 +1,47 @@
+package io.openems.edge.bms.service.history.implement;
+
+import java.sql.SQLException;
+import java.time.Instant;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import org.osgi.service.component.annotations.Activate;
+import org.osgi.service.component.annotations.Component;
+import org.osgi.service.component.annotations.Deactivate;
+import org.osgi.service.component.annotations.Reference;
+import org.osgi.service.component.annotations.ReferenceCardinality;
+import org.osgi.service.component.annotations.ReferencePolicy;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import io.openems.edge.bms.service.history.contracts.Section14HistoryService;
+import io.openems.edge.bms.service.history.implement.persistence.Section14Store;
+import io.openems.edge.bms.service.monitoring.contracts.BmsMonitoringSnapshotProvider;
+import io.openems.edge.bms.service.persistence.implement.BmsDatabase;
+
+/** Isolated worker evaluates section-14 reasons; it does not append on every poll. */
+@Component(name="Bms.Monitoring.Section14",service=Section14HistoryService.class,immediate=true)
+public final class Section14HistoryWriter implements Section14HistoryService {
+	private static final Logger LOG=LoggerFactory.getLogger(Section14HistoryWriter.class);
+	@Reference private BmsDatabase database;
+	private final CopyOnWriteArrayList<BmsMonitoringSnapshotProvider> providers=new CopyOnWriteArrayList<>();
+	private ScheduledExecutorService executor;
+	@Reference(service=BmsMonitoringSnapshotProvider.class,cardinality=ReferenceCardinality.MULTIPLE,policy=ReferencePolicy.DYNAMIC)
+	protected void addMonitoringProvider(BmsMonitoringSnapshotProvider provider){this.providers.addIfAbsent(provider);}
+	protected void removeMonitoringProvider(BmsMonitoringSnapshotProvider provider){this.providers.remove(provider);}
+	@Activate protected void activate(){
+		this.executor=Executors.newSingleThreadScheduledExecutor(r->{var t=new Thread(r,"bms-section14-writer");t.setDaemon(true);return t;});
+		this.executor.scheduleWithFixedDelay(this::poll,0,5,TimeUnit.SECONDS);
+	}
+	@Deactivate protected void deactivate(){if(this.executor!=null)this.executor.shutdownNow();}
+	private void poll(){
+		if(!this.database.isAvailable())return;
+		var store=new Section14Store(this.database);
+		for(var provider:this.providers)try{
+			var frame=provider.latestFrame();if(frame==null||!provider.stringKey().equals(frame.stringKey()))continue;
+			store.persist(frame,provider.currentDeadbandA(),provider.snapshotFreshnessSeconds(),Instant.now());
+		}catch(Exception error){LOG.warn("Section14 persistence unavailable for [{}]",provider.stringKey(),error);}
+	}
+	@Override public Page list(Filter filter)throws SQLException{return new Section14Store(this.database).list(filter);}
+	@Override public Detail get(long id)throws SQLException{return new Section14Store(this.database).get(id);}
+}

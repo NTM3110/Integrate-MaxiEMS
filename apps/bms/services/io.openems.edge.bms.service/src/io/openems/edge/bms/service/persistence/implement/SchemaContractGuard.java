@@ -1,0 +1,80 @@
+package io.openems.edge.bms.service.persistence.implement;
+
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.util.List;
+
+/** Final migration checks run before the feature transaction can commit. */
+final class SchemaContractGuard {
+	private SchemaContractGuard() { }
+
+	static void requireSupportedVersion(Connection connection) throws SQLException {
+		try(var query=connection.prepareStatement("SELECT max(version) FROM bms.schema_version");var row=query.executeQuery()) {
+			if(row.next() && row.getInt(1)>14)throw new SQLException("Installed BMS schema is newer than this backend; refusing downgrade","55000");
+		}
+	}
+
+	static void retireUnusedTables(Connection connection) throws SQLException {
+		for(var table:List.of("string_operation","soh_schedule","latest_value","measurement_raw","measurement_hourly")) {
+			boolean exists;
+			try(var query=connection.prepareStatement("SELECT to_regclass(?)")) {
+				query.setString(1,"bms."+table);try(var row=query.executeQuery()){row.next();exists=row.getString(1)!=null;}
+			}
+			if(!exists)continue;
+			try(var query=connection.prepareStatement("SELECT EXISTS(SELECT 1 FROM bms."+table+")");var row=query.executeQuery()) {
+				row.next();if(row.getBoolean(1))throw new SQLException("Retired table contains unclassified records: bms."+table,"22023");
+			}
+			try(var sql=connection.createStatement()){sql.execute("DROP TABLE bms."+table);}
+		}
+	}
+
+	static void retireLegacyStringThreshold(Connection connection)throws SQLException {
+		boolean exists;
+		try(var q=connection.prepareStatement("SELECT to_regclass('bms.string_threshold')");var row=q.executeQuery()){row.next();exists=row.getString(1)!=null;}
+		if(!exists)return;
+		try(var sql=connection.createStatement()) {
+			for(var column:List.of("low_voltage","high_voltage","high_temperature","high_resistance"))
+				if(TypedNonCalibrationMigration.columnExists(connection,"string_threshold",column))
+					try(var q=connection.prepareStatement("SELECT 1 FROM bms.string_threshold WHERE COALESCE("+column+",0)<>0 LIMIT 1");var row=q.executeQuery()) {
+						if(row.next())throw new SQLException("Legacy absolute alarm thresholds require explicit mapping to the new alarm policy","22023");
+					}
+			if(TypedNonCalibrationMigration.columnExists(connection,"string_threshold","rated_resistance_uohm")) {
+				try(var q=connection.prepareStatement("SELECT 1 FROM bms.string_threshold legacy JOIN bms.bms_string current ON current.id=legacy.string_id WHERE legacy.rated_resistance_uohm<0 OR legacy.rated_resistance_uohm::text IN ('NaN','Infinity','-Infinity') OR (legacy.rated_resistance_uohm>0 AND current.rated_resistance_uohm>0 AND legacy.rated_resistance_uohm<>current.rated_resistance_uohm) LIMIT 1");var row=q.executeQuery()) {
+					if(row.next())throw new SQLException("Conflicting legacy R_NEW blocks threshold retirement","22023");
+				}
+				sql.execute("UPDATE bms.bms_string current SET rated_resistance_uohm=legacy.rated_resistance_uohm FROM bms.string_threshold legacy WHERE current.id=legacy.string_id AND legacy.rated_resistance_uohm>0 AND (current.rated_resistance_uohm IS NULL OR current.rated_resistance_uohm=0)");
+			}
+			sql.execute("DROP TABLE bms.string_threshold");
+		}
+	}
+
+	static void assertTypedStorage(Connection connection) throws SQLException {
+		try(var query=connection.prepareStatement("""
+			WITH RECURSIVE reachable(relation_name,column_name,type_oid,visited) AS (
+			 SELECT relation.relname,attribute.attname,attribute.atttypid,ARRAY[attribute.atttypid]
+			 FROM pg_class relation JOIN pg_namespace ns ON ns.oid=relation.relnamespace
+			 JOIN pg_attribute attribute ON attribute.attrelid=relation.oid AND attribute.attnum>0 AND NOT attribute.attisdropped
+			 WHERE ns.nspname='bms' AND relation.relkind IN ('r','p')
+			 UNION ALL
+			 SELECT parent.relation_name,parent.column_name,edge.type_oid,parent.visited||edge.type_oid
+			 FROM reachable parent JOIN pg_type datatype ON datatype.oid=parent.type_oid
+			 CROSS JOIN LATERAL (
+			  SELECT datatype.typbasetype AS type_oid WHERE datatype.typbasetype<>0
+			  UNION SELECT datatype.typelem WHERE datatype.typelem<>0
+			  UNION SELECT child.atttypid FROM pg_attribute child WHERE child.attrelid=datatype.typrelid AND child.attnum>0 AND NOT child.attisdropped
+			 ) edge WHERE NOT edge.type_oid=ANY(parent.visited)
+			)
+			SELECT DISTINCT relation_name,column_name FROM reachable JOIN pg_type datatype ON datatype.oid=reachable.type_oid
+			WHERE datatype.typname IN ('json','jsonb') ORDER BY relation_name,column_name
+			""");var row=query.executeQuery()) {
+			if(row.next())throw new SQLException("Unmigrated JSON storage remains: bms."+row.getString(1)+"."+row.getString(2),"55000");
+		}
+		try(var query=connection.prepareStatement("""
+			SELECT table_name,column_name FROM information_schema.columns WHERE table_schema='bms'
+			AND (table_name,column_name) IN (('calibration_process_runtime','quality_signature'),('calibration_event','final_result'),
+			 ('calibration_stage','properties'),('calibration_process','properties'),('calibration_report','report_data'))
+			""");var row=query.executeQuery()) {
+			if(row.next())throw new SQLException("Unmigrated document field remains: bms."+row.getString(1)+"."+row.getString(2),"55000");
+		}
+	}
+}

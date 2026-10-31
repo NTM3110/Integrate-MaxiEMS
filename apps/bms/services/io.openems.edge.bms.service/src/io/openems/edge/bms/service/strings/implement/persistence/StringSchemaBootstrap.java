@@ -37,14 +37,7 @@ public class StringSchemaBootstrap {
 				statement.execute("ALTER TABLE bms.bms_string ADD COLUMN IF NOT EXISTS float_voltage NUMERIC");
 				statement.execute("ALTER TABLE bms.bms_string ADD COLUMN IF NOT EXISTS boost_voltage NUMERIC");
 				statement.execute("ALTER TABLE bms.bms_string ADD COLUMN IF NOT EXISTS rated_resistance_uohm NUMERIC");
-				statement.execute("""
-						CREATE TABLE IF NOT EXISTS bms.string_threshold (
-							string_id UUID PRIMARY KEY REFERENCES bms.bms_string(id) ON DELETE CASCADE,
-							low_voltage NUMERIC, high_voltage NUMERIC, high_temperature NUMERIC,
-							high_resistance NUMERIC, rated_resistance_uohm NUMERIC,
-							updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
-						)
-						""");
+
 				statement.execute("INSERT INTO bms.schema_version(version) VALUES (3) ON CONFLICT DO NOTHING");
 				connection.commit();
 			} catch (SQLException e) {

@@ -100,7 +100,7 @@ public class BmsMonitoringJsonApiTest {
 		assertEquals(12_000L, cell.get("ageMs").getAsLong());
 		assertEquals(17, json.getAsJsonObject("measurements").size());
 		assertEquals(2, json.getAsJsonArray("activeAlarms").size());
-		assertEquals(42, json.getAsJsonObject("reference").get("calibrationEventId").getAsLong());
+		assertFalse(json.has("reference"));
 		assertEquals("DISCHARGING", json.getAsJsonObject("operatingMode").get("mode").getAsString());
 	}
 
@@ -124,8 +124,7 @@ public class BmsMonitoringJsonApiTest {
 				source.publicationRevision(), source.alarmEvaluations(), soc, soh);
 		var json = BmsMonitoringJsonApi.frame(enriched);
 		assertEquals("COULOMB_COUNT", json.getAsJsonObject("socEstimator").get("method").getAsString());
-		assertEquals(42, json.getAsJsonObject("sohEstimator").getAsJsonObject("reference")
-				.get("calibrationEventId").getAsLong());
+		assertFalse(json.getAsJsonObject("sohEstimator").has("reference"));
 		assertEquals("AUTHORITATIVE", json.getAsJsonArray("cells").get(0).getAsJsonObject()
 				.getAsJsonObject("sohEstimator").get("quality").getAsString());
 	}
@@ -201,7 +200,7 @@ public class BmsMonitoringJsonApiTest {
 		var result = invoke(api, BmsMonitoringJsonApi.LIST_ALARMS, params);
 		var alarm = result.getAsJsonArray("alarms").get(0).getAsJsonObject();
 		assertEquals("CELL:7", alarm.get("subjectKey").getAsString());
-		assertEquals(42, alarm.getAsJsonObject("reference").get("calibrationEventId").getAsLong());
+		assertFalse(alarm.has("reference"));
 		assertEquals("RAISED", alarm.getAsJsonArray("transitions").get(0).getAsJsonObject()
 				.get("type").getAsString());
 	}

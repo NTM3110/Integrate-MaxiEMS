@@ -24,6 +24,38 @@ import io.openems.edge.bms.service.modbus.model.IpLiteral;
 public class BmsModbusServerServiceImplTest {
 
 	@Test
+	public void stateListsOnlyConfiguredManagedPorts() throws Exception {
+		var state = fixture(0, 1).service.get();
+		assertEquals(java.util.List.of("modbus0", "modbus1"), state.ports().stream().map(port -> port.id()).toList());
+	}
+
+	@Test
+	public void stateStillRejectsDuplicateConfiguredPortIds() throws Exception {
+		var error = assertThrows(IllegalStateException.class, () -> fixture(0, 0).service.get());
+		assertTrue(error.getMessage().contains("exactly one managed serial bridge modbus0"));
+	}
+
+	@Test
+	public void duplicatePortValidationDoesNotCreateServerConfiguration() throws Exception {
+		var fixture = fixture(0, 0);
+		when(fixture.admin.listConfigurations("(" + ConfigurationAdmin.SERVICE_FACTORYPID + "="
+				+ BmsModbusServerServiceImpl.SERVER_FACTORY + ")")).thenReturn(null);
+		assertThrows(IllegalStateException.class,
+				() -> fixture.service.update(true, Transport.TCP, 1, "0.0.0.0", 1502, ""));
+		org.mockito.Mockito.verify(fixture.admin, org.mockito.Mockito.never()).createFactoryConfiguration(any(), any());
+	}
+
+	@Test
+	public void selectingMissingSerialPortFailsAndRestoresPreviousServerState() throws Exception {
+		var service = fixture(0, 1).service;
+		var before = service.get();
+		var error = assertThrows(IllegalStateException.class,
+				() -> service.update(true, Transport.SERIAL_RTU, 1, "0.0.0.0", 1502, "modbus2"));
+		assertTrue(error.getMessage().contains("exactly one managed serial bridge modbus2"));
+		assertEquals(before, service.get());
+	}
+
+	@Test
 	public void serialReservationIsReleasedWhenReturningToTcp() throws Exception {
 		var server = configuration(BmsModbusServerServiceImpl.SERVER_FACTORY, values(
 				"id", BmsModbusServerServiceImpl.SERVER_ID, "enabled", false, "port", 1502, "unitId", 1));
@@ -79,24 +111,28 @@ public class BmsModbusServerServiceImplTest {
 		assertThrows(IllegalArgumentException.class, () -> IpLiteral.parse("192.168.4.999"));
 	}
 
-	private static Fixture fixture() throws Exception {
+	private static Fixture fixture() throws Exception { return fixture(0, 1, 2); }
+
+	private static Fixture fixture(int... configuredPorts) throws Exception {
 		var server = configuration(BmsModbusServerServiceImpl.SERVER_FACTORY, values(
 				"id", BmsModbusServerServiceImpl.SERVER_ID, "enabled", false, "port", 1502, "unitId", 1));
 		var port0 = configuration(BmsModbusServerServiceImpl.SERIAL_FACTORY, bridge("modbus0", "/dev/ttyS1"));
 		var port1 = configuration(BmsModbusServerServiceImpl.SERIAL_FACTORY, bridge("modbus1", "/dev/ttyS7"));
 		var port2 = configuration(BmsModbusServerServiceImpl.SERIAL_FACTORY, bridge("modbus2", "/dev/ttyS9"));
+		var allPorts = new Configuration[] {port0.configuration, port1.configuration, port2.configuration};
+		var selectedPorts = java.util.Arrays.stream(configuredPorts).mapToObj(index -> allPorts[index]).toArray(Configuration[]::new);
 		var admin = mock(ConfigurationAdmin.class);
 		when(admin.listConfigurations(any())).thenAnswer(invocation -> {
 			var filter = (String) invocation.getArgument(0);
 			if (filter.contains(BmsModbusServerServiceImpl.SERVER_FACTORY)) return new Configuration[] { server.configuration };
-			if (filter.contains(BmsModbusServerServiceImpl.SERIAL_FACTORY)) return new Configuration[] { port0.configuration, port1.configuration, port2.configuration };
+			if (filter.contains(BmsModbusServerServiceImpl.SERIAL_FACTORY)) return selectedPorts;
 			return null;
 		});
 		var service = new BmsModbusServerServiceImpl();
 		var field = BmsModbusServerServiceImpl.class.getDeclaredField("configurationAdmin");
 		field.setAccessible(true);
 		field.set(service, admin);
-		return new Fixture(service);
+		return new Fixture(service, admin);
 	}
 
 	private static Entry configuration(String factory, Dictionary<String, Object> initial) throws Exception {
@@ -131,5 +167,5 @@ public class BmsModbusServerServiceImplTest {
 	}
 
 	private record Entry(Configuration configuration, AtomicReference<Dictionary<String, Object>> properties) {}
-	private record Fixture(BmsModbusServerServiceImpl service) {}
+	private record Fixture(BmsModbusServerServiceImpl service, ConfigurationAdmin admin) {}
 }

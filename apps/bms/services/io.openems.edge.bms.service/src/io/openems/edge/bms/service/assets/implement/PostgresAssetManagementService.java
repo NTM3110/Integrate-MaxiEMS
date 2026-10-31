@@ -221,13 +221,9 @@ public class PostgresAssetManagementService implements AssetManagementService {
 			if (!changes.isEmpty()) changes.append(',');
 			changes.append(column).append("=EXCLUDED.").append(column);
 		}
-		// Clear only legacy keys for fields now owned by columns. Unknown metadata
-		// remains untouched, and a subsequent migration cannot restore a field the
-		// user intentionally cleared.
-		var legacyKeys = "ARRAY['" + String.join("','", STRING_FIELDS) + "']";
 		var sql = "INSERT INTO bms.asset(id,string_id,asset_type," + columns + ") VALUES (?,?,?," + placeholders
 				+ ") ON CONFLICT (string_id) WHERE asset_type='BMS_STRING_PROFILE' AND string_id IS NOT NULL "
-				+ "DO UPDATE SET " + changes + ",metadata=bms.asset.metadata - " + legacyKeys + ",updated_at=now()";
+				+ "DO UPDATE SET " + changes + ",updated_at=now()";
 		try (var statement = connection.prepareStatement(sql)) {
 			statement.setObject(1, UUID.randomUUID());
 			statement.setObject(2, stringId);

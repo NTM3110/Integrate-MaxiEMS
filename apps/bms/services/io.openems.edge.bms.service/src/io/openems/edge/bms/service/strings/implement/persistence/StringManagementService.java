@@ -93,10 +93,17 @@ public class StringManagementService implements StringManagementOperations {
 	}
 
 	private static void validate(Definition request) {
+		validateVoltageRange(request.floatVoltage(), request.floatVoltageToleranceV(), "Float");
+		validateVoltageRange(request.boostVoltage(), request.boostVoltageToleranceV(), "Boost");
 		if (request.stringName() == null || request.stringName().isBlank()) throw new IllegalArgumentException("String name is required");
 		if (request.cellQty() < 1 || request.cellQty() > 200) throw new IllegalArgumentException("Cell quantity must be between 1 and 200");
 		if (request.bridgeId() == null || request.bridgeId().isBlank()) throw new IllegalArgumentException("A dedicated Modbus bridge is required");
 		if (request.startTaUnitId() < 1) throw new IllegalArgumentException("Starting TA Modbus unit must be positive");
+	}
+
+	private static void validateVoltageRange(double center, double tolerance, String name) {
+		if (!Double.isFinite(center) || !Double.isFinite(tolerance) || tolerance < 0 || center - tolerance <= 0 || !Double.isFinite(center + tolerance))
+			throw new IllegalArgumentException(name + " voltage must have a finite positive lower bound and non-negative tolerance");
 	}
 
 	private static Definition withStringName(Definition request, String stringName) {
@@ -104,6 +111,6 @@ public class StringManagementService implements StringManagementOperations {
 				request.cellModel(), request.ratedCapacity(), request.cutoffVoltage(), request.floatVoltage(),
 				request.boostVoltage(), request.rNew(), request.highResistanceThreshold(),
 				request.highTemperatureThreshold(), request.lowVoltageThreshold(), request.highVoltageThreshold(),
-				request.bridgeId(), request.startTaUnitId(), request.socCheckpointPolicy(), request.dischargeCurrentDirection());
+				request.bridgeId(), request.startTaUnitId(), request.socCheckpointPolicy(), request.dischargeCurrentDirection(), request.floatVoltageToleranceV(), request.boostVoltageToleranceV());
 	}
 }

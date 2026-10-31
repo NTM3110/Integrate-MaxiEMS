@@ -80,11 +80,11 @@ public class BmsModbusServerServiceImpl implements BmsModbusServerService {
 			throw new IllegalArgumentException("Serial port must be Port 1, Port 2 or Port 3");
 		}
 
+		var bridges = this.managedBridges();
 		var server = this.server(false);
 		var createdServer = server == null;
 		if (server == null) server = this.configurationAdmin.createFactoryConfiguration(SERVER_FACTORY, "?");
 		var oldServer = copy(server.getProperties());
-		var bridges = this.managedBridges();
 		var snapshots = new ArrayList<Snapshot>();
 		for (var bridge : bridges) snapshots.add(new Snapshot(bridge, copy(bridge.getProperties())));
 		try {
@@ -207,7 +207,8 @@ public class BmsModbusServerServiceImpl implements BmsModbusServerService {
 			if (PORT_IDS.contains(id)) result.add(configuration);
 		}
 		result.sort(Comparator.comparing(c -> string(c.getProperties(), "id")));
-		for (var id : PORT_IDS) exactBridge(result, id);
+		// Managed ports may be a configured subset; duplicates remain invalid.
+		for (var bridge : result) exactBridge(result, string(bridge.getProperties(), "id"));
 		return result;
 	}
 

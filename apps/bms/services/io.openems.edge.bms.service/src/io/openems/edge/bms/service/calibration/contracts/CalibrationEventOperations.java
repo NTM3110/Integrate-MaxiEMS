@@ -72,6 +72,10 @@ public interface CalibrationEventOperations {
 
 	List<Sample> samples(long eventId, AuthenticatedPrincipal principal) throws SQLException;
 
+	default CurvePointPage curvePoints(long eventId, Long calibrationProcessId, Integer processAttemptNumber, Integer cellIndex, int offset, int limit, AuthenticatedPrincipal principal) throws SQLException {
+		throw new UnsupportedOperationException("Business process/attempt curve query is not implemented");
+	}
+
 	CurvePointPage curvePoints(long eventId, Long curveVersionId, Integer cellIndex, int offset, int limit,
 			AuthenticatedPrincipal principal) throws SQLException;
 

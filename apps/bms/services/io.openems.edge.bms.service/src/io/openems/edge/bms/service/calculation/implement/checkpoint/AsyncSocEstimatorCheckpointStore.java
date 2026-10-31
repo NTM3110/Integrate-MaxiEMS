@@ -30,6 +30,7 @@ public class AsyncSocEstimatorCheckpointStore implements SocEstimatorCheckpointS
 	private final Logger log = LoggerFactory.getLogger(AsyncSocEstimatorCheckpointStore.class);
 	private final Map<String, SocEstimatorCheckpoint> latest = new ConcurrentHashMap<>();
 	private final Map<String, SocEstimatorCheckpoint> pending = new ConcurrentHashMap<>();
+	private final Map<String, Long> clearEpoch = new ConcurrentHashMap<>();
 	private final AtomicBoolean drainScheduled = new AtomicBoolean();
 
 	@Reference
@@ -81,8 +82,9 @@ public class AsyncSocEstimatorCheckpointStore implements SocEstimatorCheckpointS
 	}
 
 	@Override
-	public void clear(String stringKey) {
+	public synchronized void clear(String stringKey) {
 		if (stringKey == null || stringKey.isBlank()) return;
+		this.clearEpoch.merge(stringKey, 1L, Long::sum);
 		this.latest.remove(stringKey);
 		this.pending.remove(stringKey);
 		var activeExecutor = this.executor;
@@ -126,9 +128,15 @@ public class AsyncSocEstimatorCheckpointStore implements SocEstimatorCheckpointS
 			while (!this.pending.isEmpty()) {
 				var batch = new HashMap<>(this.pending);
 				for (var entry : batch.entrySet()) {
-					if (!this.pending.remove(entry.getKey(), entry.getValue())) continue;
+					Long epoch;
+					synchronized(this) {
+						epoch=this.clearEpoch.getOrDefault(entry.getKey(),0L);
+						if (!this.pending.remove(entry.getKey(), entry.getValue())) continue;
+					}
 					try {
-						if (this.repository.save(entry.getValue())) this.latest.put(entry.getKey(), entry.getValue());
+						if (this.repository.save(entry.getValue())) synchronized (this) {
+							if (epoch.equals(this.clearEpoch.getOrDefault(entry.getKey(),0L))) this.latest.put(entry.getKey(),entry.getValue());
+						}
 					} catch (Exception error) {
 						this.log.warn("Unable to persist SoC estimator checkpoint for [{}]", entry.getKey(), error);
 					}
@@ -144,19 +152,12 @@ public class AsyncSocEstimatorCheckpointStore implements SocEstimatorCheckpointS
 		if (value == null || value.schemaVersion() != SocEstimatorCheckpoint.CURRENT_SCHEMA_VERSION
 				|| value.stringKey() == null || value.stringKey().isBlank() || value.cellCount() <= 0
 				|| value.sourceGeneration() == null || value.sourceSequence() < 0 || value.measurementTimestamp() <= 0
-				|| value.reference() == null || value.reference().calibrationEventId() == null
-				|| value.reference().curveVersionId() == null || value.reference().calibrationProcessId() == null
-				|| value.reference().processAttemptNumber() == null || value.reference().contentHash() == null
-				|| value.reference().contentHash().isBlank() || value.cells().size() != value.cellCount()) return false;
-		var referenceIdentity = value.reference().calibrationEventId() + ":" + value.reference().curveVersionId() + ":"
-				+ value.reference().calibrationProcessId() + ":" + value.reference().processAttemptNumber() + ":"
-				+ value.reference().contentHash();
+				|| value.baseline() == null || value.cells().size() != value.cellCount()) return false;
 		for (var index = 1; index <= value.cellCount(); index++) {
 			var cell = value.cells().get(index);
 			if (cell == null || !Double.isFinite(cell.socPct()) || cell.socPct() < 0 || cell.socPct() > 100
 					|| cell.currentMeasuredAt() == null || cell.currentMeasuredAt() <= 0
-					|| cell.currentMeasuredAt() > value.measurementTimestamp()
-					|| !referenceIdentity.equals(cell.referenceIdentity())) return false;
+					|| cell.currentMeasuredAt() > value.measurementTimestamp()) return false;
 		}
 		return true;
 	}

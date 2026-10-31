@@ -53,9 +53,7 @@ public class MonitoringAlarmSchemaPostgresTest {
 		try (var connection = this.dataSource.getConnection(); var statement = connection.createStatement();
 				var result = statement.executeQuery("SELECT current_database()")) {
 			result.next();
-			Assume.assumeFalse("Refusing to drop the operational maxiems database schema",
-					Set.of("maxiems", "bms", "postgres", "template0", "template1")
-							.contains(result.getString(1).toLowerCase(java.util.Locale.ROOT)));
+            if(!result.getString(1).startsWith("bms_test_")) throw new IllegalStateException("Refusing destructive fixture outside bms_test_* database");
 			this.disposableValidated = true;
 		}
 		try (var connection = this.dataSource.getConnection(); var statement = connection.createStatement()) {
@@ -223,7 +221,7 @@ public class MonitoringAlarmSchemaPostgresTest {
 	}
 
 	@Test
-	public void debounceIsIdempotentAndPersistsBaselineAndCalibrationIdentity() throws Exception {
+	public void debounceIsIdempotentAndPersistsTypedFactsAndBusinessCalibrationContext() throws Exception {
 		var policy = AlarmLifecyclePolicy.defaults();
 		var detail = new AlarmDetail(Alarm.FLOAT_CHARGE_OVERCURRENT, null, 1.0, 0.3,
 				"Float current exceeds Initial Baseline multiplier");
@@ -237,33 +235,19 @@ public class MonitoringAlarmSchemaPostgresTest {
 		try (var connection = this.dataSource.getConnection(); var statement = connection.createStatement();
 				var row = statement.executeQuery("""
 				SELECT alarm_type,status,trigger_observed_value,trigger_threshold_value,
-					reference_event_id,reference_curve_version_id,reference_process_id,
-					reference_float_sample_id,reference_voc_sample_id,reference_content_hash,
-					active_calibration_event_id,active_calibration_stage_id,active_calibration_process_id,
-					active_process_type,policy_version,raise_samples,clear_samples,hysteresis_value,latching
-				FROM bms.monitoring_alarm_occurrence
-				""")) {
-			assertTrue(row.next());
-			assertEquals("FLOAT_CHARGE_OVERCURRENT", row.getString(1));
-			assertEquals("ACTIVE", row.getString(2));
-			assertEquals(1.0, row.getDouble(3), 0.0001);
-			assertEquals(0.3, row.getDouble(4), 0.0001);
-			assertEquals(42, row.getLong(5));
-			assertEquals(2, row.getLong(6));
-			assertEquals(100, row.getLong(7));
-			assertEquals(200, row.getLong(8));
-			assertEquals(201, row.getLong(9));
-			assertEquals("hash-42", row.getString(10));
-			assertEquals(77, row.getLong(11));
-			assertEquals(78, row.getLong(12));
-			assertEquals(79, row.getLong(13));
-			assertEquals("RECOVERY_FLOAT_STABILIZATION", row.getString(14));
-			assertEquals(AlarmLifecyclePolicy.VERSION, row.getInt(15));
-			assertEquals(3, row.getInt(16));
-			assertEquals(3, row.getInt(17));
-			assertEquals(0.05, row.getDouble(18), 0.0001);
-			assertFalse(row.getBoolean(19));
-		}
+                    trigger_reference_kind,trigger_reference_value,trigger_unit,
+                    active_calibration_event_id,active_calibration_stage_id,active_calibration_process_id,
+                    active_process_type,policy_version,raise_samples,clear_samples,hysteresis_value,latching
+                FROM bms.monitoring_alarm_occurrence
+                """)) {
+            assertTrue(row.next());assertEquals("FLOAT_CHARGE_OVERCURRENT",row.getString(1));assertEquals("ACTIVE",row.getString(2));
+            assertEquals(1.,row.getDouble(3),.0001);assertEquals(.3,row.getDouble(4),.0001);
+            assertEquals("INITIAL_BASELINE_FLOAT_CURRENT",row.getString(5));assertEquals(.1,row.getDouble(6),.0001);assertEquals("A",row.getString(7));
+            assertEquals(77,row.getLong(8));assertEquals(78,row.getLong(9));assertEquals(79,row.getLong(10));
+            assertEquals("RECOVERY_FLOAT_STABILIZATION",row.getString(11));assertEquals(AlarmLifecyclePolicy.VERSION,row.getInt(12));
+            assertEquals(3,row.getInt(13));assertEquals(3,row.getInt(14));assertEquals(.05,row.getDouble(15),.0001);assertFalse(row.getBoolean(16));
+        }
+
 	}
 
 	@Test
@@ -391,7 +375,7 @@ public class MonitoringAlarmSchemaPostgresTest {
 		assertEquals("str1", occurrence.stringKey());
 		assertEquals(Alarm.CELL_RESISTANCE, occurrence.alarm());
 		assertEquals("CELL:7", occurrence.subjectKey());
-		assertEquals(42, occurrence.reference().calibrationEventId());
+		assertEquals(null, occurrence.reference());
 		assertEquals(77L, occurrence.activeCalibration().calibrationEventId().longValue());
 		assertEquals(AlarmLifecyclePolicy.VERSION, occurrence.policyVersion());
 		assertEquals(this.generation, occurrence.triggerGeneration());

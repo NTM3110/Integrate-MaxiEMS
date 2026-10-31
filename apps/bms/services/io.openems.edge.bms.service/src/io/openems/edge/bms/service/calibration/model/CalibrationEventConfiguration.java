@@ -15,7 +15,23 @@ public record CalibrationEventConfiguration(CalibrationEventType eventType, Stri
 		double periodicFloatCurrentLimitA, double floatOvercurrentReferenceA,
 		String dischargeVoltageFloorPolicy, int floatStableDurationMinutes,
 		double floatVoltageToleranceV, double floatCurrentMinA, double floatCurrentMaxA,
+		double chargeCurrentLimitA, double safetyFloorVoltagePerCell,
+		Double floatVoltageTolerancePerCellV, Double boostVoltageTolerancePerCellV) {
+
+	/** Compatibility: persisted pre-range events retain their original acceptance policy. */
+	public CalibrationEventConfiguration(CalibrationEventType eventType, String stringKey, int cellCount,
+		double ratedCapacityAh, double capacityReferenceAh, Double referenceBaselineAh, double cutoffVoltagePerCell,
+		double floatVoltagePerCell, double boostVoltagePerCell, DischargeCurrentDirection currentDirection,
+		long mappingVersion, double floatTemperatureCoefficientMvPerCellC,
+		double boostTemperatureCoefficientMvPerCellC, double currentDeadbandA,
+		int sampleIntervalSeconds, int snapshotFreshnessSeconds, DischargeMethod dischargeMethod,
+		DischargeEndpointMode dischargeEndpointMode, Double targetDodPercent, double initialFloatCurrentLimitA,
+		double periodicFloatCurrentLimitA, double floatOvercurrentReferenceA,
+		String dischargeVoltageFloorPolicy, int floatStableDurationMinutes,
+		double floatVoltageToleranceV, double floatCurrentMinA, double floatCurrentMaxA,
 		double chargeCurrentLimitA, double safetyFloorVoltagePerCell) {
+		this(eventType, stringKey, cellCount, ratedCapacityAh, capacityReferenceAh, referenceBaselineAh, cutoffVoltagePerCell, floatVoltagePerCell, boostVoltagePerCell, currentDirection, mappingVersion, floatTemperatureCoefficientMvPerCellC, boostTemperatureCoefficientMvPerCellC, currentDeadbandA, sampleIntervalSeconds, snapshotFreshnessSeconds, dischargeMethod, dischargeEndpointMode, targetDodPercent, initialFloatCurrentLimitA, periodicFloatCurrentLimitA, floatOvercurrentReferenceA, dischargeVoltageFloorPolicy, floatStableDurationMinutes, floatVoltageToleranceV, floatCurrentMinA, floatCurrentMaxA, chargeCurrentLimitA, safetyFloorVoltagePerCell, null, null);
+	}
 
 	public static final long CURRENT_MAPPING_VERSION = 1L;
 	public static final String MAX_WRONG_CURRENT_DIRECTION_SAMPLES_PROPERTY = "maxWrongCurrentDirectionSamples";
@@ -61,6 +77,16 @@ public record CalibrationEventConfiguration(CalibrationEventType eventType, Stri
 		requirePositive(cutoffVoltagePerCell, "cutoffVoltagePerCell");
 		requirePositive(floatVoltagePerCell, "floatVoltagePerCell");
 		requirePositive(boostVoltagePerCell, "boostVoltagePerCell");
+		if ((floatVoltageTolerancePerCellV == null) != (boostVoltageTolerancePerCellV == null))
+			throw new IllegalArgumentException("Both voltage tolerances must be supplied together");
+		if (floatVoltageTolerancePerCellV != null) {
+			requireNonNegative(floatVoltageTolerancePerCellV, "floatVoltageTolerancePerCellV");
+			requireNonNegative(boostVoltageTolerancePerCellV, "boostVoltageTolerancePerCellV");
+			if (floatVoltagePerCell - floatVoltageTolerancePerCellV <= 0 || boostVoltagePerCell - boostVoltageTolerancePerCellV <= 0
+					|| !Double.isFinite(floatVoltagePerCell + floatVoltageTolerancePerCellV)
+					|| !Double.isFinite(boostVoltagePerCell + boostVoltageTolerancePerCellV))
+				throw new IllegalArgumentException("Voltage range lower bounds must be positive");
+		}
 		Objects.requireNonNull(currentDirection, "currentDirection");
 		if (mappingVersion < 0) {
 			throw new IllegalArgumentException("mappingVersion must not be negative");
@@ -227,7 +253,7 @@ public record CalibrationEventConfiguration(CalibrationEventType eventType, Stri
 				this.dischargeEndpointMode, this.targetDodPercent, this.initialFloatCurrentLimitA,
 				this.periodicFloatCurrentLimitA, this.floatOvercurrentReferenceA, this.dischargeVoltageFloorPolicy,
 				durationMinutes, voltageToleranceV, currentMinA, currentMaxA, this.chargeCurrentLimitA,
-				this.safetyFloorVoltagePerCell);
+				this.safetyFloorVoltagePerCell, this.floatVoltageTolerancePerCellV, this.boostVoltageTolerancePerCellV);
 	}
 
 	/** Returns an event-equivalent configuration with a pre-discharge safety floor. */
@@ -240,7 +266,12 @@ public record CalibrationEventConfiguration(CalibrationEventType eventType, Stri
 				this.dischargeEndpointMode, this.targetDodPercent, this.initialFloatCurrentLimitA,
 				this.periodicFloatCurrentLimitA, this.floatOvercurrentReferenceA, this.dischargeVoltageFloorPolicy,
 				this.floatStableDurationMinutes, this.floatVoltageToleranceV, this.floatCurrentMinA,
-				this.floatCurrentMaxA, this.chargeCurrentLimitA, value);
+				this.floatCurrentMaxA, this.chargeCurrentLimitA, value, this.floatVoltageTolerancePerCellV, this.boostVoltageTolerancePerCellV);
+	}
+
+	public double effectiveFloatVoltageToleranceV() {
+		return this.floatVoltageTolerancePerCellV == null ? this.floatVoltageToleranceV
+				: this.floatVoltageTolerancePerCellV * this.cellCount;
 	}
 
 	private static void requireText(String value, String name) {

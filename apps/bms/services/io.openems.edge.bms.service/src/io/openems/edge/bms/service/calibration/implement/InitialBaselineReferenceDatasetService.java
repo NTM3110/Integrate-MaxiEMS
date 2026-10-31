@@ -41,7 +41,7 @@ public class InitialBaselineReferenceDatasetService {
 		if (eventId <= 0) {
 			throw new IllegalArgumentException("eventId must be positive");
 		}
-		return this.read(connection -> load(connection, eventId, null));
+		return this.read(connection -> load(connection, eventId, null, null, null));
 	}
 
 	public Optional<InitialBaselineReferenceDataset> loadActiveByStringId(UUID stringId) {
@@ -50,7 +50,7 @@ public class InitialBaselineReferenceDatasetService {
 		}
 		return this.read(connection -> {
 			try (var query = connection.prepareStatement("""
-				SELECT calibration_event_id,curve_version_id
+				SELECT calibration_event_id,process_id,process_attempt_number,activated_at
 				FROM bms.calibration_active_baseline WHERE string_id=?
 				""")) {
 				query.setObject(1, stringId);
@@ -58,7 +58,7 @@ public class InitialBaselineReferenceDatasetService {
 					if (!result.next()) {
 						return Optional.empty();
 					}
-					return Optional.of(load(connection, result.getLong(1), result.getLong(2)));
+					return Optional.of(load(connection, result.getLong(1), result.getLong(2), result.getInt(3), instant(result, 4)));
 				}
 			}
 		});
@@ -70,7 +70,7 @@ public class InitialBaselineReferenceDatasetService {
 		}
 		return this.read(connection -> {
 			try (var query = connection.prepareStatement("""
-				SELECT active.calibration_event_id,active.curve_version_id
+				SELECT active.calibration_event_id,active.process_id,active.process_attempt_number,active.activated_at
 				FROM bms.calibration_active_baseline active
 				JOIN bms.bms_string string ON string.id=active.string_id
 				WHERE string.string_key=?
@@ -78,7 +78,7 @@ public class InitialBaselineReferenceDatasetService {
 				query.setString(1, stringKey);
 				try (var result = query.executeQuery()) {
 					if (!result.next()) return Optional.empty();
-					return Optional.of(load(connection, result.getLong(1), result.getLong(2)));
+					return Optional.of(load(connection, result.getLong(1), result.getLong(2), result.getInt(3), instant(result, 4)));
 				}
 			}
 		});
@@ -88,20 +88,20 @@ public class InitialBaselineReferenceDatasetService {
 		return this.read(connection -> {
 			var values = new ArrayList<InitialBaselineReferenceDataset>();
 			try (var query = connection.prepareStatement("""
-				SELECT calibration_event_id,curve_version_id
+				SELECT calibration_event_id,process_id,process_attempt_number,activated_at
 				FROM bms.calibration_active_baseline ORDER BY string_id
 				"""); var result = query.executeQuery()) {
-				while (result.next()) values.add(load(connection, result.getLong(1), result.getLong(2)));
+				while (result.next()) values.add(load(connection, result.getLong(1), result.getLong(2), result.getInt(3), instant(result, 4)));
 			}
 			return List.copyOf(values);
 		});
 	}
 
-	private InitialBaselineReferenceDataset load(Connection connection, long eventId, Long requiredCurveId)
+	private InitialBaselineReferenceDataset load(Connection connection, long eventId, Long requiredProcessId, Integer requiredAttempt, Instant selectedAt)
 			throws SQLException {
 		EventRow event;
 		try (var query = connection.prepareStatement("""
-			SELECT event.id,event.string_id,string.string_key,event.configuration_snapshot,
+			SELECT event.id,event.string_id,string.string_key,bms.calibration_configuration_json(event.id),
 				event.completed_at,event.baseline_approved_at,event.baseline_approved_by
 			FROM bms.calibration_event event
 			JOIN bms.bms_string string ON string.id=event.string_id
@@ -121,7 +121,7 @@ public class InitialBaselineReferenceDatasetService {
 			}
 		}
 
-		var curve = loadCurve(connection, event, requiredCurveId);
+		var curve = loadCurve(connection, event, requiredProcessId, requiredAttempt);
 		if (event.completedAt() == null || event.approvedAt() == null || event.approvedBy() == null) {
 			throw invalid("Approved Initial Baseline is missing completion/approval identity");
 		}
@@ -133,41 +133,19 @@ public class InitialBaselineReferenceDatasetService {
 		var evidence = loadEvidence(connection, event, recovery, voc);
 		return new InitialBaselineReferenceDataset(event.id(), event.stringId(), event.stringKey(), event.cellCount(),
 				event.ratedCapacityAh(), event.completedAt(), event.approvedAt(), event.approvedBy(), curve, recovery,
-				voc, evidence, cutoffs, points);
+				voc, evidence, cutoffs, points, null, selectedAt);
 	}
 
-	private static CurveVersion loadCurve(Connection connection, EventRow event, Long requiredCurveId)
-			throws SQLException {
-		try (var query = connection.prepareStatement("""
-			SELECT curve.id,curve.calibration_process_id,curve.process_attempt_number,
-				curve.curve_schema_version,curve.capacity_reference_ah,
-				curve.string_safe_usable_capacity_ah,curve.all_cells_endpoint_ah,curve.cell_count,
-				curve.point_count,curve.content_hash,curve.published_at
-			FROM bms.calibration_curve_version curve
-			WHERE curve.calibration_event_id=? AND curve.string_id=?
-				AND (?::bigint IS NULL OR curve.id=?)
-			ORDER BY curve.published_at DESC,curve.id DESC LIMIT 1
-			""")) {
-			query.setLong(1, event.id());
-			query.setObject(2, event.stringId());
-			if (requiredCurveId == null) {
-				query.setNull(3, java.sql.Types.BIGINT);
-				query.setNull(4, java.sql.Types.BIGINT);
-			} else {
-				query.setLong(3, requiredCurveId);
-				query.setLong(4, requiredCurveId);
-			}
-			try (var result = query.executeQuery()) {
-				if (!result.next()) {
-					throw invalid("Approved Initial Baseline has no matching published curve");
-				}
-				if (result.getString(10) == null || result.getString(10).isBlank()) {
-					throw invalid("Published curve has no content hash");
-				}
-				return new CurveVersion(result.getLong(1), result.getLong(2), result.getInt(3), result.getInt(4),
-						result.getDouble(5), result.getDouble(6), result.getDouble(7), result.getInt(8),
-						result.getInt(9), result.getString(10), instant(result, 11));
-			}
+	private static CurveVersion loadCurve(Connection connection,EventRow event,Long requiredProcessId,Integer requiredAttempt)throws SQLException{
+		try(var query=connection.prepareStatement("""
+			SELECT process_id,attempt_number,result_schema_version,capacity_reference_ah,string_safe_usable_capacity_ah,
+			 all_cells_endpoint_ah,cell_count,point_count,published_at FROM bms.calibration_discharge_result
+			WHERE calibration_event_id=? AND string_id=? AND (?::bigint IS NULL OR process_id=?) AND (?::integer IS NULL OR attempt_number=?)
+			ORDER BY published_at DESC,process_id DESC,attempt_number DESC LIMIT 1
+			""")){
+			query.setLong(1,event.id());query.setObject(2,event.stringId());query.setObject(3,requiredProcessId);query.setObject(4,requiredProcessId);query.setObject(5,requiredAttempt);query.setObject(6,requiredAttempt);
+			try(var row=query.executeQuery()){if(!row.next())throw invalid("Approved baseline has no matching discharge result");
+				return new CurveVersion(row.getLong(1),row.getInt(2),row.getInt(3),row.getDouble(4),row.getDouble(5),row.getDouble(6),row.getInt(7),row.getInt(8),instant(row,9));}
 		}
 	}
 
@@ -192,7 +170,7 @@ public class InitialBaselineReferenceDatasetService {
 				sample.string_voltage_v,sample.midpoint_voltage_v,sample.average_voltage_v,
 				sample.ambient_temperature_c,sample.average_cell_temperature_c
 			FROM bms.calibration_process process
-			JOIN bms.calibration_sample sample ON sample.calibration_process_id=process.id
+			JOIN bms.calibration_evidence_sample sample ON sample.calibration_process_id=process.id
 				AND sample.process_attempt_number=process.attempt_number
 			WHERE process.calibration_event_id=? AND process.process_type=? AND process.state='COMPLETED'
 				AND sample.persistence_reason='FINAL_SNAPSHOT' AND sample.quality='VALID'
@@ -233,14 +211,14 @@ public class InitialBaselineReferenceDatasetService {
 		var cells = new ArrayList<CellMeasurement>();
 		try (var query = connection.prepareStatement("""
 			SELECT cell_index,voltage_v,temperature_c,resistance_uohm,soc_pct,soh_pct,quality,availability_warning
-			FROM bms.calibration_cell_sample WHERE calibration_sample_id=? ORDER BY cell_index
+			FROM bms.calibration_evidence_cell WHERE calibration_sample_id=? ORDER BY cell_index
 			""")) {
 			query.setLong(1, sampleId);
 			try (var result = query.executeQuery()) {
 				while (result.next()) {
 					var resistance = result.getObject(4, Integer.class);
 					if (result.getInt(1) != cells.size() + 1 || nullableDouble(result, 2) == null
-							|| !"VALID".equals(result.getString(7)) || result.getString(8) != null
+							|| !("VALID".equals(result.getString(7))||"FRESH".equals(result.getString(7))) || result.getString(8) != null
 							|| requireResistance && resistance == null) {
 						throw invalid("Invalid cell coverage in FINAL_SNAPSHOT " + sampleId);
 					}
@@ -329,15 +307,15 @@ public class InitialBaselineReferenceDatasetService {
 				point.normalized_actual_dod_percent,point.discharged_ah,point.cell_voltage_v,point.cell_temperature_c,
 				point.cell_resistance_uohm,point.cell_soc_pct,point.cell_soh_pct,point.string_voltage_v,
 				point.average_voltage_v,point.quality,point.usable
-			FROM bms.calibration_curve_point point
-			JOIN bms.calibration_sample sample ON sample.id=point.calibration_sample_id
-			WHERE point.curve_version_id=? AND sample.calibration_process_id=?
+			FROM bms.calibration_discharge_curve_point point
+			JOIN bms.calibration_evidence_sample sample ON sample.id=point.calibration_sample_id
+			WHERE point.process_id=? AND point.attempt_number=? AND sample.calibration_process_id=?
 				AND sample.process_attempt_number=?
 			ORDER BY point.cell_index,point.point_order
 			""")) {
-			query.setLong(1, curve.id());
-			query.setLong(2, curve.calibrationProcessId());
-			query.setInt(3, curve.processAttemptNumber());
+			query.setLong(1, curve.calibrationProcessId());query.setInt(2,curve.processAttemptNumber());
+			query.setLong(3, curve.calibrationProcessId());
+			query.setInt(4, curve.processAttemptNumber());
 			try (var result = query.executeQuery()) {
 				while (result.next()) {
 					values.add(new CurvePoint(result.getInt(1), result.getInt(2), result.getLong(3), result.getDouble(4),
@@ -390,11 +368,11 @@ public class InitialBaselineReferenceDatasetService {
 				throw invalid("Stored curve point does not match its canonical source sample");
 			}
 		}
-		InitialBaselineCurveIntegrity.validatePublished(
+		InitialBaselineCurveIntegrity.validateStructure(
 				new InitialBaselineCurveIntegrity.Header(curve.schemaVersion(), event.id(), event.stringId(),
 						curve.calibrationProcessId(), curve.processAttemptNumber(), event.capacityReferenceAh(),
 						curve.stringSafeUsableCapacityAh(), curve.allCellsEndpointAh(), curve.cellCount()),
-				curve.pointCount(), endpoints, integrityPoints, sourcePoints, curve.contentHash());
+				curve.pointCount(), endpoints, integrityPoints);
 	}
 
 	static List<InitialBaselineCurveIntegrity.Point> alignDeprecatedEstimates(

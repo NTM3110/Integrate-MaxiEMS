@@ -58,7 +58,7 @@ public final class FloatChargeStageMonitor implements CalibrationStageMonitor<Fl
 				averageCellTemperature(measurement));
 		double magnitude = Math.abs(measurement.domainCurrentA());
 		boolean voltageInRange = Math.abs(measurement.stringVoltageV() - targets.floatStringVoltageV())
-				<= configuration.floatVoltageToleranceV();
+				<= configuration.effectiveFloatVoltageToleranceV() + 1e-9;
 		boolean currentInRange = magnitude >= configuration.floatCurrentMinA()
 				&& magnitude <= configuration.floatCurrentMaxA();
 		if (!voltageInRange || !currentInRange) {

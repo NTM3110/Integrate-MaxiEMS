@@ -50,7 +50,7 @@ public class BmsMonitoringEvaluatorTest {
 		assertTrue(frame.activeAlarms().contains(Alarm.BATTERY_VOLTAGE_HIGH));
 		assertTrue(frame.activeAlarms().contains(Alarm.LOW_SOC));
 		assertFalse(frame.activeAlarms().contains(Alarm.SENSOR_MODULE_FAILURE));
-		assertEquals(AlarmEvaluation.UNAVAILABLE, frame.alarmEvaluations().get(Alarm.CELL_RESISTANCE));
+		assertEquals(AlarmEvaluation.AVAILABLE, frame.alarmEvaluations().get(Alarm.CELL_RESISTANCE));
 		assertEquals(AlarmEvaluation.UNAVAILABLE, frame.alarmEvaluations().get(Alarm.FLOAT_CHARGE_OVERCURRENT));
 		assertEquals(AlarmEvaluation.AVAILABLE, frame.alarmEvaluations().get(Alarm.BATTERY_VOLTAGE_HIGH));
 	}
@@ -349,7 +349,8 @@ public class BmsMonitoringEvaluatorTest {
 		var frame = BmsMonitoringEvaluator.evaluate("str1", missing, null, ActiveCalibrationContext.none(),
 				BmsMonitoringPolicy.defaults(), BmsCurrentDirectionMapping.NEGATIVE, mode(missing, OperatingMode.IDLE), now);
 		assertTrue(frame.activeAlarms().contains(Alarm.SENSOR_MODULE_FAILURE));
-		assertEquals(AlarmEvaluation.UNAVAILABLE, frame.alarmEvaluations().get(Alarm.CELL_RESISTANCE));
+		// Fresh surviving cells still support the live-average fallback before baseline.
+		assertEquals(AlarmEvaluation.AVAILABLE, frame.alarmEvaluations().get(Alarm.CELL_RESISTANCE));
 		assertEquals(Double.valueOf(3.7), frame.string().batteryVoltageV());
 		assertEquals(AlarmEvaluation.AVAILABLE, frame.alarmEvaluations().get(Alarm.LOW_CELL_VOLTAGE));
 	}
@@ -399,6 +400,92 @@ public class BmsMonitoringEvaluatorTest {
 		assertEquals(-50.0, frame.string().batteryCurrentA(), 0.0);
 		assertTrue(frame.activeAlarms().contains(Alarm.CHARGE_OVERCURRENT));
 	}
+
+	@Test
+	public void partialMonitoringAveragesFreshFiniteSocAndKeepsMinimumSoh() {
+		long now = 1_000_000L;
+		var original = snapshot(now, 210d, 0.1, 1_800, 80d);
+		var cells = new java.util.LinkedHashMap<>(original.cells());
+		cells.put(3, new BmsCalculationSnapshot.Cell(3, 2d, 25d, 1_800, 5d, 10d, null, null,
+				null, null, now, CellQuality.RETAINED));
+		cells.put(4, new BmsCalculationSnapshot.Cell(4, 2d, 25d, 1_800, 3d, 5d, null, null,
+				null, null, now - 120_000L, CellQuality.FRESH));
+		cells.put(5, new BmsCalculationSnapshot.Cell(5, 2d, 25d, 1_800, Double.NaN,
+				Double.POSITIVE_INFINITY, null, null));
+		var source = withEstimateCells(original, cells);
+		var frame = BmsMonitoringEvaluator.evaluate("str1", source, null, ActiveCalibrationContext.none(),
+				BmsMonitoringPolicy.defaults(), BmsCurrentDirectionMapping.POSITIVE,
+				mode(source, OperatingMode.IDLE), now);
+		assertEquals(Double.valueOf(60.5d), frame.string().batterySocPct());
+		assertEquals(Double.valueOf(80d), frame.string().batterySohPct());
+		assertTrue(frame.cells().get(4).quality() != CellMeasurementQuality.FRESH);
+	}
+
+	@Test
+	public void partialMonitoringWithoutFiniteSocDoesNotReusePreviousStringValue() {
+		long now = 1_000_000L;
+		var original = snapshot(now, 210d, 0.1, 1_800, 80d);
+		var cells = Map.of(
+				1, new BmsCalculationSnapshot.Cell(1, 2d, 25d, 1_800, Double.NaN, 80d, null, null),
+				2, new BmsCalculationSnapshot.Cell(2, 2d, 25d, 1_800, Double.POSITIVE_INFINITY, 95d, null, null),
+				3, new BmsCalculationSnapshot.Cell(3, 2d, 25d, 1_800, 99d, 10d, null, null,
+						null, null, now, CellQuality.RETAINED));
+		var source = withEstimateCells(original, cells);
+		var frame = BmsMonitoringEvaluator.evaluate("str1", source, null, ActiveCalibrationContext.none(),
+				BmsMonitoringPolicy.defaults(), BmsCurrentDirectionMapping.POSITIVE,
+				mode(source, OperatingMode.IDLE), now);
+		assertNull(frame.string().batterySocPct());
+		assertEquals(Double.valueOf(80d), frame.string().batterySohPct());
+	}
+
+	private static BmsCalculationSnapshot withEstimateCells(BmsCalculationSnapshot source,
+			Map<Integer, BmsCalculationSnapshot.Cell> cells) {
+		var provenance = new EstimatorProvenance("CELL_AVERAGE", "PUBLISHED_BASELINE",
+				EstimatorQuality.VALID, "average", null);
+		return new BmsCalculationSnapshot(source.generation(), source.sequence(), source.capturedAt(),
+				cells.size(), source.ambientTemperature(), source.stringCurrent(), source.currentMeasuredAt(),
+				source.currentQuality(), source.currentWarning(), source.stringSoc(), source.stringSoh(),
+				source.stringVoltage(), source.midpointVoltage(), source.averageVoltage(), source.averageTemperature(),
+				source.averageResistance(), source.maxVoltage(), source.maxVoltageCellIndex(), source.minVoltage(),
+				source.minVoltageCellIndex(), source.maxTemperature(), source.maxTemperatureCellIndex(),
+				source.minTemperature(), source.minTemperatureCellIndex(), source.maxResistance(),
+				source.maxResistanceCellIndex(), source.minResistance(), source.minResistanceCellIndex(), cells,
+				source.stringWarning(), provenance,
+				new EstimatorProvenance("BASELINE_SOH", "PUBLISHED_BASELINE", EstimatorQuality.VALID, "minimum", null));
+	}
+
+    @Test public void defaultHighCellDeviationIsTenPercentAndResistanceFallsBackToLiveAverage() {
+        long now=1_000_000L;
+        var original=snapshot(now,240.,0.,3000,90.);
+        var cells=Map.of(1,new BmsCalculationSnapshot.Cell(1,2.1,25.,3000,60.,90.,null,null),
+                2,new BmsCalculationSnapshot.Cell(2,1.6,25.,1800,61.,95.,null,null));
+        var source=withEstimateCells(original,cells);
+        var frame=BmsMonitoringEvaluator.evaluate("str1",source,null,ActiveCalibrationContext.none(),
+                BmsMonitoringPolicy.defaults(),BmsCurrentDirectionMapping.POSITIVE,mode(source,OperatingMode.IDLE),now);
+        assertEquals(.10,frame.thresholds().highCellDeviationFraction(),0);
+        assertTrue(frame.activeAlarms().contains(Alarm.HIGH_CELL_VOLTAGE));
+        assertTrue(frame.activeAlarms().contains(Alarm.CELL_RESISTANCE));
+        assertEquals(2050.*1.25,frame.cells().get(1).resistanceAlarmThresholdUohm(),0);
+    }
+    @Test public void ratedCapacityFromCachedPolicyEnablesChargeAlarmBeforeBaseline() {
+        long now=1_000_000L;var source=snapshot(now,240.,-31.,1800,90.);
+        var policy=BmsMonitoringPolicy.defaults().with(new io.openems.edge.bms.service.monitoring.model.AlarmPolicy(
+                "str1",7,io.openems.edge.bms.service.monitoring.model.AlarmPolicy.Mode.CUSTOM,
+                io.openems.edge.bms.service.monitoring.model.AlarmPolicy.Thresholds.defaults(),Instant.EPOCH,"operator"),150.);
+        var frame=BmsMonitoringEvaluator.evaluate("str1",source,null,ActiveCalibrationContext.none(),policy,
+                BmsCurrentDirectionMapping.POSITIVE,mode(source,OperatingMode.CHARGING),now);
+        assertEquals(30.,frame.thresholds().chargeOvercurrentA(),0);
+        assertEquals(7,frame.thresholds().policyVersion());
+        assertTrue(frame.activeAlarms().contains(Alarm.CHARGE_OVERCURRENT));
+    }
+    @Test public void dischargeTimeProjectionUsesFreshCurrentWithoutWaitingForModeStableWindow() {
+        long now=1_000_000L;var source=snapshot(now,240.,10.,1800,90.);
+        var unknown=ModeEvidence.unknown(source.generation(),source.sequence(),Instant.ofEpochMilli(now),"candidate");
+        var frame=BmsMonitoringEvaluator.evaluate("str1",source,baseline(),ActiveCalibrationContext.none(),
+                BmsMonitoringPolicy.defaults(),BmsCurrentDirectionMapping.POSITIVE,unknown,now);
+        assertEquals(180.*.605/10.,frame.string().remainingDischargeHours(),.000001);
+        assertEquals(source.stringSoc(),frame.string().batterySocPct());
+    }
 
 	private static ModeEvidence mode(BmsCalculationSnapshot snapshot, OperatingMode mode) {
 		return new ModeEvidence(mode, ModeSource.TELEMETRY_INFERENCE, Instant.ofEpochMilli(snapshot.capturedAt()),

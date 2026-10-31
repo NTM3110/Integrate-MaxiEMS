@@ -106,17 +106,19 @@ public final class CalibrationEventModels {
 	}
 
 	/** Published curve produced by this event, independently of whether it is still active. */
-	public record ReferenceCurve(long curveVersionId, long calibrationEventId, UUID stringId,
-			long calibrationStageId, long calibrationProcessId, int processAttemptNumber,
-			int curveSchemaVersion, double capacityReferenceAh, double stringSafeUsableCapacityAh,
-			double allCellsEndpointAh, int cellCount, int pointCount, String contentHash,
-			Instant publishedAt, boolean activeBaseline) {
+	public record ReferenceCurve(long calibrationEventId,UUID stringId,long calibrationStageId,long calibrationProcessId,int processAttemptNumber,
+			int curveSchemaVersion,double capacityReferenceAh,double stringSafeUsableCapacityAh,double allCellsEndpointAh,int cellCount,int pointCount,
+			Instant publishedAt,boolean activeBaseline,Instant selectedAt){
+		public ReferenceCurve(long ignoredId,long eventId,UUID stringId,long stageId,long processId,int attempt,int format,double basis,double safe,double all,int cells,int points,String ignoredHash,Instant publishedAt,boolean active){
+			this(eventId,stringId,stageId,processId,attempt,format,basis,safe,all,cells,points,publishedAt,active,null);
+		}
 	}
 
-	public record CurvePoint(long curveVersionId, int cellIndex, int pointOrder, long calibrationSampleId,
-			double milestonePercent, double normalizedActualDodPercent, double dischargedAh,
-			double cellVoltageV, Double cellTemperatureC, Integer cellResistanceUohm, Double cellSocPct,
-			Double cellSohPct, Double stringVoltageV, Double averageVoltageV, String quality, boolean usable) {
+	public record CurvePoint(int cellIndex,int pointOrder,long calibrationSampleId,double milestonePercent,double normalizedActualDodPercent,double dischargedAh,
+			double cellVoltageV,Double cellTemperatureC,Integer cellResistanceUohm,Double cellSocPct,Double cellSohPct,Double stringVoltageV,Double averageVoltageV,String quality,boolean usable){
+		public CurvePoint(long ignoredVersionId,int cellIndex,int pointOrder,long sampleId,double milestone,double dod,double ah,double voltage,Double temperature,Integer resistance,Double soc,Double soh,Double stringVoltage,Double averageVoltage,String quality,boolean usable){
+			this(cellIndex,pointOrder,sampleId,milestone,dod,ah,voltage,temperature,resistance,soc,soh,stringVoltage,averageVoltage,quality,usable);
+		}
 	}
 
 	public record CurvePointPage(ReferenceCurve referenceCurve, int offset, int limit, long total,

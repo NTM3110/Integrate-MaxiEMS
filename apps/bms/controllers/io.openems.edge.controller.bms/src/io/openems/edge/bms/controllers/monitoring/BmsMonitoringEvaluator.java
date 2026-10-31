@@ -32,11 +32,11 @@ public final class BmsMonitoringEvaluator {
 		for (var alarm : Alarm.values()) evaluations.put(alarm, AlarmEvaluation.UNAVAILABLE);
 		evaluations.put(Alarm.SENSOR_MODULE_FAILURE, AlarmEvaluation.AVAILABLE);
 		var thresholds = new BmsMonitoringSnapshot.AppliedThresholds(policy.cellVoltageDeviationFraction(),
-				policy.cellVoltageDeviationFraction(), policy.batteryVoltageLowV(), policy.batteryVoltageHighV(),
+				policy.highCellDeviationFraction(), policy.batteryVoltageLowV(), policy.batteryVoltageHighV(),
 				policy.resistanceBaselineMultiplier(), policy.cellTemperatureAboveAverageC(),
 				policy.cellTemperatureAboveAmbientC(), policy.floatCurrentBaselineMultiplier(),
 				(Double) null, (Double) null, policy.lowSocPct(), policy.highAmbientTemperatureC(),
-				policy.midpointImbalanceV());
+				policy.midpointImbalanceV(),policy.alarmPolicyVersion());
 		var string = new BmsMonitoringSnapshot.StringMeasurements(null, null, null, null, null, null, null,
 				null, null, null, null, null, null, null, null, null, null);
 		var reason = "No calculation snapshot has been published";
@@ -115,7 +115,13 @@ public final class BmsMonitoringEvaluator {
 		var averageVoltage = partialCells ? voltages.average() : snapshot.averageVoltage();
 		var averageTemperature = partialCells ? temperatures.average() : snapshot.averageTemperature();
 		var averageResistance = partialCells ? resistances.average() : snapshot.averageResistance();
-		Double stringSoc = partialCells ? aggregateEstimate(socs, snapshot.socEstimator()) : snapshot.stringSoc();
+        if (baseline == null && finite(averageResistance)) {
+            final double fallbackThreshold = averageResistance * policy.resistanceBaselineMultiplier();
+            cells.replaceAll((index, cell) -> new BmsMonitoringSnapshot.CellMeasurements(cell.cellIndex(), cell.voltageV(),
+                    cell.resistanceUohm(), cell.temperatureC(), cell.socPct(), cell.sohPct(), cell.availabilityWarning(),
+                    fallbackThreshold, cell.socEstimator(), cell.sohEstimator(), cell.measuredAtEpochMs(), cell.ageMs(), cell.quality()));
+        }
+		Double stringSoc = partialCells ? socs.average() : snapshot.stringSoc();
 		Double stringSoh = partialCells ? aggregateEstimate(sohs, snapshot.sohEstimator()) : snapshot.stringSoh();
 		var ambient = snapshot.ambientTemperature();
 		for (var entry : cells.entrySet()) {
@@ -123,16 +129,17 @@ public final class BmsMonitoringEvaluator {
 			if (cell.quality() != CellMeasurementQuality.FRESH) continue;
 			if (finite(cell.voltageV()) && finite(averageVoltage)) {
 				double low = averageVoltage * (1.0 - policy.cellVoltageDeviationFraction());
-				double high = averageVoltage * (1.0 + policy.cellVoltageDeviationFraction());
+				double high = averageVoltage * (1.0 + policy.highCellDeviationFraction());
 				if (cell.voltageV() < low) add(alarms, details, Alarm.LOW_CELL_VOLTAGE, entry.getKey(), cell.voltageV(), low,
 						"Cell voltage is below the live-average deviation limit");
 				if (cell.voltageV() > high) add(alarms, details, Alarm.HIGH_CELL_VOLTAGE, entry.getKey(), cell.voltageV(), high,
 						"Cell voltage is above the live-average deviation limit");
 			}
 			var resistanceThreshold = cells.get(entry.getKey()).resistanceAlarmThresholdUohm();
+            if (baseline == null && finite(averageResistance)) resistanceThreshold = averageResistance * policy.resistanceBaselineMultiplier();
 			if (finite(cell.resistanceUohm()) && resistanceThreshold != null && cell.resistanceUohm() > resistanceThreshold) {
 				add(alarms, details, Alarm.CELL_RESISTANCE, entry.getKey(), cell.resistanceUohm(),
-						resistanceThreshold, "Cell resistance exceeds its Initial Baseline");
+						resistanceThreshold, baseline == null ? "Cell resistance exceeds live-average multiplier before Initial Baseline" : "Cell resistance exceeds its Initial Baseline");
 			}
 			if (finite(cell.temperatureC())) {
 				if (finite(averageTemperature)
@@ -174,9 +181,12 @@ public final class BmsMonitoringEvaluator {
 		Double floatReference = floatEvidence == null ? null : floatEvidence.numericValue();
 		Double floatThreshold = finite(floatReference) && floatReference >= 0
 				? floatReference * policy.floatCurrentBaselineMultiplier() : null;
-		Double chargeThreshold = context.chargeCurrentLimitA() == null
-				? baseline == null ? null : baseline.ratedCapacityAh() * policy.chargeOvercurrentCapacityFraction()
-				: context.chargeCurrentLimitA();
+        Double chargeThreshold=context.chargeCurrentLimitA();
+        if(chargeThreshold==null) {
+            if(Double.isFinite(policy.ratedCapacityAh())&&policy.ratedCapacityAh()>0)
+                chargeThreshold=policy.ratedCapacityAh()*policy.chargeOvercurrentCapacityFraction();
+            else if(baseline!=null)chargeThreshold=baseline.ratedCapacityAh()*policy.chargeOvercurrentCapacityFraction();
+        }
 		Double domainCurrent = finite(snapshot.stringCurrent())
 				? currentDirectionMapping.toDomainCurrent(snapshot.stringCurrent()) : null;
 		Double chargeCurrent = domainCurrent != null && domainCurrent < 0 ? -domainCurrent : null;
@@ -232,16 +242,16 @@ public final class BmsMonitoringEvaluator {
 		int alarmMask = alarms.stream().mapToInt(Alarm::mask).reduce(0, (left, right) -> left | right);
 		Double current = currentAvailable ? domainCurrent : null;
 		Double power = finite(voltage) && finite(current) ? voltage * current : null;
-		Double remainingDischargeHours = baseline != null && socAvailable && validMode
-				&& mode.mode() == BmsMonitoringSnapshot.OperatingMode.DISCHARGING
-				&& current != null && current > 0 && finite(stringSoc)
+		Double remainingDischargeHours = baseline != null && socAvailable && !stale && !currentStale
+                && snapshot.currentQuality() == BmsCalculationSnapshot.CurrentQuality.FRESH && snapshot.currentWarning()==null
+                && current != null && current > policy.currentDeadbandA() && finite(stringSoc)
 				? baseline.curve().stringSafeUsableCapacityAh() * stringSoc / 100.0 / current
 				: null;
 		var thresholds = new BmsMonitoringSnapshot.AppliedThresholds(policy.cellVoltageDeviationFraction(),
-				policy.cellVoltageDeviationFraction(), policy.batteryVoltageLowV(), policy.batteryVoltageHighV(),
+				policy.highCellDeviationFraction(), policy.batteryVoltageLowV(), policy.batteryVoltageHighV(),
 				policy.resistanceBaselineMultiplier(), policy.cellTemperatureAboveAverageC(),
 				policy.cellTemperatureAboveAmbientC(), policy.floatCurrentBaselineMultiplier(), floatThreshold, chargeThreshold,
-				policy.lowSocPct(), policy.highAmbientTemperatureC(), policy.midpointImbalanceV());
+				policy.lowSocPct(), policy.highAmbientTemperatureC(), policy.midpointImbalanceV(),policy.alarmPolicyVersion());
 		var string = new BmsMonitoringSnapshot.StringMeasurements(voltage, midpointVoltage, current, power,
 				floatMode && currentAvailable ? chargeCurrent : null,
 				partialCells ? voltages.minimum() : snapshot.minVoltage(),
@@ -252,10 +262,8 @@ public final class BmsMonitoringEvaluator {
 				partialCells ? temperatures.maximum() : snapshot.maxTemperature(), averageTemperature,
 				socAvailable ? stringSoc : null, remainingDischargeHours,
 				stringSoh, sohs.minimum());
-		var reference = baseline == null ? null : new BmsMonitoringSnapshot.ReferenceIdentity(baseline.calibrationEventId(), baseline.curve().id(),
-				baseline.curve().calibrationProcessId(), baseline.curve().processAttemptNumber(),
-				baseline.recoveryFloatSnapshot().sampleId(), baseline.vocSnapshot().sampleId(),
-				baseline.curve().contentHash());
+        var reference = baseline == null ? null : new BmsMonitoringSnapshot.ReferenceIdentity(baseline.calibrationEventId(),
+                baseline.curve().calibrationProcessId(),baseline.curve().processAttemptNumber());
 		return new BmsMonitoringSnapshot(stringKey, snapshot.generation(), snapshot.sequence(),
 				Instant.ofEpochMilli(snapshot.capturedAt()), snapshot.currentMeasuredAt(), snapshot.currentQuality(), stale,
 				reference, string, cells, thresholds, context, mode, currentDirectionMapping, alarms, alarmMask, details,

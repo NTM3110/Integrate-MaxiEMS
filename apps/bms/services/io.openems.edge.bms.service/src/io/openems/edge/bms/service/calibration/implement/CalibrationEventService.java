@@ -146,7 +146,7 @@ public class CalibrationEventService implements CalibrationEventOperations {
 						: chargeCurrentLimitA,
 				safetyFloorVoltagePerCell == null
 						? CalibrationEventConfiguration.defaultSafetyFloorVoltagePerCell(cutoffVoltagePerCell)
-						: safetyFloorVoltagePerCell);
+						: safetyFloorVoltagePerCell, definition.floatVoltageToleranceV(), definition.boostVoltageToleranceV());
 		return createFromSynchronizedString(new CreateCommand(definition.id(), configuration, referenceEventId,
 				principal));
 	}
@@ -174,6 +174,10 @@ public class CalibrationEventService implements CalibrationEventOperations {
 	public List<Sample> samples(long eventId, AuthenticatedPrincipal principal) throws SQLException {
 		requireViewer(principal);
 		return this.store.samples(eventId);
+	}
+
+	public CurvePointPage curvePoints(long eventId,Long processId,Integer attempt,Integer cellIndex,int offset,int limit,AuthenticatedPrincipal principal)throws SQLException{
+		requireViewer(principal);return this.store.curvePoints(eventId,processId,attempt,cellIndex,offset,limit);
 	}
 
 	public CurvePointPage curvePoints(long eventId, Long curveVersionId, Integer cellIndex, int offset, int limit,
@@ -293,7 +297,10 @@ public class CalibrationEventService implements CalibrationEventOperations {
 				|| Double.compare(configuration.ratedCapacityAh(), definition.capacityAh()) != 0
 				|| Double.compare(configuration.cutoffVoltagePerCell(), expectedCutoffVoltagePerCell) != 0
 				|| Double.compare(configuration.floatVoltagePerCell(), definition.floatVoltage()) != 0
-				|| Double.compare(configuration.boostVoltagePerCell(), definition.boostVoltage()) != 0) {
+				|| Double.compare(configuration.boostVoltagePerCell(), definition.boostVoltage()) != 0
+				|| (configuration.floatVoltageTolerancePerCellV() != null
+						&& (Double.compare(configuration.floatVoltageTolerancePerCellV(), definition.floatVoltageToleranceV()) != 0
+								|| Double.compare(configuration.boostVoltageTolerancePerCellV(), definition.boostVoltageToleranceV()) != 0))) {
 			throw new IllegalArgumentException("Calibration configuration does not match the current string definition");
 		}
 	}

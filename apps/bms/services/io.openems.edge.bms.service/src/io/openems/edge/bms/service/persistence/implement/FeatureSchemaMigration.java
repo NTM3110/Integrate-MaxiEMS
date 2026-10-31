@@ -20,6 +20,8 @@ final class FeatureSchemaMigration {
 	static void migrate(BmsDatabase database) throws SQLException {
 		try (var connection = database.getConnection(); var statement = connection.createStatement()) {
 			connection.setAutoCommit(false);
+			try(var lock=connection.prepareStatement("SELECT pg_advisory_xact_lock(7165463149021)")){lock.execute();}
+			SchemaContractGuard.requireSupportedVersion(connection);
 			execute(statement, """
 				CREATE TABLE IF NOT EXISTS bms.first_full_acquisition_batch (
 					bridge_id VARCHAR(128) PRIMARY KEY,
@@ -37,34 +39,10 @@ final class FeatureSchemaMigration {
 			execute(statement, "ALTER TABLE bms.bms_string ADD COLUMN IF NOT EXISTS cutoff_voltage NUMERIC");
 			execute(statement, "ALTER TABLE bms.bms_string ADD COLUMN IF NOT EXISTS float_voltage NUMERIC");
 			execute(statement, "ALTER TABLE bms.bms_string ADD COLUMN IF NOT EXISTS boost_voltage NUMERIC");
+			execute(statement, "ALTER TABLE bms.bms_string ADD COLUMN IF NOT EXISTS float_voltage_tolerance_v NUMERIC NOT NULL DEFAULT 0.10 CHECK (float_voltage_tolerance_v >= 0)");
+			execute(statement, "ALTER TABLE bms.bms_string ADD COLUMN IF NOT EXISTS boost_voltage_tolerance_v NUMERIC NOT NULL DEFAULT 0.10 CHECK (boost_voltage_tolerance_v >= 0)");
 			execute(statement, "ALTER TABLE bms.bms_string ADD COLUMN IF NOT EXISTS rated_resistance_uohm NUMERIC");
 			execute(statement, "ALTER TABLE bms.bms_string ADD COLUMN IF NOT EXISTS soc_checkpoint_policy VARCHAR(32) NOT NULL DEFAULT 'DISABLED'");
-			execute(statement, """
-				CREATE TABLE IF NOT EXISTS bms.soc_estimator_checkpoint (
-					string_id UUID PRIMARY KEY REFERENCES bms.bms_string(id) ON DELETE CASCADE,
-					string_key VARCHAR(80) NOT NULL UNIQUE,
-					schema_version SMALLINT NOT NULL CHECK (schema_version > 0),
-					cell_count INTEGER NOT NULL CHECK (cell_count > 0),
-					source_generation UUID NOT NULL,
-					source_sequence BIGINT NOT NULL CHECK (source_sequence >= 0),
-					measurement_time TIMESTAMPTZ NOT NULL,
-					reference_event_id BIGINT NOT NULL,
-					reference_curve_version_id BIGINT NOT NULL,
-					reference_process_id BIGINT NOT NULL,
-					reference_process_attempt INTEGER NOT NULL CHECK (reference_process_attempt >= 0),
-					reference_content_hash VARCHAR(128) NOT NULL,
-					cell_state JSONB NOT NULL,
-					updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
-				)
-				""");
-		execute(statement, """
-				CREATE TABLE IF NOT EXISTS bms.site_setting (
-					setting_key VARCHAR(128) PRIMARY KEY,
-					setting_value JSONB NOT NULL,
-					updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-					updated_by UUID REFERENCES bms.auth_user(id)
-				)
-				""");
 		execute(statement, """
 				CREATE TABLE IF NOT EXISTS bms.asset_site_profile (
 					id SMALLINT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
@@ -73,53 +51,12 @@ final class FeatureSchemaMigration {
 					updated_by UUID REFERENCES bms.auth_user(id)
 				)
 				""");
-		// Move only a valid legacy object. An existing relational row wins, but in
-		// that case the legacy value remains available instead of being discarded.
-		execute(statement, """
-				WITH moved AS (
-					INSERT INTO bms.asset_site_profile(id,owner,operational_team,substation,coordinates,maxicom_serial,updated_at,updated_by)
-					SELECT 1, NULLIF(setting_value->>'owner',''), NULLIF(setting_value->>'operationalTeam',''),
-						NULLIF(setting_value->>'substation',''), NULLIF(setting_value->>'coordinates',''),
-						NULLIF(setting_value->>'maxicomSerial',''), updated_at, updated_by
-					FROM bms.site_setting
-					WHERE setting_key='asset_management.site_profile.v1' AND jsonb_typeof(setting_value)='object'
-					AND NOT EXISTS (
-						SELECT 1 FROM jsonb_each(CASE WHEN jsonb_typeof(setting_value)='object'
-							THEN setting_value ELSE '{}'::jsonb END) AS field
-						WHERE field.key IN ('owner','operationalTeam','substation','coordinates','maxicomSerial')
-							AND jsonb_typeof(field.value) NOT IN ('string','null')
-					)
-					ON CONFLICT (id) DO NOTHING RETURNING id
-				)
-				DELETE FROM bms.site_setting WHERE setting_key='asset_management.site_profile.v1'
-				AND EXISTS (SELECT 1 FROM moved)
-				""");
-			execute(statement, """
-				CREATE TABLE IF NOT EXISTS bms.string_threshold (
-					string_id UUID PRIMARY KEY REFERENCES bms.bms_string(id) ON DELETE CASCADE,
-					low_voltage NUMERIC, high_voltage NUMERIC, high_temperature NUMERIC,
-					high_resistance NUMERIC, rated_resistance_uohm NUMERIC,
-					updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
-				)
-				""");
-			execute(statement, """
-				CREATE TABLE IF NOT EXISTS bms.string_operation (
-					id UUID PRIMARY KEY,
-					string_id UUID REFERENCES bms.bms_string(id) ON DELETE SET NULL,
-					operation_type VARCHAR(32) NOT NULL,
-					status VARCHAR(32) NOT NULL,
-					requested_by UUID REFERENCES bms.auth_user(id),
-					error_message VARCHAR(1024),
-					created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-					completed_at TIMESTAMPTZ
-				)
-				""");
 		execute(statement, """
 				CREATE TABLE IF NOT EXISTS bms.asset (
 					id UUID PRIMARY KEY, string_id UUID REFERENCES bms.bms_string(id) ON DELETE SET NULL,
 					asset_type VARCHAR(64) NOT NULL, serial_number VARCHAR(160), manufacturer VARCHAR(160),
 					model VARCHAR(160), manufacture_date DATE, installation_date DATE,
-					replacement_soh_threshold NUMERIC, metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+					replacement_soh_threshold NUMERIC,
 					created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 				)
 				""");
@@ -131,7 +68,7 @@ final class FeatureSchemaMigration {
 				"test_negative_terminal_temp NUMERIC", "soh_warning_threshold NUMERIC", "replacement_date DATE" }) {
 			execute(statement, "ALTER TABLE bms.asset ADD COLUMN IF NOT EXISTS " + column);
 		}
-		migrateAssetMetadata(connection);
+		if (TypedNonCalibrationMigration.columnExists(connection, "asset", "metadata")) migrateAssetMetadata(connection);
 		execute(statement, """
 				CREATE TABLE IF NOT EXISTS bms.asset_soh_history (
 					id BIGSERIAL PRIMARY KEY, asset_id UUID NOT NULL REFERENCES bms.asset(id) ON DELETE CASCADE,
@@ -180,7 +117,6 @@ final class FeatureSchemaMigration {
 			execute(statement, "ALTER TABLE bms.discharge_event ADD COLUMN IF NOT EXISTS automatic_stop_current_a NUMERIC");
 			execute(statement, "ALTER TABLE bms.discharge_event ADD COLUMN IF NOT EXISTS sample_interval_seconds INTEGER NOT NULL DEFAULT 1800");
 			execute(statement, "ALTER TABLE bms.discharge_event ALTER COLUMN sample_interval_seconds SET DEFAULT 1800");
-			execute(statement, "UPDATE bms.discharge_calibration_config SET sample_interval_seconds=1800,updated_at=now() WHERE id=1 AND sample_interval_seconds=60");
 			execute(statement, "ALTER TABLE bms.discharge_event ADD COLUMN IF NOT EXISTS time_scale_factor NUMERIC NOT NULL DEFAULT 1");
 			execute(statement, "ALTER TABLE bms.discharge_event ADD COLUMN IF NOT EXISTS invalid_sample_count INTEGER NOT NULL DEFAULT 0");
 			execute(statement, "ALTER TABLE bms.discharge_event ADD COLUMN IF NOT EXISTS last_sample_at TIMESTAMPTZ");
@@ -212,49 +148,42 @@ final class FeatureSchemaMigration {
 					created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 				)
 				""");
-			execute(statement, """
-				CREATE TABLE IF NOT EXISTS bms.soh_schedule (
-					id UUID PRIMARY KEY, string_id UUID NOT NULL REFERENCES bms.bms_string(id) ON DELETE CASCADE,
-					schedule_type VARCHAR(32) NOT NULL, cron_expression VARCHAR(128), enabled BOOLEAN NOT NULL DEFAULT TRUE,
-					created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
-				)
-				""");
-			execute(statement, """
-				CREATE TABLE IF NOT EXISTS bms.latest_value (
-					string_id UUID NOT NULL REFERENCES bms.bms_string(id) ON DELETE CASCADE,
-					cell_index INTEGER, metric VARCHAR(64) NOT NULL, value NUMERIC, quality VARCHAR(32),
-					measured_at TIMESTAMPTZ NOT NULL, PRIMARY KEY (string_id, cell_index, metric)
-				)
-				""");
-			execute(statement, """
-				CREATE TABLE IF NOT EXISTS bms.measurement_raw (
-					measured_at TIMESTAMPTZ NOT NULL, string_id UUID NOT NULL REFERENCES bms.bms_string(id) ON DELETE CASCADE,
-					cell_index INTEGER, metric VARCHAR(64) NOT NULL, value NUMERIC, quality VARCHAR(32) NOT NULL,
-					PRIMARY KEY (measured_at, string_id, cell_index, metric)
-				) PARTITION BY RANGE (measured_at)
-				""");
-			execute(statement, """
-				CREATE TABLE IF NOT EXISTS bms.measurement_hourly (
-					hour_start TIMESTAMPTZ NOT NULL, string_id UUID NOT NULL REFERENCES bms.bms_string(id) ON DELETE CASCADE,
-					cell_index INTEGER, metric VARCHAR(64) NOT NULL, min_value NUMERIC, max_value NUMERIC,
-					avg_value NUMERIC, sample_count BIGINT NOT NULL,
-					PRIMARY KEY (hour_start, string_id, cell_index, metric)
-				)
-				""");
-			execute(statement, "CREATE INDEX IF NOT EXISTS measurement_hourly_string_metric_time ON bms.measurement_hourly(string_id, metric, hour_start DESC)");
-			execute(statement, """
-				CREATE TABLE IF NOT EXISTS bms.email_alert_event (
-					event_key VARCHAR(256) PRIMARY KEY, active BOOLEAN NOT NULL,
-					last_sent_at TIMESTAMPTZ, last_delivery_status VARCHAR(16) NOT NULL,
-					updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
-				)
-				""");
+			io.openems.edge.bms.service.measurement.implement.persistence.MeasurementSchemaMigration.migrate(connection);
 			migrateCalibrationEvents(statement);
-			migrateMonitoringHistory(statement);
 			migrateMonitoringAlarms(statement);
 			migrateMonitoringPublication(statement);
+			io.openems.edge.bms.service.calibration.implement.persistence.CalibrationRuntimeRepository.createSchema(connection);
+			execute(statement,"ALTER TABLE bms.calibration_stage DISABLE TRIGGER calibration_stage_immutable");
+			io.openems.edge.bms.service.calibration.implement.persistence.CalibrationListsSchemaMigration.migrate(connection);
+			io.openems.edge.bms.service.calibration.implement.persistence.CalibrationStageSettingsRepository.migrate(connection);
+			io.openems.edge.bms.service.calibration.implement.persistence.CalibrationProcessPolicyRepository.migrate(connection);
+			io.openems.edge.bms.service.calibration.implement.persistence.CalibrationRuntimeRepository.migrateLegacy(connection);
+			io.openems.edge.bms.service.calibration.implement.persistence.CalibrationRuntimeRepository.retireLegacy(connection);
+			io.openems.edge.bms.service.calibration.implement.persistence.CalibrationMeasurementMigration.migrate(connection);
+			io.openems.edge.bms.service.calibration.implement.persistence.CalibrationDischargeResultMigration.migrate(connection);
+			io.openems.edge.bms.service.calibration.implement.persistence.CalibrationAuditSchemaMigration.migrate(connection);
+			io.openems.edge.bms.service.calibration.implement.persistence.CalibrationAuditSchemaMigration.backfill(connection);
+			execute(statement,"ALTER TABLE bms.calibration_report DISABLE TRIGGER calibration_report_append_only");
+			io.openems.edge.bms.service.calibration.implement.persistence.CalibrationReportSchemaMigration.migrate(connection);
+			execute(statement,"ALTER TABLE bms.calibration_report ENABLE TRIGGER calibration_report_append_only");
+			TypedNonCalibrationMigration.migrate(connection);
+			MonitoringTypedSchemaMigration.migrate(connection);
+			MonitoringTypedSchemaMigration.installAttemptOwnership(connection);
+			MonitoringTypedSchemaMigration.retireLegacyHistory(connection);
+			io.openems.edge.bms.service.calibration.implement.persistence.CalibrationAuditSchemaMigration.contract(connection);
+			contractTypedCalibration(statement);
+			io.openems.edge.bms.service.calibration.implement.persistence.CalibrationRuntimeRepository.finishConsolidation(connection);
+			io.openems.edge.bms.service.calibration.implement.persistence.CalibrationTypedGuards.install(connection);
+			io.openems.edge.bms.service.calibration.implement.persistence.CalibrationListsSchemaMigration.installEventGuards(connection);
+			io.openems.edge.bms.service.calibration.implement.persistence.CalibrationReportSchemaMigration.installGuards(connection);
+			execute(statement,"ALTER TABLE bms.calibration_stage ENABLE TRIGGER calibration_stage_immutable");
+			io.openems.edge.bms.service.measurement.implement.persistence.MeasurementSchemaMigration.installOwnershipGuard(connection);
+			SchemaContractGuard.retireUnusedTables(connection);
+			SchemaContractGuard.retireLegacyStringThreshold(connection);
+			io.openems.edge.bms.service.discharge.implement.persistence.LegacyDischargeArchiveMigration.migrate(connection);
+			SchemaContractGuard.assertTypedStorage(connection);
 			execute(statement,
-					"INSERT INTO bms.schema_version(version) VALUES (2),(3),(4),(5),(6),(7),(8) ON CONFLICT DO NOTHING");
+					"INSERT INTO bms.schema_version(version) VALUES (2),(3),(4),(5),(6),(7),(8),(9),(10),(11),(12),(13),(14) ON CONFLICT DO NOTHING");
 			connection.commit();
 			LoggerFactory.getLogger(FeatureSchemaMigration.class).info("MaxiEMS BMS feature schema is ready.");
 		} catch (SQLException e) {
@@ -263,128 +192,23 @@ final class FeatureSchemaMigration {
 		}
 	}
 
+	private static void contractTypedCalibration(java.sql.Statement statement)throws SQLException{
+		execute(statement,"ALTER TABLE bms.calibration_event DROP COLUMN IF EXISTS blockers,DROP COLUMN IF EXISTS missing_evidence,DROP COLUMN IF EXISTS final_result,DROP COLUMN IF EXISTS reference_calibration_event_id");
+		execute(statement,"ALTER TABLE bms.calibration_stage DROP COLUMN IF EXISTS properties,DROP COLUMN IF EXISTS blocker_detail");
+		execute(statement,"ALTER TABLE bms.calibration_process DROP COLUMN IF EXISTS properties");
+		execute(statement,"ALTER TABLE bms.calibration_report DROP COLUMN IF EXISTS report_data,DROP COLUMN IF EXISTS content_hash");
+	}
+
 	private static void execute(java.sql.Statement statement, String sql) throws SQLException {
 		statement.execute(sql);
 	}
 
 	private static void migrateMonitoringPublication(java.sql.Statement statement) throws SQLException {
-		// Monitoring remains operational before the first approved baseline. No
-		// calibration tables or existing reference identities are rewritten here.
-		for (var table : java.util.List.of("monitoring_raw", "monitoring_5m", "monitoring_hourly",
-				"monitoring_alarm_occurrence", "monitoring_alarm_transition")) {
-			for (var column : java.util.List.of("reference_event_id", "reference_curve_version_id",
-					"reference_process_id", "reference_process_attempt", "reference_float_sample_id",
-					"reference_voc_sample_id", "reference_content_hash")) {
-				execute(statement, "ALTER TABLE bms." + table + " ALTER COLUMN " + column + " DROP NOT NULL");
-			}
-		}
+
 		execute(statement, "ALTER TABLE bms.monitoring_alarm_processor_state"
 				+ " ADD COLUMN IF NOT EXISTS last_publication_generation UUID");
 		execute(statement, "ALTER TABLE bms.monitoring_alarm_processor_state"
 				+ " ADD COLUMN IF NOT EXISTS last_publication_revision BIGINT");
-	}
-
-	private static void migrateMonitoringHistory(java.sql.Statement statement) throws SQLException {
-		execute(statement, """
-			CREATE TABLE IF NOT EXISTS bms.monitoring_history_state (
-				string_id UUID PRIMARY KEY REFERENCES bms.bms_string(id) ON DELETE CASCADE,
-				last_seen_generation UUID,
-				last_seen_sequence BIGINT CHECK (last_seen_sequence IS NULL OR last_seen_sequence >= 0),
-				last_seen_captured_at TIMESTAMPTZ,
-				last_persisted_captured_at TIMESTAMPTZ,
-				updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
-			)
-			""");
-		execute(statement, """
-			CREATE TABLE IF NOT EXISTS bms.monitoring_raw (
-				string_id UUID NOT NULL REFERENCES bms.bms_string(id) ON DELETE CASCADE,
-				source_generation UUID NOT NULL,
-				source_sequence BIGINT NOT NULL CHECK (source_sequence >= 0),
-				captured_at TIMESTAMPTZ NOT NULL,
-				current_measured_at TIMESTAMPTZ,
-				current_quality VARCHAR(32) NOT NULL,
-				stale BOOLEAN NOT NULL,
-				reference_event_id BIGINT NOT NULL,
-				reference_curve_version_id BIGINT NOT NULL,
-				reference_process_id BIGINT NOT NULL,
-				reference_process_attempt INTEGER NOT NULL CHECK (reference_process_attempt >= 0),
-				reference_float_sample_id BIGINT NOT NULL,
-				reference_voc_sample_id BIGINT NOT NULL,
-				reference_content_hash VARCHAR(128) NOT NULL,
-				operating_mode VARCHAR(24) NOT NULL,
-				operating_mode_source VARCHAR(32) NOT NULL,
-				operating_mode_quality VARCHAR(24) NOT NULL,
-				current_direction_mapping VARCHAR(16) NOT NULL,
-				alarm_mask INTEGER NOT NULL,
-				quality_warning VARCHAR(512),
-				battery_voltage_v DOUBLE PRECISION,
-				midpoint_voltage_v DOUBLE PRECISION,
-				battery_current_a DOUBLE PRECISION,
-				battery_power_w DOUBLE PRECISION,
-				float_current_a DOUBLE PRECISION,
-				min_cell_voltage_v DOUBLE PRECISION,
-				max_cell_voltage_v DOUBLE PRECISION,
-				average_cell_voltage_v DOUBLE PRECISION,
-				max_cell_resistance_uohm INTEGER,
-				average_cell_resistance_uohm DOUBLE PRECISION,
-				ambient_temperature_c DOUBLE PRECISION,
-				max_cell_temperature_c DOUBLE PRECISION,
-				average_cell_temperature_c DOUBLE PRECISION,
-				battery_soc_pct DOUBLE PRECISION,
-				remaining_discharge_hours DOUBLE PRECISION,
-				battery_soh_pct DOUBLE PRECISION,
-				minimum_cell_soh_pct DOUBLE PRECISION,
-				persisted_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-				PRIMARY KEY (string_id,source_generation,source_sequence)
-			)
-			""");
-		execute(statement,
-				"CREATE INDEX IF NOT EXISTS monitoring_raw_string_time ON bms.monitoring_raw(string_id,captured_at DESC)");
-		for (var table : new String[] { "monitoring_5m", "monitoring_hourly" }) {
-			execute(statement, """
-				CREATE TABLE IF NOT EXISTS bms.%s (
-					string_id UUID NOT NULL REFERENCES bms.bms_string(id) ON DELETE CASCADE,
-					bucket_start TIMESTAMPTZ NOT NULL,
-					bucket_end TIMESTAMPTZ NOT NULL,
-					sample_count BIGINT NOT NULL CHECK (sample_count > 0),
-					first_captured_at TIMESTAMPTZ NOT NULL,
-					last_captured_at TIMESTAMPTZ NOT NULL,
-					reference_event_id BIGINT NOT NULL,
-					reference_curve_version_id BIGINT NOT NULL,
-					reference_process_id BIGINT NOT NULL,
-					reference_process_attempt INTEGER NOT NULL CHECK (reference_process_attempt >= 0),
-					reference_float_sample_id BIGINT NOT NULL,
-					reference_voc_sample_id BIGINT NOT NULL,
-					reference_content_hash VARCHAR(128) NOT NULL,
-					mixed_reference BOOLEAN NOT NULL,
-					last_operating_mode VARCHAR(24) NOT NULL,
-					last_operating_mode_quality VARCHAR(24) NOT NULL,
-					alarm_mask_or INTEGER NOT NULL,
-					stale_sample_count BIGINT NOT NULL,
-					metrics_min JSONB NOT NULL,
-					metrics_max JSONB NOT NULL,
-					metrics_avg JSONB NOT NULL,
-					metrics_count JSONB NOT NULL,
-					created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-					PRIMARY KEY (string_id,bucket_start),
-					CHECK (bucket_end > bucket_start),
-					CHECK (first_captured_at <= last_captured_at)
-				)
-				""".formatted(table));
-			execute(statement, "ALTER TABLE bms." + table
-					+ " ADD COLUMN IF NOT EXISTS reference_process_id BIGINT");
-			execute(statement, "ALTER TABLE bms." + table
-					+ " ADD COLUMN IF NOT EXISTS reference_process_attempt INTEGER"
-					+ " CHECK (reference_process_attempt IS NULL OR reference_process_attempt >= 0)");
-			execute(statement, "ALTER TABLE bms." + table
-					+ " ADD COLUMN IF NOT EXISTS reference_float_sample_id BIGINT");
-			execute(statement, "ALTER TABLE bms." + table
-					+ " ADD COLUMN IF NOT EXISTS reference_voc_sample_id BIGINT");
-			execute(statement, "ALTER TABLE bms." + table
-					+ " ADD COLUMN IF NOT EXISTS metrics_count JSONB NOT NULL DEFAULT '{}'::jsonb");
-			execute(statement, "CREATE INDEX IF NOT EXISTS " + table + "_string_time ON bms." + table
-					+ "(string_id,bucket_start DESC)");
-		}
 	}
 
 	private static void migrateMonitoringAlarms(java.sql.Statement statement) throws SQLException {
@@ -421,13 +245,6 @@ final class FeatureSchemaMigration {
 				trigger_generation UUID NOT NULL,
 				trigger_sequence BIGINT NOT NULL CHECK (trigger_sequence >= 0),
 				trigger_captured_at TIMESTAMPTZ NOT NULL,
-				reference_event_id BIGINT NOT NULL,
-				reference_curve_version_id BIGINT NOT NULL,
-				reference_process_id BIGINT NOT NULL,
-				reference_process_attempt INTEGER NOT NULL CHECK (reference_process_attempt >= 0),
-				reference_float_sample_id BIGINT NOT NULL,
-				reference_voc_sample_id BIGINT NOT NULL,
-				reference_content_hash VARCHAR(128) NOT NULL,
 				active_calibration_event_id BIGINT,
 				active_calibration_stage_id BIGINT,
 				active_calibration_process_id BIGINT,
@@ -499,13 +316,6 @@ final class FeatureSchemaMigration {
 				source_generation UUID NOT NULL,
 				source_sequence BIGINT NOT NULL CHECK (source_sequence >= 0),
 				source_captured_at TIMESTAMPTZ NOT NULL,
-				reference_event_id BIGINT NOT NULL,
-				reference_curve_version_id BIGINT NOT NULL,
-				reference_process_id BIGINT NOT NULL,
-				reference_process_attempt INTEGER NOT NULL CHECK (reference_process_attempt >= 0),
-				reference_float_sample_id BIGINT NOT NULL,
-				reference_voc_sample_id BIGINT NOT NULL,
-				reference_content_hash VARCHAR(128) NOT NULL,
 				policy_version INTEGER NOT NULL CHECK (policy_version > 0),
 				raise_samples INTEGER NOT NULL CHECK (raise_samples > 0),
 				clear_samples INTEGER NOT NULL CHECK (clear_samples > 0),
@@ -534,15 +344,10 @@ final class FeatureSchemaMigration {
 				event_version BIGINT NOT NULL DEFAULT 0 CONSTRAINT calibration_event_version_check CHECK (event_version >= 0),
 				measurement_revision BIGINT NOT NULL DEFAULT 0 CONSTRAINT calibration_measurement_revision_check CHECK (measurement_revision >= 0),
 				record_schema_version SMALLINT NOT NULL DEFAULT 1 CHECK (record_schema_version > 0),
-				configuration_snapshot JSONB NOT NULL,
-				reference_calibration_event_id BIGINT REFERENCES bms.calibration_event(id) ON DELETE RESTRICT,
 				created_by UUID NOT NULL REFERENCES bms.auth_user(id) ON DELETE RESTRICT,
 				created_by_name VARCHAR(160) NOT NULL,
 				started_at TIMESTAMPTZ, completed_at TIMESTAMPTZ, closed_at TIMESTAMPTZ,
 				restart_revalidation_required BOOLEAN NOT NULL DEFAULT FALSE,
-				blockers JSONB NOT NULL DEFAULT '[]'::jsonb,
-				missing_evidence JSONB NOT NULL DEFAULT '[]'::jsonb,
-				final_result JSONB,
 				created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
 				CONSTRAINT calibration_event_time_order_check CHECK
 					((started_at IS NULL OR completed_at IS NULL OR started_at <= completed_at)
@@ -580,11 +385,6 @@ final class FeatureSchemaMigration {
 				"ALTER TABLE bms.calibration_event ADD COLUMN IF NOT EXISTS record_schema_version SMALLINT NOT NULL DEFAULT 1");
 		execute(statement,
 				"ALTER TABLE bms.calibration_event ADD COLUMN IF NOT EXISTS restart_revalidation_required BOOLEAN NOT NULL DEFAULT FALSE");
-		execute(statement,
-				"ALTER TABLE bms.calibration_event ADD COLUMN IF NOT EXISTS blockers JSONB NOT NULL DEFAULT '[]'::jsonb");
-		execute(statement,
-				"ALTER TABLE bms.calibration_event ADD COLUMN IF NOT EXISTS missing_evidence JSONB NOT NULL DEFAULT '[]'::jsonb");
-		execute(statement, "ALTER TABLE bms.calibration_event ADD COLUMN IF NOT EXISTS final_result JSONB");
 		execute(statement, "ALTER TABLE bms.calibration_event ADD COLUMN IF NOT EXISTS baseline_approved_at TIMESTAMPTZ");
 		execute(statement, "ALTER TABLE bms.calibration_event ADD COLUMN IF NOT EXISTS baseline_approved_by UUID REFERENCES bms.auth_user(id) ON DELETE RESTRICT");
 		execute(statement, "ALTER TABLE bms.calibration_event ADD COLUMN IF NOT EXISTS baseline_approved_by_name VARCHAR(160)");
@@ -599,6 +399,7 @@ final class FeatureSchemaMigration {
 				END IF;
 			END $$
 			""");
+		io.openems.edge.bms.service.calibration.implement.persistence.CalibrationConfigurationRepository.migrate(statement.getConnection());
 		execute(statement, """
 			CREATE TABLE IF NOT EXISTS bms.calibration_stage (
 				id BIGSERIAL PRIMARY KEY,
@@ -611,10 +412,9 @@ final class FeatureSchemaMigration {
 				state VARCHAR(32) NOT NULL DEFAULT 'NOT_STARTED' CONSTRAINT calibration_stage_state_check CHECK
 					(state IN ('NOT_STARTED','READY','ACTIVE','BLOCKED','REVALIDATION_REQUIRED','COMPLETED','SKIPPED','FAILED')),
 				property_schema_version SMALLINT NOT NULL DEFAULT 1 CHECK (property_schema_version > 0),
-				properties JSONB NOT NULL DEFAULT '{}'::jsonb,
 				result VARCHAR(32) CONSTRAINT calibration_stage_result_check CHECK
 					(result IS NULL OR result IN ('PASS','FAIL','COMPLETED_WITH_GAPS','NOT_APPLICABLE')),
-				blocker_code VARCHAR(64), blocker_detail JSONB,
+				blocker_code VARCHAR(64),
 				started_at TIMESTAMPTZ, completed_at TIMESTAMPTZ,
 				started_by UUID REFERENCES bms.auth_user(id) ON DELETE RESTRICT,
 				completed_by UUID REFERENCES bms.auth_user(id) ON DELETE RESTRICT,
@@ -625,11 +425,8 @@ final class FeatureSchemaMigration {
 				""");
 		execute(statement,
 				"ALTER TABLE bms.calibration_stage ADD COLUMN IF NOT EXISTS property_schema_version SMALLINT NOT NULL DEFAULT 1");
-		execute(statement,
-				"ALTER TABLE bms.calibration_stage ADD COLUMN IF NOT EXISTS properties JSONB NOT NULL DEFAULT '{}'::jsonb");
 		execute(statement, "ALTER TABLE bms.calibration_stage ADD COLUMN IF NOT EXISTS result VARCHAR(32)");
 		execute(statement, "ALTER TABLE bms.calibration_stage ADD COLUMN IF NOT EXISTS blocker_code VARCHAR(64)");
-		execute(statement, "ALTER TABLE bms.calibration_stage ADD COLUMN IF NOT EXISTS blocker_detail JSONB");
 		execute(statement, "ALTER TABLE bms.calibration_stage ADD COLUMN IF NOT EXISTS started_at TIMESTAMPTZ");
 		execute(statement, "ALTER TABLE bms.calibration_stage ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ");
 		execute(statement,
@@ -653,7 +450,7 @@ final class FeatureSchemaMigration {
 				calibration_stage_id BIGINT NOT NULL, from_state VARCHAR(32), to_state VARCHAR(32) NOT NULL,
 				action VARCHAR(64) NOT NULL, reason VARCHAR(512),
 				actor_id UUID REFERENCES bms.auth_user(id) ON DELETE RESTRICT, actor_name VARCHAR(160),
-				evidence JSONB NOT NULL DEFAULT '{}'::jsonb, resulting_event_version BIGINT NOT NULL CHECK (resulting_event_version >= 0),
+				resulting_event_version BIGINT NOT NULL CHECK (resulting_event_version >= 0),
 				transition_order SMALLINT NOT NULL DEFAULT 0 CHECK (transition_order >= 0), occurred_at TIMESTAMPTZ NOT NULL DEFAULT now(),
 				UNIQUE (calibration_event_id,resulting_event_version,transition_order),
 				FOREIGN KEY (calibration_stage_id,calibration_event_id)
@@ -676,8 +473,6 @@ final class FeatureSchemaMigration {
 				"ALTER TABLE bms.calibration_transition ADD COLUMN IF NOT EXISTS actor_id UUID REFERENCES bms.auth_user(id) ON DELETE RESTRICT");
 		execute(statement, "ALTER TABLE bms.calibration_transition ADD COLUMN IF NOT EXISTS actor_name VARCHAR(160)");
 		execute(statement,
-				"ALTER TABLE bms.calibration_transition ADD COLUMN IF NOT EXISTS evidence JSONB NOT NULL DEFAULT '{}'::jsonb");
-		execute(statement,
 				"ALTER TABLE bms.calibration_transition ADD COLUMN IF NOT EXISTS resulting_event_version BIGINT NOT NULL DEFAULT 0");
 		execute(statement,
 				"ALTER TABLE bms.calibration_transition ADD COLUMN IF NOT EXISTS transition_order SMALLINT NOT NULL DEFAULT 0");
@@ -695,7 +490,6 @@ final class FeatureSchemaMigration {
 					(state IN ('NOT_STARTED','ACTIVE','BLOCKED','COMPLETED','FAILED')),
 				sampling_policy VARCHAR(32) NOT NULL CHECK
 					(sampling_policy IN ('NONE','FINAL_SNAPSHOT','PERIODIC','CONTINUOUS')),
-				properties JSONB NOT NULL DEFAULT '{}'::jsonb,
 				started_at TIMESTAMPTZ, completed_at TIMESTAMPTZ,
 				started_by UUID REFERENCES bms.auth_user(id) ON DELETE RESTRICT,
 				completed_by UUID REFERENCES bms.auth_user(id) ON DELETE RESTRICT,
@@ -706,299 +500,52 @@ final class FeatureSchemaMigration {
 				CHECK (started_at IS NULL OR completed_at IS NULL OR started_at <= completed_at)
 			)
 			""");
-		execute(statement, """
-			CREATE TABLE IF NOT EXISTS bms.calibration_process_transition (
-				id BIGSERIAL PRIMARY KEY,
-				calibration_event_id BIGINT NOT NULL, calibration_stage_id BIGINT NOT NULL,
-				calibration_process_id BIGINT NOT NULL,
-				from_state VARCHAR(32), to_state VARCHAR(32) NOT NULL, action VARCHAR(64) NOT NULL,
-				reason VARCHAR(512), actor_id UUID REFERENCES bms.auth_user(id) ON DELETE RESTRICT,
-				actor_name VARCHAR(160), resulting_event_version BIGINT NOT NULL CHECK (resulting_event_version >= 0),
-				occurred_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-				FOREIGN KEY (calibration_process_id,calibration_event_id,calibration_stage_id)
-					REFERENCES bms.calibration_process(id,calibration_event_id,calibration_stage_id) ON DELETE RESTRICT
-			)
-			""");
-		execute(statement, """
+		execute(statement,"""
 			CREATE TABLE IF NOT EXISTS bms.calibration_sample (
-				id BIGSERIAL PRIMARY KEY, calibration_event_id BIGINT NOT NULL REFERENCES bms.calibration_event(id) ON DELETE RESTRICT,
-				calibration_stage_id BIGINT NOT NULL, calibration_process_id BIGINT,
-				process_attempt_number INTEGER CHECK (process_attempt_number IS NULL OR process_attempt_number >= 0),
-				snapshot_generation UUID NOT NULL,
-				snapshot_sequence BIGINT NOT NULL CHECK (snapshot_sequence >= 0), measurement_time TIMESTAMPTZ NOT NULL,
-				persistence_reason VARCHAR(48) NOT NULL CONSTRAINT calibration_sample_reason_check CHECK (persistence_reason IN
-					('PERIODIC_SAMPLE','FINAL_SNAPSHOT','QUALITY_CHANGE','CURRENT_PEAK','DOD_MILESTONE_5_PERCENT','TARGET_DOD','CUTOFF','SAFETY_FLOOR')),
-				quality VARCHAR(32) NOT NULL CONSTRAINT calibration_sample_quality_check CHECK (quality IN
-					('VALID','INVALID','STALE','PARTIAL','CONFIGURATION_MISMATCH','CURRENT_UNAVAILABLE','CELL_DATA_INCOMPLETE','LEGACY_UNKNOWN')),
-				blocker_reason VARCHAR(64), raw_current_a NUMERIC, domain_current_a NUMERIC,
-				current_direction VARCHAR(16) CHECK (current_direction IS NULL OR current_direction IN ('POSITIVE','NEGATIVE')),
-				mapping_version BIGINT CHECK (mapping_version IS NULL OR mapping_version >= 0), current_measured_at TIMESTAMPTZ,
-				current_quality VARCHAR(32), string_voltage_v NUMERIC, midpoint_voltage_v NUMERIC, average_voltage_v NUMERIC,
-				ambient_temperature_c NUMERIC, average_cell_temperature_c NUMERIC,
-				delta_seconds NUMERIC CHECK (delta_seconds IS NULL OR delta_seconds >= 0),
-				delta_ah NUMERIC CHECK (delta_ah IS NULL OR delta_ah >= 0), raw_used_ah NUMERIC CHECK (raw_used_ah IS NULL OR raw_used_ah >= 0),
-				representative_discharge_temperature_c NUMERIC,
-				temperature_factor_kc NUMERIC CHECK (temperature_factor_kc IS NULL OR temperature_factor_kc > 0),
-				corrected_used_ah NUMERIC CHECK (corrected_used_ah IS NULL OR corrected_used_ah >= 0),
-				soc_pct NUMERIC CHECK (soc_pct IS NULL OR soc_pct BETWEEN 0 AND 100), soc_method VARCHAR(32),
-				dod_pct NUMERIC CHECK (dod_pct IS NULL OR dod_pct >= 0), float_target_voltage_v NUMERIC,
-				boost_target_voltage_v NUMERIC, created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-				UNIQUE (calibration_event_id,snapshot_generation,snapshot_sequence),
-				FOREIGN KEY (calibration_stage_id,calibration_event_id)
-					REFERENCES bms.calibration_stage(id,calibration_event_id) ON DELETE RESTRICT
-				)
+			 id BIGSERIAL PRIMARY KEY,calibration_event_id BIGINT NOT NULL REFERENCES bms.calibration_event(id),
+			 calibration_stage_id BIGINT NOT NULL,calibration_process_id BIGINT,process_attempt_number INTEGER,stage_attempt_number INTEGER NOT NULL DEFAULT 0,
+			 measurement_sample_id BIGINT NOT NULL REFERENCES bms.measurement_sample(id),string_id UUID NOT NULL REFERENCES bms.bms_string(id),
+			 persistence_reason VARCHAR(48) NOT NULL,quality VARCHAR(32) NOT NULL,blocker_reason VARCHAR(512),
+			 delta_seconds NUMERIC,delta_ah NUMERIC,raw_used_ah NUMERIC,representative_discharge_temperature_c NUMERIC,
+			 temperature_factor_kc NUMERIC,corrected_used_ah NUMERIC,dod_pct NUMERIC,float_target_voltage_v NUMERIC,boost_target_voltage_v NUMERIC,
+			 created_at TIMESTAMPTZ NOT NULL DEFAULT now(),UNIQUE(id,calibration_event_id,calibration_stage_id),
+			 FOREIGN KEY(calibration_stage_id,calibration_event_id) REFERENCES bms.calibration_stage(id,calibration_event_id),
+			 FOREIGN KEY(calibration_process_id,calibration_event_id,calibration_stage_id) REFERENCES bms.calibration_process(id,calibration_event_id,calibration_stage_id),
+			 CHECK((calibration_process_id IS NULL)=(process_attempt_number IS NULL)),CHECK(process_attempt_number>=0))
 			""");
-		addCalibrationSampleColumns(statement);
-		execute(statement, "ALTER TABLE bms.calibration_sample DROP CONSTRAINT IF EXISTS calibration_sample_reason_check");
-		execute(statement, "ALTER TABLE bms.calibration_sample ADD CONSTRAINT calibration_sample_reason_check CHECK "
-				+ "(persistence_reason IN ('PERIODIC_SAMPLE','FINAL_SNAPSHOT','QUALITY_CHANGE','CURRENT_PEAK',"
-				+ "'DOD_MILESTONE_5_PERCENT','TARGET_DOD','CUTOFF','SAFETY_FLOOR'))");
-		execute(statement, "ALTER TABLE bms.calibration_sample ADD COLUMN IF NOT EXISTS calibration_process_id BIGINT");
-		execute(statement,
-				"ALTER TABLE bms.calibration_sample ADD COLUMN IF NOT EXISTS process_attempt_number INTEGER CHECK (process_attempt_number IS NULL OR process_attempt_number >= 0)");
-		execute(statement, """
-			DO $$ BEGIN
-				IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='calibration_sample_event_stage_identity'
-					AND conrelid='bms.calibration_sample'::regclass) THEN
-					ALTER TABLE bms.calibration_sample ADD CONSTRAINT calibration_sample_event_stage_identity
-					UNIQUE (id,calibration_event_id,calibration_stage_id);
-				END IF;
-			END $$
-			""");
-		execute(statement, """
-			DO $$ BEGIN
-				IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='calibration_sample_process_fk'
-					AND conrelid='bms.calibration_sample'::regclass) THEN
-					ALTER TABLE bms.calibration_sample ADD CONSTRAINT calibration_sample_process_fk
-					FOREIGN KEY (calibration_process_id,calibration_event_id,calibration_stage_id)
-					REFERENCES bms.calibration_process(id,calibration_event_id,calibration_stage_id) ON DELETE RESTRICT;
-				END IF;
-			END $$
-			""");
-		execute(statement, """
-			CREATE TABLE IF NOT EXISTS bms.calibration_cell_sample (
-				calibration_sample_id BIGINT NOT NULL REFERENCES bms.calibration_sample(id) ON DELETE RESTRICT,
-				cell_index INTEGER NOT NULL CHECK (cell_index > 0), voltage_v NUMERIC, temperature_c NUMERIC,
-				resistance_uohm INTEGER CHECK (resistance_uohm IS NULL OR resistance_uohm >= 0),
-				soc_pct NUMERIC CHECK (soc_pct IS NULL OR soc_pct BETWEEN 0 AND 100), soc_method VARCHAR(32),
-				soh_pct NUMERIC CHECK (soh_pct IS NULL OR soh_pct BETWEEN 0 AND 100), soh_method VARCHAR(32),
-				quality VARCHAR(32) NOT NULL, availability_warning VARCHAR(64), PRIMARY KEY (calibration_sample_id,cell_index)
-				)
-				""");
-		execute(statement,
-				"ALTER TABLE bms.calibration_process ADD COLUMN IF NOT EXISTS attempt_number INTEGER NOT NULL DEFAULT 0 CHECK (attempt_number >= 0)");
-		execute(statement, "ALTER TABLE bms.calibration_cell_sample ADD COLUMN IF NOT EXISTS voltage_v NUMERIC");
-		execute(statement, "ALTER TABLE bms.calibration_cell_sample ADD COLUMN IF NOT EXISTS temperature_c NUMERIC");
-		execute(statement, "ALTER TABLE bms.calibration_cell_sample ADD COLUMN IF NOT EXISTS resistance_uohm INTEGER");
 		execute(statement, """
 			CREATE TABLE IF NOT EXISTS bms.calibration_sample_reason (
 				calibration_sample_id BIGINT NOT NULL REFERENCES bms.calibration_sample(id) ON DELETE RESTRICT,
 				persistence_reason VARCHAR(48) NOT NULL CHECK (persistence_reason IN
-					('PERIODIC_SAMPLE','FINAL_SNAPSHOT','QUALITY_CHANGE','CURRENT_PEAK',
-					 'DOD_MILESTONE_5_PERCENT','TARGET_DOD','CUTOFF','SAFETY_FLOOR')),
+					('PERIODIC_SAMPLE','START_SNAPSHOT','CUTOFF_BRACKET','FINAL_SNAPSHOT','QUALITY_CHANGE','CURRENT_PEAK',
+					 'DOD_MILESTONE_5_PERCENT','DISCHARGE_10AH','TARGET_DOD','CUTOFF','SAFETY_FLOOR')),
 				reason_key VARCHAR(96) NOT NULL DEFAULT '',
 				milestone_value NUMERIC,
 				created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
 				PRIMARY KEY (calibration_sample_id,persistence_reason,reason_key)
 			)
 			""");
-		execute(statement, """
-			CREATE TABLE IF NOT EXISTS bms.calibration_process_runtime (
-				calibration_process_id BIGINT NOT NULL REFERENCES bms.calibration_process(id) ON DELETE RESTRICT,
-				attempt_number INTEGER NOT NULL CHECK (attempt_number >= 0),
-				snapshot_generation UUID,
-				snapshot_sequence BIGINT CHECK (snapshot_sequence IS NULL OR snapshot_sequence >= 0),
-				last_captured_at TIMESTAMPTZ,
-				last_current_measured_at TIMESTAMPTZ,
-				last_domain_current_a NUMERIC,
-				last_periodic_persisted_at TIMESTAMPTZ,
-				quality_signature VARCHAR(512),
-				checkpoint_data JSONB NOT NULL DEFAULT '{}'::jsonb,
-				latest_measurement JSONB NOT NULL DEFAULT '{}'::jsonb,
-				blockers JSONB NOT NULL DEFAULT '[]'::jsonb,
-				recommendation VARCHAR(32),
-				created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-				updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-				PRIMARY KEY (calibration_process_id,attempt_number)
-			)
-			""");
-		// Existing installations created this table as a discharge-specific envelope.
-		// Add the common columns independently because CREATE TABLE IF NOT EXISTS does
-		// not evolve an already existing table.
-		execute(statement, "ALTER TABLE bms.calibration_process_runtime ADD COLUMN IF NOT EXISTS blockers JSONB NOT NULL DEFAULT '[]'::jsonb");
-		execute(statement, "ALTER TABLE bms.calibration_process_runtime ADD COLUMN IF NOT EXISTS recommendation VARCHAR(32)");
-		execute(statement, """
-			DO $$ BEGIN
-				IF NOT EXISTS (SELECT 1 FROM pg_constraint
-					WHERE conname='calibration_runtime_blockers_array'
-					AND conrelid='bms.calibration_process_runtime'::regclass) THEN
-					ALTER TABLE bms.calibration_process_runtime
-						ADD CONSTRAINT calibration_runtime_blockers_array
-						CHECK (jsonb_typeof(blockers)='array');
-				END IF;
-				IF NOT EXISTS (SELECT 1 FROM pg_constraint
-					WHERE conname='calibration_runtime_recommendation_check'
-					AND conrelid='bms.calibration_process_runtime'::regclass) THEN
-					ALTER TABLE bms.calibration_process_runtime
-						ADD CONSTRAINT calibration_runtime_recommendation_check
-						CHECK (recommendation IS NULL OR recommendation IN
-							('CONTINUE','BLOCKED','READY_TO_COMPLETE'));
-				END IF;
-			END $$
-			""");
-		execute(statement, """
+		io.openems.edge.bms.service.calibration.implement.persistence.CalibrationRuntimeRepository.createSchema(statement.getConnection());
+		execute(statement,"""
 			CREATE TABLE IF NOT EXISTS bms.calibration_discharge_runtime (
-				calibration_process_id BIGINT NOT NULL,
-				attempt_number INTEGER NOT NULL CHECK (attempt_number >= 0),
-				last_delta_ah NUMERIC CHECK (last_delta_ah IS NULL OR last_delta_ah >= 0),
-				raw_used_ah NUMERIC NOT NULL DEFAULT 0 CHECK (raw_used_ah >= 0),
-				official_used_ah NUMERIC NOT NULL DEFAULT 0 CHECK (official_used_ah >= 0),
-				next_dod_milestone_percent INTEGER NOT NULL DEFAULT 5
-					CHECK (next_dod_milestone_percent BETWEEN 5 AND 105
-						AND next_dod_milestone_percent % 5 = 0),
-				per_cell_state JSONB NOT NULL DEFAULT '{}'::jsonb,
-				crossed_cell_count INTEGER NOT NULL DEFAULT 0 CHECK (crossed_cell_count >= 0),
-				configured_cell_count INTEGER CHECK (configured_cell_count IS NULL OR configured_cell_count > 0),
-				string_safe_usable_capacity_ah NUMERIC
-					CHECK (string_safe_usable_capacity_ah IS NULL OR string_safe_usable_capacity_ah >= 0),
-				all_cells_endpoint_ah NUMERIC
-					CHECK (all_cells_endpoint_ah IS NULL OR all_cells_endpoint_ah >= 0),
-				safety_state VARCHAR(32) NOT NULL DEFAULT 'CLEAR'
-					CHECK (safety_state IN ('CLEAR','LATCHED','STOP_CONFIRMED')),
-				safety_triggered_at TIMESTAMPTZ,
-				frozen_used_ah NUMERIC CHECK (frozen_used_ah IS NULL OR frozen_used_ah >= 0),
-				safety_trigger_cells JSONB NOT NULL DEFAULT '[]'::jsonb,
-				created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-				updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-				PRIMARY KEY (calibration_process_id,attempt_number),
-				FOREIGN KEY (calibration_process_id,attempt_number)
-					REFERENCES bms.calibration_process_runtime(calibration_process_id,attempt_number)
-					ON DELETE RESTRICT
-			)
+				calibration_process_id BIGINT NOT NULL,attempt_number INTEGER NOT NULL CHECK(attempt_number>=0),
+				last_delta_ah NUMERIC,raw_used_ah NUMERIC NOT NULL DEFAULT 0,official_used_ah NUMERIC NOT NULL DEFAULT 0,
+				next_dod_milestone_percent INTEGER NOT NULL DEFAULT 5,next_10ah_milestone NUMERIC NOT NULL DEFAULT 10 CHECK(next_10ah_milestone>0),
+				crossed_cell_count INTEGER NOT NULL DEFAULT 0,configured_cell_count INTEGER,
+				string_safe_usable_capacity_ah NUMERIC,all_cells_endpoint_ah NUMERIC,
+				safety_state VARCHAR(32) NOT NULL DEFAULT 'CLEAR' CHECK(safety_state IN ('CLEAR','LATCHED','STOP_CONFIRMED')),
+				safety_triggered_at TIMESTAMPTZ,frozen_used_ah NUMERIC,created_at TIMESTAMPTZ NOT NULL DEFAULT now(),updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+				PRIMARY KEY(calibration_process_id,attempt_number))
 			""");
-		execute(statement, "ALTER TABLE bms.calibration_discharge_runtime ADD COLUMN IF NOT EXISTS crossed_cell_count INTEGER NOT NULL DEFAULT 0 CHECK (crossed_cell_count >= 0)");
-		execute(statement, "ALTER TABLE bms.calibration_discharge_runtime ADD COLUMN IF NOT EXISTS configured_cell_count INTEGER CHECK (configured_cell_count IS NULL OR configured_cell_count > 0)");
-		execute(statement, "ALTER TABLE bms.calibration_discharge_runtime ADD COLUMN IF NOT EXISTS string_safe_usable_capacity_ah NUMERIC CHECK (string_safe_usable_capacity_ah IS NULL OR string_safe_usable_capacity_ah >= 0)");
-		execute(statement, "ALTER TABLE bms.calibration_discharge_runtime ADD COLUMN IF NOT EXISTS all_cells_endpoint_ah NUMERIC CHECK (all_cells_endpoint_ah IS NULL OR all_cells_endpoint_ah >= 0)");
-		execute(statement, "ALTER TABLE bms.calibration_discharge_runtime ADD COLUMN IF NOT EXISTS safety_trigger_cells JSONB NOT NULL DEFAULT '[]'::jsonb");
-		execute(statement, "ALTER TABLE bms.calibration_sample_reason DROP CONSTRAINT IF EXISTS calibration_sample_reason_persistence_reason_check");
-		execute(statement, "ALTER TABLE bms.calibration_sample_reason ADD CONSTRAINT calibration_sample_reason_persistence_reason_check CHECK (persistence_reason IN ('PERIODIC_SAMPLE','FINAL_SNAPSHOT','QUALITY_CHANGE','CURRENT_PEAK','DOD_MILESTONE_5_PERCENT','TARGET_DOD','CUTOFF','SAFETY_FLOOR'))");
-		execute(statement, """
-			DO $$ BEGIN
-				IF NOT EXISTS (SELECT 1 FROM pg_constraint
-					WHERE conname='calibration_discharge_capacity_order'
-					AND conrelid='bms.calibration_discharge_runtime'::regclass) THEN
-					ALTER TABLE bms.calibration_discharge_runtime
-						ADD CONSTRAINT calibration_discharge_capacity_order CHECK
-							(string_safe_usable_capacity_ah IS NULL OR all_cells_endpoint_ah IS NULL
-								OR string_safe_usable_capacity_ah <= all_cells_endpoint_ah);
-				END IF;
-				IF NOT EXISTS (SELECT 1 FROM pg_constraint
-					WHERE conname='calibration_discharge_safety_trigger_cells_array'
-					AND conrelid='bms.calibration_discharge_runtime'::regclass) THEN
-					ALTER TABLE bms.calibration_discharge_runtime
-						ADD CONSTRAINT calibration_discharge_safety_trigger_cells_array
-						CHECK (jsonb_typeof(safety_trigger_cells)='array');
-				END IF;
-				IF NOT EXISTS (SELECT 1 FROM pg_constraint
-					WHERE conname='calibration_discharge_crossed_count'
-					AND conrelid='bms.calibration_discharge_runtime'::regclass) THEN
-					ALTER TABLE bms.calibration_discharge_runtime
-						ADD CONSTRAINT calibration_discharge_crossed_count CHECK
-							(configured_cell_count IS NULL OR crossed_cell_count <= configured_cell_count);
-				END IF;
-			END $$
+		execute(statement,"""
+			DO $$ BEGIN IF NOT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='bms' AND table_name='calibration_discharge_runtime' AND column_name='next_10ah_milestone') THEN
+				ALTER TABLE bms.calibration_discharge_runtime ADD COLUMN next_10ah_milestone NUMERIC NOT NULL DEFAULT 10 CHECK(next_10ah_milestone>0);
+				UPDATE bms.calibration_discharge_runtime SET next_10ah_milestone=(floor(official_used_ah/10)+1)*10;
+			END IF; END $$
 			""");
-		// Copy discharge-only state out of the old mixed runtime row only when an
-		// installation actually still has legacy columns. Dynamic SQL avoids resolving
-		// removed columns on fresh/already-split schemas. If a partially split schema
-		// already has an extension row, the mixed row remains authoritative until these
-		// columns are removed, so merge it instead of silently discarding its values.
-		execute(statement, """
-			DO $$ BEGIN
-				IF EXISTS (SELECT 1 FROM information_schema.columns
-					WHERE table_schema='bms' AND table_name='calibration_process_runtime'
-						AND column_name IN ('last_delta_ah','raw_used_ah','official_used_ah',
-							'next_dod_milestone_percent','per_cell_state','safety_state',
-							'safety_triggered_at','frozen_used_ah')) THEN
-					ALTER TABLE bms.calibration_process_runtime ADD COLUMN IF NOT EXISTS last_delta_ah NUMERIC;
-					ALTER TABLE bms.calibration_process_runtime ADD COLUMN IF NOT EXISTS raw_used_ah NUMERIC NOT NULL DEFAULT 0;
-					ALTER TABLE bms.calibration_process_runtime ADD COLUMN IF NOT EXISTS official_used_ah NUMERIC NOT NULL DEFAULT 0;
-					ALTER TABLE bms.calibration_process_runtime ADD COLUMN IF NOT EXISTS next_dod_milestone_percent INTEGER NOT NULL DEFAULT 5;
-					ALTER TABLE bms.calibration_process_runtime ADD COLUMN IF NOT EXISTS per_cell_state JSONB NOT NULL DEFAULT '{}'::jsonb;
-					ALTER TABLE bms.calibration_process_runtime ADD COLUMN IF NOT EXISTS safety_state VARCHAR(32) NOT NULL DEFAULT 'CLEAR';
-					ALTER TABLE bms.calibration_process_runtime ADD COLUMN IF NOT EXISTS safety_triggered_at TIMESTAMPTZ;
-					ALTER TABLE bms.calibration_process_runtime ADD COLUMN IF NOT EXISTS frozen_used_ah NUMERIC;
-					EXECUTE $migration$
-						INSERT INTO bms.calibration_discharge_runtime
-							(calibration_process_id,attempt_number,last_delta_ah,raw_used_ah,official_used_ah,
-							 next_dod_milestone_percent,per_cell_state,safety_state,safety_triggered_at,
-							 frozen_used_ah,updated_at)
-						SELECT runtime.calibration_process_id,runtime.attempt_number,runtime.last_delta_ah,
-							runtime.raw_used_ah,runtime.official_used_ah,runtime.next_dod_milestone_percent,
-							runtime.per_cell_state,runtime.safety_state,runtime.safety_triggered_at,
-							runtime.frozen_used_ah,runtime.updated_at
-						FROM bms.calibration_process_runtime runtime
-						JOIN bms.calibration_process process ON process.id=runtime.calibration_process_id
-						WHERE process.process_type='CONTROLLED_DISCHARGE'
-						ON CONFLICT (calibration_process_id,attempt_number) DO UPDATE SET
-							last_delta_ah=EXCLUDED.last_delta_ah,
-							raw_used_ah=EXCLUDED.raw_used_ah,
-							official_used_ah=EXCLUDED.official_used_ah,
-							next_dod_milestone_percent=EXCLUDED.next_dod_milestone_percent,
-							per_cell_state=EXCLUDED.per_cell_state,
-							safety_state=EXCLUDED.safety_state,
-							safety_triggered_at=EXCLUDED.safety_triggered_at,
-							frozen_used_ah=EXCLUDED.frozen_used_ah,
-							updated_at=EXCLUDED.updated_at
-					$migration$;
-					ALTER TABLE bms.calibration_process_runtime DROP COLUMN last_delta_ah;
-					ALTER TABLE bms.calibration_process_runtime DROP COLUMN raw_used_ah;
-					ALTER TABLE bms.calibration_process_runtime DROP COLUMN official_used_ah;
-					ALTER TABLE bms.calibration_process_runtime DROP COLUMN next_dod_milestone_percent;
-					ALTER TABLE bms.calibration_process_runtime DROP COLUMN per_cell_state;
-					ALTER TABLE bms.calibration_process_runtime DROP COLUMN safety_state;
-					ALTER TABLE bms.calibration_process_runtime DROP COLUMN safety_triggered_at;
-					ALTER TABLE bms.calibration_process_runtime DROP COLUMN frozen_used_ah;
-				END IF;
-			END $$
-			""");
-		// Backfill the current attempt of every legacy automatic process, then remove
-		// duplicate mutable runtime keys from its configuration JSON in the same schema
-		// transaction. A worker still retains a read fallback for deployments upgraded
-		// across versions.
-		execute(statement, """
-			INSERT INTO bms.calibration_process_runtime
-				(calibration_process_id,attempt_number,checkpoint_data,latest_measurement,blockers,recommendation,updated_at)
-			SELECT process.id,process.attempt_number,
-				COALESCE(process.properties->'checkpoint','{}'::jsonb),
-				COALESCE(process.properties->'latestMeasurement','{}'::jsonb),
-				CASE WHEN jsonb_typeof(process.properties->'blockers')='array'
-					THEN process.properties->'blockers' ELSE '[]'::jsonb END,
-				process.properties->>'recommendation',now()
-			FROM bms.calibration_process process
-			WHERE process.properties ?| ARRAY['checkpoint','latestMeasurement','blockers','recommendation']
-			ON CONFLICT (calibration_process_id,attempt_number) DO UPDATE SET
-				checkpoint_data=CASE
-					WHEN bms.calibration_process_runtime.checkpoint_data='{}'::jsonb
-					THEN EXCLUDED.checkpoint_data ELSE bms.calibration_process_runtime.checkpoint_data END,
-				latest_measurement=CASE
-					WHEN bms.calibration_process_runtime.latest_measurement='{}'::jsonb
-					THEN EXCLUDED.latest_measurement ELSE bms.calibration_process_runtime.latest_measurement END,
-				blockers=CASE WHEN bms.calibration_process_runtime.blockers='[]'::jsonb
-					THEN EXCLUDED.blockers ELSE bms.calibration_process_runtime.blockers END,
-				recommendation=COALESCE(bms.calibration_process_runtime.recommendation,EXCLUDED.recommendation),
-				updated_at=now()
-			""");
-		execute(statement, """
-			UPDATE bms.calibration_process process
-			SET properties=process.properties-ARRAY['checkpoint','latestMeasurement','blockers','recommendation']::text[],
-				updated_at=now()
-			WHERE process.properties ?| ARRAY['checkpoint','latestMeasurement','blockers','recommendation']
-				AND EXISTS (SELECT 1 FROM bms.calibration_process_runtime runtime
-					WHERE runtime.calibration_process_id=process.id
-					AND runtime.attempt_number=process.attempt_number)
-			""");
+		execute(statement,"ALTER TABLE bms.calibration_sample_reason DROP CONSTRAINT IF EXISTS calibration_sample_reason_persistence_reason_check");
+		execute(statement,"ALTER TABLE bms.calibration_sample_reason ADD CONSTRAINT calibration_sample_reason_persistence_reason_check CHECK(persistence_reason IN ('PERIODIC_SAMPLE','START_SNAPSHOT','CUTOFF_BRACKET','FINAL_SNAPSHOT','QUALITY_CHANGE','CURRENT_PEAK','DOD_MILESTONE_5_PERCENT','DISCHARGE_10AH','TARGET_DOD','CUTOFF','SAFETY_FLOOR'))");
+
 		execute(statement, """
 			CREATE TABLE IF NOT EXISTS bms.calibration_cell_cutoff_crossing (
 				id BIGSERIAL PRIMARY KEY,
@@ -1024,13 +571,13 @@ final class FeatureSchemaMigration {
 			)
 			""");
 		execute(statement, "ALTER TABLE bms.calibration_cell_cutoff_crossing ALTER COLUMN interpolation_fraction DROP NOT NULL");
-		execute(statement, """
+		if(TypedNonCalibrationMigration.columnExists(statement.getConnection(),"calibration_discharge_runtime","per_cell_state")) execute(statement, """
 			UPDATE bms.calibration_discharge_runtime runtime
 			SET crossed_cell_count=(SELECT count(*) FROM bms.calibration_cell_cutoff_crossing crossing
 					WHERE crossing.calibration_process_id=runtime.calibration_process_id
 						AND crossing.process_attempt_number=runtime.attempt_number),
 				configured_cell_count=COALESCE(
-					NULLIF(event.configuration_snapshot->>'cellCount','')::integer,
+					(SELECT cell_count FROM bms.calibration_event_configuration config WHERE config.event_id=event.id),
 					runtime.configured_cell_count),
 				string_safe_usable_capacity_ah=(SELECT min(cell_usable_capacity_ah)
 					FROM bms.calibration_cell_cutoff_crossing crossing
@@ -1045,78 +592,6 @@ final class FeatureSchemaMigration {
 			JOIN bms.calibration_event event ON event.id=process.calibration_event_id
 			WHERE process.id=runtime.calibration_process_id
 			""");
-		execute(statement, """
-			CREATE TABLE IF NOT EXISTS bms.calibration_curve_version (
-				id BIGSERIAL PRIMARY KEY,
-				calibration_event_id BIGINT NOT NULL REFERENCES bms.calibration_event(id) ON DELETE RESTRICT,
-				string_id UUID NOT NULL REFERENCES bms.bms_string(id) ON DELETE RESTRICT,
-				calibration_stage_id BIGINT NOT NULL,
-				calibration_process_id BIGINT NOT NULL,
-				process_attempt_number INTEGER NOT NULL CHECK (process_attempt_number >= 0),
-				curve_schema_version SMALLINT NOT NULL DEFAULT 1 CHECK (curve_schema_version > 0),
-				capacity_reference_ah NUMERIC NOT NULL CHECK (capacity_reference_ah > 0),
-				string_safe_usable_capacity_ah NUMERIC NOT NULL CHECK (string_safe_usable_capacity_ah >= 0),
-				all_cells_endpoint_ah NUMERIC NOT NULL CHECK (all_cells_endpoint_ah >= 0),
-				cell_count INTEGER NOT NULL CHECK (cell_count > 0),
-				point_count INTEGER NOT NULL CHECK (point_count >= 0),
-				content_hash VARCHAR(128) NOT NULL,
-				published_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-				UNIQUE (calibration_process_id,process_attempt_number),
-				UNIQUE (id,string_id,calibration_event_id),
-				FOREIGN KEY (calibration_process_id,calibration_event_id,calibration_stage_id)
-					REFERENCES bms.calibration_process(id,calibration_event_id,calibration_stage_id) ON DELETE RESTRICT,
-				CHECK (string_safe_usable_capacity_ah <= all_cells_endpoint_ah)
-			)
-			""");
-		execute(statement, """
-			CREATE TABLE IF NOT EXISTS bms.calibration_curve_point (
-				curve_version_id BIGINT NOT NULL REFERENCES bms.calibration_curve_version(id) ON DELETE RESTRICT,
-				cell_index INTEGER NOT NULL CHECK (cell_index > 0),
-				point_order INTEGER NOT NULL CHECK (point_order >= 0),
-				calibration_sample_id BIGINT NOT NULL REFERENCES bms.calibration_sample(id) ON DELETE RESTRICT,
-				milestone_percent NUMERIC NOT NULL CHECK (milestone_percent >= 0),
-				normalized_actual_dod_percent NUMERIC NOT NULL CHECK (normalized_actual_dod_percent >= 0),
-				discharged_ah NUMERIC NOT NULL CHECK (discharged_ah >= 0),
-				cell_voltage_v NUMERIC NOT NULL,
-				cell_temperature_c NUMERIC,
-				cell_resistance_uohm INTEGER CHECK (cell_resistance_uohm IS NULL OR cell_resistance_uohm >= 0),
-				cell_soc_pct NUMERIC CHECK (cell_soc_pct IS NULL OR cell_soc_pct BETWEEN 0 AND 100),
-				cell_soh_pct NUMERIC CHECK (cell_soh_pct IS NULL OR cell_soh_pct BETWEEN 0 AND 100),
-				string_voltage_v NUMERIC,
-				average_voltage_v NUMERIC,
-				quality VARCHAR(32) NOT NULL,
-				usable BOOLEAN NOT NULL,
-				created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-				PRIMARY KEY (curve_version_id,cell_index,point_order),
-				UNIQUE (curve_version_id,cell_index,milestone_percent)
-			)
-			""");
-		execute(statement, """
-			CREATE TABLE IF NOT EXISTS bms.calibration_active_baseline (
-				string_id UUID PRIMARY KEY REFERENCES bms.bms_string(id) ON DELETE RESTRICT,
-				curve_version_id BIGINT NOT NULL UNIQUE REFERENCES bms.calibration_curve_version(id) ON DELETE RESTRICT,
-				calibration_event_id BIGINT NOT NULL REFERENCES bms.calibration_event(id) ON DELETE RESTRICT,
-				activated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-				FOREIGN KEY (curve_version_id,string_id,calibration_event_id)
-					REFERENCES bms.calibration_curve_version(id,string_id,calibration_event_id) ON DELETE RESTRICT
-			)
-			""");
-		execute(statement, "ALTER TABLE bms.calibration_cell_sample ADD COLUMN IF NOT EXISTS soc_pct NUMERIC");
-		execute(statement, "ALTER TABLE bms.calibration_cell_sample ADD COLUMN IF NOT EXISTS soc_method VARCHAR(32)");
-		execute(statement, "ALTER TABLE bms.calibration_cell_sample ADD COLUMN IF NOT EXISTS soh_pct NUMERIC");
-		execute(statement, "ALTER TABLE bms.calibration_cell_sample ADD COLUMN IF NOT EXISTS soh_method VARCHAR(32)");
-		execute(statement,
-				"ALTER TABLE bms.calibration_cell_sample ADD COLUMN IF NOT EXISTS availability_warning VARCHAR(64)");
-		execute(statement, "COMMENT ON COLUMN bms.calibration_sample.soc_pct IS "
-				+ "'Deprecated compatibility field; not authoritative Initial Baseline evidence'");
-		execute(statement, "COMMENT ON COLUMN bms.calibration_cell_sample.soc_pct IS "
-				+ "'Deprecated compatibility field; not authoritative Initial Baseline evidence'");
-		execute(statement, "COMMENT ON COLUMN bms.calibration_cell_sample.soh_pct IS "
-				+ "'Deprecated compatibility field; not authoritative Initial Baseline evidence'");
-		execute(statement, "COMMENT ON COLUMN bms.calibration_curve_point.cell_soc_pct IS "
-				+ "'Deprecated compatibility field; new Initial Baseline curves store NULL'");
-		execute(statement, "COMMENT ON COLUMN bms.calibration_curve_point.cell_soh_pct IS "
-				+ "'Deprecated compatibility field; new Initial Baseline curves store NULL'");
 		execute(statement, """
 			CREATE TABLE IF NOT EXISTS bms.calibration_manual_evidence (
 				id BIGSERIAL PRIMARY KEY, calibration_event_id BIGINT NOT NULL REFERENCES bms.calibration_event(id) ON DELETE RESTRICT,
@@ -1187,7 +662,7 @@ final class FeatureSchemaMigration {
 		execute(statement, """
 			CREATE TABLE IF NOT EXISTS bms.calibration_report (
 				calibration_event_id BIGINT PRIMARY KEY REFERENCES bms.calibration_event(id) ON DELETE RESTRICT,
-				report_schema_version SMALLINT NOT NULL CHECK (report_schema_version > 0), report_data JSONB NOT NULL,
+				report_schema_version SMALLINT NOT NULL CHECK (report_schema_version > 0),
 				generated_at TIMESTAMPTZ NOT NULL DEFAULT now(), generated_by UUID NOT NULL REFERENCES bms.auth_user(id) ON DELETE RESTRICT,
 				content_hash VARCHAR(128) NOT NULL
 			)
@@ -1195,23 +670,17 @@ final class FeatureSchemaMigration {
 		execute(statement, "CREATE UNIQUE INDEX IF NOT EXISTS calibration_event_one_open_per_string ON bms.calibration_event(string_id) WHERE closed_at IS NULL");
 		execute(statement, "CREATE UNIQUE INDEX IF NOT EXISTS calibration_stage_one_current_per_event ON bms.calibration_stage(calibration_event_id) WHERE state IN ('ACTIVE','BLOCKED','REVALIDATION_REQUIRED')");
 		execute(statement, "CREATE INDEX IF NOT EXISTS calibration_event_history ON bms.calibration_event(string_id,created_at DESC)");
-		execute(statement, "CREATE INDEX IF NOT EXISTS calibration_sample_event_stage_time ON bms.calibration_sample(calibration_event_id,calibration_stage_id,measurement_time)");
+		execute(statement, "CREATE INDEX IF NOT EXISTS calibration_sample_event_stage_time ON bms.calibration_sample(calibration_event_id,calibration_stage_id,id)");
 		execute(statement, "CREATE INDEX IF NOT EXISTS calibration_process_active ON bms.calibration_process(calibration_event_id,calibration_stage_id) WHERE state IN ('ACTIVE','BLOCKED')");
-		execute(statement, "CREATE INDEX IF NOT EXISTS calibration_process_transition_history ON bms.calibration_process_transition(calibration_event_id,calibration_stage_id,occurred_at)");
-		execute(statement,
-				"ALTER TABLE bms.calibration_process_transition ADD COLUMN IF NOT EXISTS evidence JSONB NOT NULL DEFAULT '{}'::jsonb");
 		execute(statement, "CREATE INDEX IF NOT EXISTS calibration_manual_evidence_event_stage ON bms.calibration_manual_evidence(calibration_event_id,calibration_stage_id,recorded_at)");
-		execute(statement, "CREATE INDEX IF NOT EXISTS calibration_runtime_updated ON bms.calibration_process_runtime(updated_at)");
 		execute(statement, "CREATE INDEX IF NOT EXISTS calibration_cutoff_event_attempt ON bms.calibration_cell_cutoff_crossing(calibration_event_id,calibration_process_id,process_attempt_number)");
-		execute(statement, "CREATE INDEX IF NOT EXISTS calibration_curve_string_published ON bms.calibration_curve_version(string_id,published_at DESC)");
-		execute(statement, "CREATE INDEX IF NOT EXISTS calibration_curve_point_sample ON bms.calibration_curve_point(calibration_sample_id)");
 
 		execute(statement, """
 			CREATE OR REPLACE FUNCTION bms.reject_calibration_append_only_mutation() RETURNS trigger AS $$
 			BEGIN RAISE EXCEPTION '% is append-only', TG_TABLE_NAME USING ERRCODE='55000'; END; $$ LANGUAGE plpgsql
 			""");
-		for (var table : new String[] { "calibration_transition", "calibration_process_transition", "calibration_sample", "calibration_sample_reason", "calibration_cell_sample",
-				"calibration_cell_cutoff_crossing", "calibration_curve_version", "calibration_curve_point",
+		for (var table : new String[] { "calibration_transition", "calibration_sample", "calibration_sample_reason",
+				"calibration_cell_cutoff_crossing",
 				"calibration_manual_evidence", "calibration_report" }) {
 			execute(statement, "DROP TRIGGER IF EXISTS " + table + "_append_only ON bms." + table);
 			execute(statement, "CREATE TRIGGER " + table + "_append_only BEFORE UPDATE OR DELETE ON bms." + table
@@ -1229,9 +698,6 @@ final class FeatureSchemaMigration {
 					RETURN OLD;
 				END IF;
 				IF OLD.closed_at IS NOT NULL THEN RAISE EXCEPTION 'closed calibration events are immutable' USING ERRCODE='55000'; END IF;
-				IF NEW.configuration_snapshot IS DISTINCT FROM OLD.configuration_snapshot THEN
-					RAISE EXCEPTION 'calibration configuration snapshot is immutable' USING ERRCODE='55000';
-				END IF;
 				RETURN NEW;
 			END; $$ LANGUAGE plpgsql
 			""");
@@ -1254,6 +720,17 @@ final class FeatureSchemaMigration {
 					WHERE e.id=OLD.calibration_event_id AND e.closed_at IS NOT NULL) THEN
 					RAISE EXCEPTION 'terminal calibration stages are immutable' USING ERRCODE='55000';
 				END IF;
+				IF OLD.state IN ('COMPLETED','SKIPPED','FAILED')
+					AND bms.calibration_abort_is_authorized(OLD.id)
+					AND NEW.state='FAILED' AND NEW.result='FAIL'
+					AND NEW.completed_by::text=current_setting('bms.calibration.abort_actor_id',true)
+					AND NEW.completed_at IS NOT NULL
+					AND (to_jsonb(NEW)-ARRAY['state','result','completed_by','completed_at','updated_at'])
+						IS NOT DISTINCT FROM (to_jsonb(OLD)-ARRAY['state','result','completed_by','completed_at','updated_at'])
+					AND EXISTS(SELECT 1 FROM bms.calibration_stage_settings a WHERE a.stage_id=OLD.id
+						AND a.accepted_action='ABORT_EVENT' AND a.has_accepted_action AND a.has_accepted_reason) THEN
+					RETURN NEW;
+				END IF;
 				IF OLD.state IN ('COMPLETED','SKIPPED','FAILED') AND NOT COALESCE((
 					current_setting('bms.calibration.redo_event_id',true)=OLD.calibration_event_id::text
 					AND OLD.stage_order>=NULLIF(current_setting('bms.calibration.redo_stage_order',true),'')::integer),false) THEN
@@ -1266,18 +743,11 @@ final class FeatureSchemaMigration {
 		execute(statement, "CREATE TRIGGER calibration_stage_immutable BEFORE UPDATE OR DELETE ON bms.calibration_stage FOR EACH ROW EXECUTE FUNCTION bms.guard_calibration_stage_mutation()");
 	}
 
-	private static void addCalibrationSampleColumns(java.sql.Statement statement) throws SQLException {
-		for (var definition : new String[] {
-				"blocker_reason VARCHAR(64)", "raw_current_a NUMERIC", "domain_current_a NUMERIC",
-				"current_direction VARCHAR(16)", "mapping_version BIGINT", "current_measured_at TIMESTAMPTZ",
-				"current_quality VARCHAR(32)", "string_voltage_v NUMERIC", "midpoint_voltage_v NUMERIC", "average_voltage_v NUMERIC",
-				"ambient_temperature_c NUMERIC", "average_cell_temperature_c NUMERIC", "delta_seconds NUMERIC",
-				"delta_ah NUMERIC", "raw_used_ah NUMERIC", "representative_discharge_temperature_c NUMERIC",
-				"temperature_factor_kc NUMERIC", "corrected_used_ah NUMERIC", "soc_pct NUMERIC",
-				"soc_method VARCHAR(32)", "dod_pct NUMERIC", "float_target_voltage_v NUMERIC",
-				"boost_target_voltage_v NUMERIC", "created_at TIMESTAMPTZ NOT NULL DEFAULT now()" }) {
-			execute(statement, "ALTER TABLE bms.calibration_sample ADD COLUMN IF NOT EXISTS " + definition);
-		}
+		private static void addCalibrationSampleColumns(java.sql.Statement statement) throws SQLException {
+		for(var definition:new String[]{"blocker_reason VARCHAR(64)","delta_seconds NUMERIC","delta_ah NUMERIC","raw_used_ah NUMERIC",
+				"representative_discharge_temperature_c NUMERIC","temperature_factor_kc NUMERIC","corrected_used_ah NUMERIC",
+				"dod_pct NUMERIC","float_target_voltage_v NUMERIC","boost_target_voltage_v NUMERIC","created_at TIMESTAMPTZ NOT NULL DEFAULT now()"})
+			execute(statement,"ALTER TABLE bms.calibration_sample ADD COLUMN IF NOT EXISTS "+definition);
 	}
 
 	/** Copies recognized legacy JSON values into nullable relational columns.

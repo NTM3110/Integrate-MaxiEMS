@@ -60,9 +60,7 @@ public class ControllerBmsMonitoringImpl extends AbstractOpenemsComponent
 		CURRENT_DIRECTION_MAPPING(Doc.of(OpenemsType.STRING)),
 		ALARM_MASK(Doc.of(OpenemsType.INTEGER)),
 		SOURCE_SEQUENCE(Doc.of(OpenemsType.LONG)),
-		SOURCE_GENERATION(Doc.of(OpenemsType.STRING)),
-		REFERENCE_EVENT_ID(Doc.of(OpenemsType.LONG)),
-		REFERENCE_CURVE_VERSION_ID(Doc.of(OpenemsType.LONG));
+		SOURCE_GENERATION(Doc.of(OpenemsType.STRING));
 
 		private final Doc doc;
 
@@ -85,6 +83,8 @@ public class ControllerBmsMonitoringImpl extends AbstractOpenemsComponent
 
 	private volatile BmsMonitoringSnapshot latestFrame;
 	private final BmsMonitoringPublisher publisher = new BmsMonitoringPublisher();
+    @Reference(cardinality = ReferenceCardinality.OPTIONAL, policy = ReferencePolicy.DYNAMIC)
+    private volatile io.openems.edge.bms.service.monitoring.contracts.AlarmPolicyService alarmPolicies;
 	private Config config;
 
 	public ControllerBmsMonitoringImpl() {
@@ -126,6 +126,11 @@ public class ControllerBmsMonitoringImpl extends AbstractOpenemsComponent
 		var activeContext = contextProvider == null ? ActiveCalibrationContext.none()
 				: contextProvider.activeContext(this.config.stringKey());
 		var policy = this.policy();
+        var alarmPolicies = this.alarmPolicies;
+        if (alarmPolicies != null) {
+            var cached=alarmPolicies.cachedConfiguration(this.config.stringKey());
+            policy = policy.with(cached.policy(),cached.ratedCapacityAh());
+        }
 		var direction = BmsCurrentDirectionMapping.parse(this.config.dischargeCurrentDirection());
 		var frame = this.publisher.evaluate(this.config.stringKey(), snapshot, baseline, activeContext,
 				policy, direction, nowMillis);
@@ -151,6 +156,7 @@ public class ControllerBmsMonitoringImpl extends AbstractOpenemsComponent
 		return this.latestFrame;
 	}
 
+    @Override public double currentDeadbandA() { return this.config.currentDeadbandA(); }
 	@Override
 	public int snapshotFreshnessSeconds() {
 		return this.config.snapshotFreshnessSeconds();
@@ -211,8 +217,6 @@ public class ControllerBmsMonitoringImpl extends AbstractOpenemsComponent
 		this.channel(ChannelId.ALARM_MASK).setNextValue(frame.alarmMask());
 		this.channel(ChannelId.SOURCE_SEQUENCE).setNextValue(frame.snapshotSequence());
 		this.channel(ChannelId.SOURCE_GENERATION).setNextValue(frame.snapshotGeneration().toString());
-		this.channel(ChannelId.REFERENCE_EVENT_ID).setNextValue(frame.reference() == null ? null : frame.reference().calibrationEventId());
-		this.channel(ChannelId.REFERENCE_CURVE_VERSION_ID).setNextValue(frame.reference() == null ? null : frame.reference().curveVersionId());
 	}
 
 	private void clearPublishedFrame() {

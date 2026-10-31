@@ -26,6 +26,8 @@ public class StringSchemaMigration {
 			statement.execute("ALTER TABLE bms.bms_string ADD COLUMN IF NOT EXISTS cutoff_voltage NUMERIC");
 			statement.execute("ALTER TABLE bms.bms_string ADD COLUMN IF NOT EXISTS float_voltage NUMERIC");
 			statement.execute("ALTER TABLE bms.bms_string ADD COLUMN IF NOT EXISTS boost_voltage NUMERIC");
+			statement.execute("ALTER TABLE bms.bms_string ADD COLUMN IF NOT EXISTS float_voltage_tolerance_v NUMERIC NOT NULL DEFAULT 0.10 CHECK (float_voltage_tolerance_v >= 0)");
+			statement.execute("ALTER TABLE bms.bms_string ADD COLUMN IF NOT EXISTS boost_voltage_tolerance_v NUMERIC NOT NULL DEFAULT 0.10 CHECK (boost_voltage_tolerance_v >= 0)");
 			statement.execute("ALTER TABLE bms.bms_string ADD COLUMN IF NOT EXISTS rated_resistance_uohm NUMERIC");
 			statement.execute("ALTER TABLE bms.bms_string ADD COLUMN IF NOT EXISTS soc_checkpoint_policy VARCHAR(32) NOT NULL DEFAULT 'DISABLED'");
 		}

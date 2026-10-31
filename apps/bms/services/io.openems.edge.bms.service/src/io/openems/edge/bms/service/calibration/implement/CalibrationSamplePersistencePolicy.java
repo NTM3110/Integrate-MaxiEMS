@@ -27,24 +27,15 @@ public final class CalibrationSamplePersistencePolicy {
 					? List.of(PersistenceReason.FINAL_SNAPSHOT) : List.of();
 		}
 		if (evaluation.persistenceReasons().isEmpty()) return List.of();
-		boolean periodicDue = lastPersistedAtMillis == null
-				|| evaluatedAtMillis - lastPersistedAtMillis >= persistenceIntervalSeconds * 1_000L;
+		// Evaluation cadence updates bounded runtime only. Full historical evidence is
+		// selected by an endpoint/final result or the section-14 10 Ah selector.
 		var reasons = new ArrayList<PersistenceReason>();
 		for (var reason : evaluation.persistenceReasons()) {
 			boolean include = switch (reason) {
-			case PERIODIC_SAMPLE -> periodicDue;
-			// QUALITY_CHANGE is edge-triggered. A monitor may report the same blocker
-			// on every calculator snapshot, but only the signature transition is audit.
-			case QUALITY_CHANGE -> qualityChanged;
-			default -> true;
+			case PERIODIC_SAMPLE, QUALITY_CHANGE, CURRENT_PEAK, DOD_MILESTONE_5_PERCENT -> false;
+			case START_SNAPSHOT, CUTOFF_BRACKET, FINAL_SNAPSHOT, DISCHARGE_10AH, TARGET_DOD, CUTOFF, SAFETY_FLOOR -> true;
 			};
 			if (include && !reasons.contains(reason)) reasons.add(reason);
-		}
-		// A healthy reading generally carries PERIODIC_SAMPLE only. Persist it
-		// immediately when it clears or changes the prior blocker signature.
-		if (qualityChanged && evaluation.persistenceReasons().contains(PersistenceReason.PERIODIC_SAMPLE)
-				&& !reasons.contains(PersistenceReason.QUALITY_CHANGE)) {
-			reasons.add(PersistenceReason.QUALITY_CHANGE);
 		}
 		return List.copyOf(reasons);
 	}

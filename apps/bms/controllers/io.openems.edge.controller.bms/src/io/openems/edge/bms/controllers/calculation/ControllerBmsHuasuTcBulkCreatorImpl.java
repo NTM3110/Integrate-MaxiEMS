@@ -16,6 +16,7 @@ import java.time.ZoneId;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -739,11 +740,7 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 	}
 
 	static String referenceIdentity(InitialBaselineReferenceDataset baseline) {
-		if (baseline == null || baseline.curve() == null || baseline.curve().contentHash() == null
-				|| baseline.curve().contentHash().isBlank()) return null;
-		return baseline.calibrationEventId() + ":" + baseline.curve().id() + ":"
-				+ baseline.curve().calibrationProcessId() + ":" + baseline.curve().processAttemptNumber() + ":"
-				+ baseline.curve().contentHash();
+		return baseline == null || baseline.selection() == null ? null : baseline.selection().estimatorKey();
 	}
 
 	private record EstimatorInputs(InitialBaselineReferenceDataset baseline,
@@ -787,9 +784,9 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 	private static EstimatorReferenceIdentity reference(EstimatorInputs inputs) {
 		if (inputs.baseline() != null) {
 			var baseline = inputs.baseline();
-			return new EstimatorReferenceIdentity(baseline.calibrationEventId(), baseline.curve().id(),
+			return new EstimatorReferenceIdentity(baseline.calibrationEventId(), null,
 					baseline.curve().calibrationProcessId(), baseline.curve().processAttemptNumber(),
-					baseline.curve().contentHash());
+					null);
 		}
 		if (inputs.active() != null) {
 			var active = inputs.active();
@@ -802,6 +799,23 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 	static EstimatorProvenance aggregateProvenance(Double aggregate,
 			Map<Integer, BmsCalculationSnapshot.Cell> cells, boolean soc) {
 		if (aggregate == null) return null;
+		if (soc) {
+			var contributors = cells.values().stream()
+					.filter(cell -> cell.quality() == BmsCalculationSnapshot.CellQuality.FRESH
+							&& cell.soc() != null && Double.isFinite(cell.soc())).toList();
+			if (contributors.isEmpty()) return null;
+			var first = contributors.getFirst().socEstimator();
+			boolean commonState = first != null && contributors.stream().allMatch(cell -> cell.socEstimator() != null
+					&& Objects.equals(first.state(), cell.socEstimator().state()));
+			boolean commonQuality = first != null && contributors.stream().allMatch(cell -> cell.socEstimator() != null
+					&& first.quality() == cell.socEstimator().quality());
+			boolean commonReference = first != null && contributors.stream().allMatch(cell -> cell.socEstimator() != null
+					&& Objects.equals(first.reference(), cell.socEstimator().reference()));
+			return new EstimatorProvenance("CELL_AVERAGE", commonState ? first.state() : "MIXED_ESTIMATORS",
+					commonQuality ? first.quality() : EstimatorQuality.ESTIMATED,
+					"Arithmetic average of " + contributors.size() + " fresh finite cell SoC estimates",
+					commonReference ? first.reference() : null);
+		}
 		for (var cell : cells.values()) {
 			if (cell.quality() != BmsCalculationSnapshot.CellQuality.FRESH) continue;
 			var value = soc ? cell.soc() : cell.soh();
@@ -881,12 +895,11 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 		for (var index = 1; index <= snapshot.configuredCellCount(); index++) {
 			var state = this.estimatorStates.get(index);
 			if (state == null) return;
-			cells.put(index, new SocEstimatorCheckpoint.CellState(state.socPct(), state.currentMeasuredAt(),
-					state.referenceIdentity()));
+			cells.put(index, new SocEstimatorCheckpoint.CellState(state.socPct(), state.currentMeasuredAt()));
 		}
 		store.publish(new SocEstimatorCheckpoint(SocEstimatorCheckpoint.CURRENT_SCHEMA_VERSION,
 				this.config.stringKey(), snapshot.configuredCellCount(), snapshot.generation(),
-				snapshot.sequence(), snapshot.currentMeasuredAt(), reference, cells));
+				snapshot.sequence(), snapshot.currentMeasuredAt(), inputs.baseline().selection(), cells));
 	}
 
 	static CurrentProvenance adaptCurrent(Value<Integer> value, boolean communicationFailed,
@@ -988,12 +1001,12 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 
 	static Double aggregateStringEstimate(Double[] values, int configuredCellCount, boolean baselineAware,
 			Double previousValue, boolean soc) {
+		if (soc) return StringEstimatorAggregation.averageValid(values);
 		if (hasValue(values)) {
 			if (baselineAware) {
 				return StringEstimatorAggregation.minimumValid(values);
 			}
-			return soc ? Helper.calculateStringSOC(configuredCellCount, values)
-					: Helper.calculateStringSOH(configuredCellCount, values);
+			return Helper.calculateStringSOH(configuredCellCount, values);
 		}
 		return null;
 	}

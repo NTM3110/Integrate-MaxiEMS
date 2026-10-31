@@ -20,7 +20,7 @@ public class NonExpiringSessionPostgresTest {
 		source.setUser(System.getenv("BMS_SESSION_TEST_POSTGRES_USER"));
 		try (var c = source.getConnection(); var s = c.createStatement(); var r = s.executeQuery("SELECT current_database()")) {
 			r.next();
-			assertTrue("Requires isolated session_test_ database", r.getString(1).startsWith("session_test_"));
+			assertTrue("Requires isolated bms_test_* database", r.getString(1).startsWith("bms_test_"));
 		}
 		BmsSchema.migrate(source);
 		var service = new PlatformAuthenticationServiceImpl();

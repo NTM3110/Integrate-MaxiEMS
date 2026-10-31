@@ -15,16 +15,15 @@ import io.openems.edge.bms.service.calculation.contracts.SocEstimatorCheckpointS
 import io.openems.edge.bms.service.calculation.model.EstimatorMode;
 import io.openems.edge.bms.controllers.calculation.estimator.PerCellSocEstimator;
 import io.openems.edge.bms.controllers.calculation.estimator.SocResult;
-import io.openems.edge.bms.service.calculation.model.BmsCalculationSnapshot.EstimatorReferenceIdentity;
+import io.openems.edge.bms.service.calculation.model.SocEstimatorCheckpoint.BaselineSelection;
 import io.openems.edge.bms.service.calculation.model.SocEstimatorCheckpoint;
 
 /** Mock integration coverage for calculator mode, checkpoint and restart flow. */
 public class SocEstimatorRestartFlowTest {
 
 	private static final String STRING_KEY = "str1";
-	private static final String REFERENCE_IDENTITY = "42:2:60:1:hash";
-	private static final EstimatorReferenceIdentity REFERENCE = new EstimatorReferenceIdentity(
-			42L, 2L, 60L, 1, "hash");
+	private static final String REFERENCE_IDENTITY = new BaselineSelection(42L,60L,1,java.time.Instant.ofEpochMilli(1)).estimatorKey();
+	private static final BaselineSelection REFERENCE = new BaselineSelection(42L,60L,1,java.time.Instant.ofEpochMilli(1));
 	private static final double MEASURED_CAPACITY_AH = 180d;
 	private static final double DISCHARGE_CURRENT_A = 18d;
 	private static final long STARTED_AT = 1_000L;
@@ -84,8 +83,7 @@ public class SocEstimatorRestartFlowTest {
 		var state = result.state();
 		return new SocEstimatorCheckpoint(SocEstimatorCheckpoint.CURRENT_SCHEMA_VERSION, STRING_KEY, 1,
 				UUID.randomUUID(), 7, state.currentMeasuredAt(), REFERENCE, Map.of(1,
-						new SocEstimatorCheckpoint.CellState(state.socPct(), state.currentMeasuredAt(),
-								state.referenceIdentity())));
+						new SocEstimatorCheckpoint.CellState(state.socPct(), state.currentMeasuredAt())));
 	}
 
 	private static final class FakeCheckpointStore implements SocEstimatorCheckpointStore {

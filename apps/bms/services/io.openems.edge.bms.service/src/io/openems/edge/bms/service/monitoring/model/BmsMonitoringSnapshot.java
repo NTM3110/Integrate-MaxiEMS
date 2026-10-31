@@ -93,9 +93,12 @@ public record BmsMonitoringSnapshot(String stringKey, UUID snapshotGeneration, l
 		AVAILABLE, UNAVAILABLE
 	}
 
-	public record ReferenceIdentity(long calibrationEventId, long curveVersionId, long calibrationProcessId,
-			int processAttemptNumber, long recoveryFloatSampleId, long vocSampleId, String contentHash) {
-	}
+	public record ReferenceIdentity(long calibrationEventId, long calibrationProcessId, int processAttemptNumber) {
+        /** Compatibility construction only: legacy trace values are intentionally discarded. */
+        public ReferenceIdentity(long eventId,long ignoredCurveId,long processId,int attempt,long ignoredFloatId,long ignoredVocId,String ignoredHash) {
+            this(eventId,processId,attempt);
+        }
+    }
 
 	public enum OperatingMode {
 		UNKNOWN, IDLE, CHARGING, FLOAT, DISCHARGING
@@ -167,7 +170,16 @@ public record BmsMonitoringSnapshot(String stringKey, UUID snapshotGeneration, l
 			double batteryVoltageLowV, double batteryVoltageHighV, double resistanceBaselineMultiplier,
 			double cellTemperatureAboveAverageC, double cellTemperatureAboveAmbientC,
 			double floatCurrentBaselineMultiplier, Double floatChargeOvercurrentA, Double chargeOvercurrentA, double lowSocPct,
-			double highAmbientTemperatureC, double midpointImbalanceV) {
+			double highAmbientTemperatureC, double midpointImbalanceV, long policyVersion) {
+        public AppliedThresholds(double lowCellDeviationFraction, double highCellDeviationFraction,
+                double batteryVoltageLowV, double batteryVoltageHighV, double resistanceBaselineMultiplier,
+                double cellTemperatureAboveAverageC, double cellTemperatureAboveAmbientC,
+                double floatCurrentBaselineMultiplier, Double floatChargeOvercurrentA, Double chargeOvercurrentA,
+                double lowSocPct, double highAmbientTemperatureC, double midpointImbalanceV) {
+            this(lowCellDeviationFraction,highCellDeviationFraction,batteryVoltageLowV,batteryVoltageHighV,resistanceBaselineMultiplier,
+                    cellTemperatureAboveAverageC,cellTemperatureAboveAmbientC,floatCurrentBaselineMultiplier,floatChargeOvercurrentA,
+                    chargeOvercurrentA,lowSocPct,highAmbientTemperatureC,midpointImbalanceV,0);
+        }
 		public AppliedThresholds(double lowCellDeviationFraction, double highCellDeviationFraction,
 				double batteryVoltageLowV, double batteryVoltageHighV, double resistanceBaselineMultiplier,
 				double cellTemperatureAboveAverageC, double cellTemperatureAboveAmbientC,

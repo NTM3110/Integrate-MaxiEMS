@@ -3,17 +3,18 @@ package io.openems.edge.bms.service.discharge.implement.persistence;
 import java.sql.ResultSet;
 import org.osgi.service.component.annotations.Component;
 import org.osgi.service.component.annotations.Reference;
-import com.google.gson.*;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonNull;
+import com.google.gson.JsonObject;
 import io.openems.edge.bms.service.persistence.implement.BmsDatabase;
-import io.openems.edge.bms.service.discharge.model.DischargeCurrentDirection;
 import io.openems.edge.bms.service.discharge.contracts.DischargeQueryService;
 
-/** Legacy discharge storage projection; endpoint owns authentication. */
+/** Read-only discharge archive; endpoint owns authentication. No query creates defaults. */
 @Component(name = "io.openems.edge.bms.discharge.implement.persistence.PostgresDischargeQueryService", service = DischargeQueryService.class)
 public class PostgresDischargeQueryService implements DischargeQueryService {
 	@Reference private BmsDatabase database;
 	public JsonObject events() {
-		var output = new JsonObject();
+		var output = archive();
 		var events = new JsonArray();
 		var sql = """
 				SELECT e.id,bs.string_key,e.event_type,e.baseline_event_id,e.current_a,e.raw_current_a,
@@ -38,7 +39,7 @@ public class PostgresDischargeQueryService implements DischargeQueryService {
 				add(event, "baselineReferenceAh", number(result, 12));
 				add(event, "computedSoh", number(result, 13));
 				event.addProperty("endpointReached", result.getBoolean(14));
-				event.addProperty("startedFull", false);
+				event.add("startedFull", JsonNull.INSTANCE);
 				event.addProperty("activeBaseline", result.getBoolean(15));
 				event.addProperty("automaticMode", result.getBoolean(16));
 				add(event, "automaticStartCurrentA", number(result, 17));
@@ -64,7 +65,7 @@ public class PostgresDischargeQueryService implements DischargeQueryService {
 	}
 
 	public JsonObject samples(int eventId) {
-		var output = new JsonObject();
+		var output = archive();
 		var samples = new JsonArray();
 		var sql = """
 				SELECT ds.id,ds.sample_time,ds.avg_voltage_v,ds.current_a,ds.raw_current_a,ds.domain_current_a,
@@ -115,63 +116,33 @@ public class PostgresDischargeQueryService implements DischargeQueryService {
 	}
 
 	public JsonObject config() {
-		try (var connection = this.database.getConnection()) {
-			this.ensureConfig(connection);
-			try (var statement = connection.prepareStatement("SELECT id,direction,automatic_mode,automatic_start_current_a,automatic_stop_current_a,sample_interval_seconds,time_scale_factor,invalid_sample_limit,rising_voltage_sample_limit,updated_at FROM bms.discharge_calibration_config WHERE id=1");
-					var result = statement.executeQuery()) {
-				result.next();
-				var config = new JsonObject();
-				config.addProperty("id", result.getInt(1));
-				config.addProperty("dischargeCurrentDirection", result.getString(2));
-				config.addProperty("automaticMode", result.getBoolean(3));
-				config.addProperty("automaticStartCurrentA", result.getDouble(4));
-				config.addProperty("automaticStopCurrentA", result.getDouble(5));
-				config.addProperty("sampleIntervalSeconds", result.getInt(6));
-				config.addProperty("timeScaleFactor", result.getDouble(7));
-				config.addProperty("invalidSampleLimit", result.getInt(8));
-				config.addProperty("risingVoltageSampleLimit", result.getInt(9));
-				add(config, "updatedAt", instant(result, 10));
+		try (var connection = this.database.getConnection();
+				var statement = connection.prepareStatement("SELECT id,direction,automatic_mode,automatic_start_current_a,automatic_stop_current_a,sample_interval_seconds,time_scale_factor,invalid_sample_limit,rising_voltage_sample_limit,updated_at FROM bms.discharge_calibration_config WHERE id=1");
+				var result = statement.executeQuery()) {
+			var config = archive();
+			var available = result.next();
+			config.addProperty("available", available);
+			if (!available) {
 				return config;
 			}
+			config.addProperty("id", result.getInt(1));
+			config.addProperty("dischargeCurrentDirection", result.getString(2));
+			config.addProperty("automaticMode", result.getBoolean(3));
+			config.addProperty("automaticStartCurrentA", result.getDouble(4));
+			config.addProperty("automaticStopCurrentA", result.getDouble(5));
+			config.addProperty("sampleIntervalSeconds", result.getInt(6));
+			config.addProperty("timeScaleFactor", result.getDouble(7));
+			config.addProperty("invalidSampleLimit", result.getInt(8));
+			config.addProperty("risingVoltageSampleLimit", result.getInt(9));
+			add(config, "updatedAt", instant(result, 10));
+			return config;
 		} catch (Exception e) {
 			throw new IllegalStateException(e);
-		}
-	}
-
-	public void saveConfig(JsonObject params) {
-		var direction = DischargeCurrentDirection.parse(string(params, "dischargeCurrentDirection"));
-		var startCurrent = nonNegative(number(params, "automaticStartCurrentA", 6), "Auto start current");
-		var stopCurrent = nonNegative(number(params, "automaticStopCurrentA", 1), "Auto stop current");
-		var interval = positiveInteger(params, "sampleIntervalSeconds");
-		var scale = positive(number(params, "timeScaleFactor", 1), "Time scale factor");
-		var invalidLimit = positiveInteger(params, "invalidSampleLimit");
-		var risingLimit = positiveInteger(params, "risingVoltageSampleLimit");
-		try (var connection = this.database.getConnection()) {
-			this.ensureConfig(connection);
-			try (var statement = connection.prepareStatement("UPDATE bms.discharge_calibration_config SET direction=?,automatic_mode=?,automatic_start_current_a=?,automatic_stop_current_a=?,sample_interval_seconds=?,time_scale_factor=?,invalid_sample_limit=?,rising_voltage_sample_limit=?,updated_at=now() WHERE id=1")) {
-				statement.setString(1, direction.name());
-				statement.setBoolean(2, bool(params, "automaticMode", true));
-				statement.setDouble(3, startCurrent);
-				statement.setDouble(4, stopCurrent);
-				statement.setInt(5, interval);
-				statement.setDouble(6, scale);
-				statement.setInt(7, invalidLimit);
-				statement.setInt(8, risingLimit);
-				statement.executeUpdate();
-			}
-		} catch (Exception e) {
-			throw new IllegalStateException(e);
-		}
-	}
-
-	private void ensureConfig(java.sql.Connection connection) throws Exception {
-		try (var statement = connection.prepareStatement("INSERT INTO bms.discharge_calibration_config(id,direction,automatic_mode,automatic_start_current_a,automatic_stop_current_a,sample_interval_seconds,time_scale_factor,invalid_sample_limit,rising_voltage_sample_limit) VALUES(1,'NEGATIVE',true,6,1,1800,1,10,10) ON CONFLICT (id) DO NOTHING")) {
-			statement.executeUpdate();
 		}
 	}
 
 	public JsonObject curve(int stringIndex) {
-		var output = new JsonObject();
+		var output = archive();
 		var points = new JsonArray();
 		try (var connection = this.database.getConnection(); var statement = connection.prepareStatement("SELECT p.id,bs.string_key,p.source_event_id,p.soc_pct,p.voltage_v,p.sample_count,p.active,p.created_at FROM bms.soc_voltage_curve p JOIN bms.bms_string bs ON bs.id=p.string_id WHERE bs.string_index=? ORDER BY p.soc_pct")) {
 			statement.setInt(1, stringIndex);
@@ -192,15 +163,10 @@ public class PostgresDischargeQueryService implements DischargeQueryService {
 		return output;
 	}
 
-	public void promoteCurve(int stringIndex, int sourceEventId) {
-		try (var connection = this.database.getConnection();
-				var clear = connection.prepareStatement("UPDATE bms.soc_voltage_curve SET active=false WHERE string_id=(SELECT id FROM bms.bms_string WHERE string_index=?)");
-				var set = connection.prepareStatement("UPDATE bms.soc_voltage_curve SET active=true WHERE string_id=(SELECT id FROM bms.bms_string WHERE string_index=?) AND source_event_id=?")) {
-			clear.setInt(1, stringIndex); clear.executeUpdate();
-			set.setInt(1, stringIndex); set.setInt(2, sourceEventId); set.executeUpdate();
-		} catch (Exception e) {
-			throw new IllegalStateException(e);
-		}
+	private static JsonObject archive() {
+		var archive = new JsonObject();
+		archive.addProperty("readOnly", true);
+		return archive;
 	}
 
 	private static void add(JsonObject json, String key, Number value) {
@@ -221,51 +187,4 @@ public class PostgresDischargeQueryService implements DischargeQueryService {
 		return value == null ? null : value.toInstant().toString();
 	}
 
-	private static String string(JsonObject params, String key) {
-		if (!params.has(key) || !params.get(key).isJsonPrimitive()
-				|| !params.getAsJsonPrimitive(key).isString()) throw new IllegalArgumentException("Missing " + key);
-		return params.get(key).getAsString();
-	}
-
-	private static String optional(JsonObject params, String key, String defaultValue) {
-		return !params.has(key) || params.get(key).isJsonNull() ? defaultValue : params.get(key).getAsString();
-	}
-
-	private static int integer(JsonObject params, String key) {
-		if (!params.has(key)) throw new IllegalArgumentException("Missing " + key);
-		return params.get(key).getAsInt();
-	}
-
-	private static int positiveInteger(JsonObject params, String key) {
-		var value = integer(params, key);
-		if (value <= 0) throw new IllegalArgumentException(key + " must be greater than zero");
-		return value;
-	}
-
-	private static boolean bool(JsonObject params, String key, boolean defaultValue) {
-		return !params.has(key) ? defaultValue : params.get(key).getAsBoolean();
-	}
-
-	private static double number(JsonObject params, String key, double defaultValue) {
-		var value = !params.has(key) ? defaultValue : params.get(key).getAsDouble();
-		if (!Double.isFinite(value)) throw new IllegalArgumentException(key + " must be finite");
-		return value;
-	}
-
-	private static Double nullableNumber(JsonObject params, String key) {
-		if (!params.has(key) || params.get(key).isJsonNull()) return null;
-		var value = params.get(key).getAsDouble();
-		if (!Double.isFinite(value)) throw new IllegalArgumentException(key + " must be finite");
-		return value;
-	}
-
-	private static double positive(double value, String label) {
-		if (value <= 0) throw new IllegalArgumentException(label + " must be greater than zero");
-		return value;
-	}
-
-	private static double nonNegative(double value, String label) {
-		if (value < 0) throw new IllegalArgumentException(label + " must not be negative");
-		return value;
-	}
 }

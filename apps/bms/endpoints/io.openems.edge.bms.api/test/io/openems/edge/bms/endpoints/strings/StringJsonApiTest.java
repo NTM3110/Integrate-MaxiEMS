@@ -1,6 +1,7 @@
 package io.openems.edge.bms.endpoints.strings;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
@@ -41,6 +42,41 @@ import io.openems.edge.common.jsonapi.Call;
 import io.openems.edge.common.jsonapi.JsonApiBuilder;
 
 public class StringJsonApiTest {
+
+	@Test
+	public void voltageToleranceInputsRoundTripAndOldUpdatePreservesCustomTolerances() throws Exception {
+		var operations = new Operations();
+		var api = api(Set.of(PlatformRole.PLATFORM_ADMIN), operations);
+		var routes = new JsonApiBuilder(); api.buildJsonApiRoutes(routes);
+		var create = mutationParams(false);
+		create.addProperty("floatVoltageToleranceV", 0.08);
+		create.addProperty("boostVoltageToleranceV", 0.12);
+		assertTrue(call(routes, StringJsonApi.CREATE, create).has("result"));
+		assertEquals(0.08, operations.lastCreate.floatVoltageToleranceV(), 0);
+		assertEquals(0.12, operations.lastCreate.boostVoltageToleranceV(), 0);
+		operations.listed = operations.lastCreate;
+		assertTrue(call(routes, StringJsonApi.UPDATE, mutationParams(true)).has("result"));
+		assertEquals(0.08, operations.lastUpdate.floatVoltageToleranceV(), 0);
+		assertEquals(0.12, operations.lastUpdate.boostVoltageToleranceV(), 0);
+		var result = call(routes,StringJsonApi.LIST,tokenParams()).getAsJsonObject("result").getAsJsonArray("strings").get(0).getAsJsonObject();
+		assertEquals(0.08,result.get("floatVoltageToleranceV").getAsDouble(),0);
+		assertEquals(0.12,result.get("boostVoltageToleranceV").getAsDouble(),0);
+		call(routes,StringJsonApi.CREATE,mutationParams(false));
+		assertEquals(0.1, operations.lastCreate.floatVoltageToleranceV(),0);
+	}
+
+	@Test
+	public void invalidVoltageTolerancesAreRejectedBeforeMutation() throws Exception {
+		var operations = new Operations();
+		var routes = new JsonApiBuilder();
+		api(Set.of(PlatformRole.PLATFORM_ADMIN), operations).buildJsonApiRoutes(routes);
+		for (double invalid : new double[] {-0.1, Double.NaN, Double.POSITIVE_INFINITY}) {
+			var params = mutationParams(false);
+			params.addProperty("floatVoltageToleranceV", invalid);
+			assertErrorContains(call(routes,StringJsonApi.CREATE,params),"finite non-negative");
+		}
+		assertEquals(0,operations.creates);
+	}
 
 	@Test
 	public void viewerCanReadButOnlyOperatorCanMutate() throws Exception {
@@ -95,9 +131,7 @@ public class StringJsonApiTest {
 		assertEquals(1L, detail.getAsJsonArray("cellsData").get(0).getAsJsonObject().get("ageMs").getAsLong());
 		assertEquals("AUTHORITATIVE_BASELINE", detail.getAsJsonObject("stringData")
 				.getAsJsonObject("sohEstimator").get("method").getAsString());
-		assertEquals(42, detail.getAsJsonArray("cellsData").get(0).getAsJsonObject()
-				.getAsJsonObject("sohEstimator").getAsJsonObject("reference")
-				.get("calibrationEventId").getAsLong());
+		assertFalse(detail.getAsJsonArray("cellsData").get(0).getAsJsonObject().getAsJsonObject("sohEstimator").has("reference"));
 
 		var readiness = call(builder, StringJsonApi.READINESS, indexParams()).getAsJsonObject("result")
 				.getAsJsonObject("trace");
@@ -271,10 +305,11 @@ public class StringJsonApiTest {
 		private int deletes;
 		private Definition lastUpdate;
 		private Definition lastCreate;
+		private Definition listed = definition();
 
 		@Override public Detail create(Definition request) { this.creates++; this.lastCreate = request; return detail(); }
 		@Override public Detail update(Definition request) { this.updates++; this.lastUpdate = request; return detail(); }
-		@Override public List<Definition> list() { return List.of(definition()); }
+		@Override public List<Definition> list() { return List.of(this.listed); }
 		@Override public Detail getData(int stringIndex) { return detail(); }
 		@Override public Readiness readiness(int stringIndex) {
 			return new Readiness("op", 1, 2, "UPDATE", 1, "modbus0", 1, 2L, 3L, 4L, 5L, 6L, 7L,

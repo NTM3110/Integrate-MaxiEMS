@@ -38,13 +38,8 @@ public final class InitialBaselineCurveIntegrity {
 		return sha256(canonical.toString());
 	}
 
-	public static void validatePublished(Header header, int declaredPointCount, List<CellEndpoint> endpoints,
-			List<Point> points, String expectedHash) {
-		validatePublished(header, declaredPointCount, endpoints, points, points, expectedHash);
-	}
-
-	public static void validatePublished(Header header, int declaredPointCount, List<CellEndpoint> endpoints,
-			List<Point> points, List<Point> hashSourcePoints, String expectedHash) {
+	/** Structural integrity from immutable business evidence; no persisted hash is required. */
+	public static void validateStructure(Header header,int declaredPointCount,List<CellEndpoint>endpoints,List<Point>points){
 		if (header.schemaVersion() != 1) throw invalid("Unsupported Initial Baseline curve schema");
 		if (header.eventId() <= 0 || header.stringId() == null || header.processId() <= 0
 				|| header.processAttemptNumber() < 0 || header.cellCount() <= 0) {
@@ -111,6 +106,16 @@ public final class InitialBaselineCurveIntegrity {
 				throw invalid("Curve final point does not match the cell cutoff endpoint");
 			}
 		}
+	}
+
+	public static void validatePublished(Header header, int declaredPointCount, List<CellEndpoint> endpoints,
+			List<Point> points, String expectedHash) {
+		validatePublished(header, declaredPointCount, endpoints, points, points, expectedHash);
+	}
+
+	public static void validatePublished(Header header, int declaredPointCount, List<CellEndpoint> endpoints,
+			List<Point> points, List<Point> hashSourcePoints, String expectedHash) {
+		validateStructure(header,declaredPointCount,endpoints,points);
 		var actualHash = contentHash(header, hashSourcePoints);
 		if (expectedHash == null || expectedHash.isBlank() || !expectedHash.equals(actualHash)) {
 			throw invalid("Published Initial Baseline curve content hash mismatch: expected=" + expectedHash

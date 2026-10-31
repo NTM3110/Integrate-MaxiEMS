@@ -27,8 +27,7 @@ public class PostgresStringRepository implements StringRepository {
 	public List<Definition> list() throws SQLException {
 		try (var connection = this.database.getConnection();
 				var statement = connection.prepareStatement("""
-					SELECT s.*, t.low_voltage, t.high_voltage, t.high_temperature, t.high_resistance
-					FROM bms.bms_string s LEFT JOIN bms.string_threshold t ON t.string_id = s.id
+					SELECT s.* FROM bms.bms_string s
 					ORDER BY s.string_index
 					""" );
 				var result = statement.executeQuery()) {
@@ -42,8 +41,7 @@ public class PostgresStringRepository implements StringRepository {
 	public Optional<Definition> findByIndex(int stringIndex) throws SQLException {
 		try (var connection = this.database.getConnection();
 				var statement = connection.prepareStatement("""
-					SELECT s.*, t.low_voltage, t.high_voltage, t.high_temperature, t.high_resistance
-					FROM bms.bms_string s LEFT JOIN bms.string_threshold t ON t.string_id = s.id WHERE s.string_index = ?
+					SELECT s.* FROM bms.bms_string s WHERE s.string_index = ?
 					""")) {
 			statement.setInt(1, stringIndex);
 			try (var result = statement.executeQuery()) { return result.next() ? Optional.of(map(result)) : Optional.empty(); }
@@ -61,8 +59,8 @@ public class PostgresStringRepository implements StringRepository {
 				try (var upsert = connection.prepareStatement("""
 						INSERT INTO bms.bms_string(id, string_index, string_key, display_name, cell_count, brand, model,
 							capacity_ah, bridge_id, start_ta_unit_id, cutoff_voltage, float_voltage, boost_voltage,
-							rated_resistance_uohm,soc_checkpoint_policy)
-						VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+							rated_resistance_uohm,soc_checkpoint_policy,float_voltage_tolerance_v,boost_voltage_tolerance_v)
+						VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 						ON CONFLICT (id) DO UPDATE SET string_index=EXCLUDED.string_index,
 							string_key=EXCLUDED.string_key, display_name=EXCLUDED.display_name,
 							cell_count=EXCLUDED.cell_count, brand=EXCLUDED.brand, model=EXCLUDED.model,
@@ -70,15 +68,8 @@ public class PostgresStringRepository implements StringRepository {
 							start_ta_unit_id=EXCLUDED.start_ta_unit_id, cutoff_voltage=EXCLUDED.cutoff_voltage,
 							float_voltage=EXCLUDED.float_voltage, boost_voltage=EXCLUDED.boost_voltage,
 							rated_resistance_uohm=EXCLUDED.rated_resistance_uohm,
+							float_voltage_tolerance_v=EXCLUDED.float_voltage_tolerance_v, boost_voltage_tolerance_v=EXCLUDED.boost_voltage_tolerance_v,
 							soc_checkpoint_policy=EXCLUDED.soc_checkpoint_policy, updated_at=now()
-						"""); var thresholds = connection.prepareStatement("""
-						INSERT INTO bms.string_threshold(string_id, low_voltage, high_voltage, high_temperature,
-							high_resistance, rated_resistance_uohm)
-						VALUES (?, ?, ?, ?, ?, ?)
-						ON CONFLICT (string_id) DO UPDATE SET low_voltage=EXCLUDED.low_voltage,
-							high_voltage=EXCLUDED.high_voltage, high_temperature=EXCLUDED.high_temperature,
-							high_resistance=EXCLUDED.high_resistance,
-							rated_resistance_uohm=EXCLUDED.rated_resistance_uohm, updated_at=now()
 						""")) {
 					upsert.setObject(1, id); upsert.setInt(2, source.stringIndex()); upsert.setString(3, key);
 					upsert.setString(4, source.stringName()); upsert.setInt(5, source.cellQty());
@@ -87,20 +78,15 @@ public class PostgresStringRepository implements StringRepository {
 					upsert.setInt(10, source.startTaUnitId()); upsert.setDouble(11, source.cutoffVoltage());
 					upsert.setDouble(12, source.floatVoltage()); upsert.setDouble(13, source.boostVoltage());
 					upsert.setDouble(14, source.rNew()); upsert.setString(15, source.socCheckpointPolicy().name());
+					upsert.setDouble(16, source.floatVoltageToleranceV()); upsert.setDouble(17, source.boostVoltageToleranceV());
 					upsert.executeUpdate();
-					thresholds.setObject(1, id); thresholds.setDouble(2, source.lowVoltageThreshold());
-					thresholds.setDouble(3, source.highVoltageThreshold());
-					thresholds.setDouble(4, source.highTemperatureThreshold());
-					thresholds.setDouble(5, source.highResistanceThreshold());
-					thresholds.setDouble(6, source.rNew()); thresholds.executeUpdate();
 				}
 				connection.commit();
 				return new Definition(id, source.stringIndex(), key, source.stringName(), source.cellQty(),
 						source.cellBrand(), source.cellModel(), source.ratedCapacity(), source.cutoffVoltage(),
 						source.floatVoltage(), source.boostVoltage(), source.rNew(),
-						source.highResistanceThreshold(), source.highTemperatureThreshold(),
-						source.lowVoltageThreshold(), source.highVoltageThreshold(), source.bridgeId(),
-						source.startTaUnitId(), source.socCheckpointPolicy());
+						0, 0, 0, 0, source.bridgeId(),
+						source.startTaUnitId(), source.socCheckpointPolicy(), source.floatVoltageToleranceV(), source.boostVoltageToleranceV());
 			} catch (SQLException e) {
 				connection.rollback();
 				throw e;
@@ -120,9 +106,9 @@ public class PostgresStringRepository implements StringRepository {
 				result.getString("display_name"), result.getInt("cell_count"), result.getString("brand"), result.getString("model"),
 				result.getDouble("capacity_ah"), requiredDouble(result, "cutoff_voltage"),
 				requiredDouble(result, "float_voltage"), requiredDouble(result, "boost_voltage"),
-				result.getDouble("rated_resistance_uohm"), result.getDouble("high_resistance"), result.getDouble("high_temperature"),
-				result.getDouble("low_voltage"), result.getDouble("high_voltage"), result.getString("bridge_id"), result.getInt("start_ta_unit_id"),
-				io.openems.edge.bms.service.strings.model.SocCheckpointPolicy.parse(result.getString("soc_checkpoint_policy")));
+				result.getDouble("rated_resistance_uohm"), 0, 0, 0, 0, result.getString("bridge_id"), result.getInt("start_ta_unit_id"),
+				io.openems.edge.bms.service.strings.model.SocCheckpointPolicy.parse(result.getString("soc_checkpoint_policy")),
+				result.getDouble("float_voltage_tolerance_v"), result.getDouble("boost_voltage_tolerance_v"));
 	}
 
 	private static UUID resolveIdentity(java.sql.Connection connection, int stringIndex, String stringKey)

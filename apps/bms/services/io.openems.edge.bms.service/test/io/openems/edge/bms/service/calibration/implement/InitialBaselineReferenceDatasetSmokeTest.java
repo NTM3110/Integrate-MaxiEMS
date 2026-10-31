@@ -43,7 +43,7 @@ public class InitialBaselineReferenceDatasetSmokeTest {
 		long eventId = Long.parseLong(environment("BMS_REFERENCE_SMOKE_EVENT_ID", "42"));
 		var dataset = service.loadApprovedByEventId(eventId);
 		assertEquals(eventId, dataset.calibrationEventId());
-		assertNotNull(dataset.curve().contentHash());
+		assertNotNull(dataset.curve().publishedAt());
 		assertEquals(dataset.cellCount(), dataset.cellCutoffs().size());
 		assertEquals(dataset.curve().pointCount(), dataset.curvePoints().size());
 		assertEquals(dataset.cellCount(), dataset.recoveryFloatSnapshot().cells().size());

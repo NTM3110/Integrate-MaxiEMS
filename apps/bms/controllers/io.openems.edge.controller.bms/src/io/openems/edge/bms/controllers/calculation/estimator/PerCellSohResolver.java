@@ -68,7 +68,7 @@ public final class PerCellSohResolver {
 	private static boolean validPublishedBaseline(InitialBaselineReferenceDataset baseline) {
 		return baseline.completedAt() != null && baseline.approvedAt() != null && baseline.approvedBy() != null
 				&& baseline.curve() != null && baseline.curve().publishedAt() != null
-				&& baseline.curve().contentHash() != null && !baseline.curve().contentHash().isBlank();
+				&& baseline.curve().calibrationProcessId()>0 && baseline.curve().processAttemptNumber()>=0 && baseline.curve().publishedAt()!=null;
 	}
 
 	private static double clampPercent(double value) {

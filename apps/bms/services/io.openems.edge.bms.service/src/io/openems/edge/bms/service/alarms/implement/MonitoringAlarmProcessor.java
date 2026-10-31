@@ -94,6 +94,10 @@ public class MonitoringAlarmProcessor implements MonitoringAlarmService {
 		return new MonitoringAlarmStore(this.database).listWithCheckpoint(stringKey, includeCleared, offset, limit);
 	}
 
+    @Override public AlarmListResult listWithCheckpoint(String key, boolean cleared, int offset, int limit,
+            AlarmFilter filter) throws SQLException {
+        return new MonitoringAlarmStore(this.database).listWithCheckpoint(key, cleared, offset, limit, filter);
+    }
 	@Override
 	public AcknowledgeResult acknowledge(long occurrenceId, String actor,
 			Instant acknowledgedAt) throws SQLException {

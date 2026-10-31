@@ -86,8 +86,16 @@ public class StringJsonApi implements JsonApi {
 		return request(params, stringIndex, "str" + stringIndex);
 	}
 
-	private static Definition updateRequest(JsonObject params) {
-		return request(params, requiredPositiveStringIndex(params), required(params, "stringName"));
+	private Definition updateRequest(JsonObject params) throws Exception {
+		int index = requiredPositiveStringIndex(params);
+		var resolved = params.deepCopy();
+		if (!params.has("floatVoltageToleranceV") || !params.has("boostVoltageToleranceV")) {
+			var previous = this.strings.list().stream().filter(value -> value.stringIndex() == index).findFirst()
+					.orElseThrow(() -> new IllegalArgumentException("Unknown string index " + index));
+			if (!params.has("floatVoltageToleranceV")) resolved.addProperty("floatVoltageToleranceV", previous.floatVoltageToleranceV());
+			if (!params.has("boostVoltageToleranceV")) resolved.addProperty("boostVoltageToleranceV", previous.boostVoltageToleranceV());
+		}
+		return request(resolved, index, required(params, "stringName"));
 	}
 
 	private static Definition request(JsonObject params, int stringIndex, String stringName) {
@@ -95,12 +103,12 @@ public class StringJsonApi implements JsonApi {
 				requiredInt(params, "cellQty"), optional(params, "cellBrand"), optional(params, "cellModel"),
 				number(params, "ratedCapacity", 0), number(params, "cutoffVoltage", 0),
 				number(params, "floatVoltage", 0), number(params, "boostVoltage", 0), number(params, "rNew", 1450),
-				number(params, "highResistanceThreshold", 0), number(params, "highTemperatureThreshold", 0),
-				number(params, "lowVoltageThreshold", 0), number(params, "highVoltageThreshold", 0),
+				0, 0, 0, 0,
 				required(params, "serialPortId"), optionalInt(params, "startTaUnitId", 1),
 				io.openems.edge.bms.service.strings.model.SocCheckpointPolicy.parse(optional(params, "socCheckpointPolicy")),
 				params.has("dischargeCurrentDirection")
-						? io.openems.edge.bms.service.discharge.model.DischargeCurrentDirection.parse(required(params, "dischargeCurrentDirection")) : null);
+						? io.openems.edge.bms.service.discharge.model.DischargeCurrentDirection.parse(required(params, "dischargeCurrentDirection")) : null,
+				voltageTolerance(params, "floatVoltageToleranceV"), voltageTolerance(params, "boostVoltageToleranceV"));
 	}
 
 	private static JsonObject detail(Detail value) {
@@ -137,11 +145,9 @@ public class StringJsonApi implements JsonApi {
 		json.addProperty("cutoffVoltage", value.cutoffVoltage());
 		json.addProperty("floatVoltage", value.floatVoltage());
 		json.addProperty("boostVoltage", value.boostVoltage());
+		json.addProperty("floatVoltageToleranceV", value.floatVoltageToleranceV());
+		json.addProperty("boostVoltageToleranceV", value.boostVoltageToleranceV());
 		json.addProperty("rNew", value.rNew());
-		json.addProperty("highResistanceThreshold", value.highResistanceThreshold());
-		json.addProperty("highTemperatureThreshold", value.highTemperatureThreshold());
-		json.addProperty("lowVoltageThreshold", value.lowVoltageThreshold());
-		json.addProperty("highVoltageThreshold", value.highVoltageThreshold());
 		json.addProperty("serialPortId", value.bridgeId());
 		json.addProperty("startTaUnitId", value.startTaUnitId());
 		json.addProperty("socCheckpointPolicy", value.socCheckpointPolicy().name());
@@ -213,18 +219,6 @@ public class StringJsonApi implements JsonApi {
 		add(json, "state", value.state());
 		json.addProperty("quality", value.quality().name());
 		add(json, "note", value.note());
-		var reference = value.reference();
-		if (reference == null) {
-			json.add("reference", JsonNull.INSTANCE);
-		} else {
-			var identity = new JsonObject();
-			add(identity, "calibrationEventId", reference.calibrationEventId());
-			add(identity, "curveVersionId", reference.curveVersionId());
-			add(identity, "calibrationProcessId", reference.calibrationProcessId());
-			add(identity, "processAttemptNumber", reference.processAttemptNumber());
-			add(identity, "contentHash", reference.contentHash());
-			json.add("reference", identity);
-		}
 		return json;
 	}
 
@@ -283,6 +277,14 @@ public class StringJsonApi implements JsonApi {
 	private static int optionalInt(JsonObject params, String property, int fallback) {
 		return !params.has(property) || params.get(property).isJsonNull() ? fallback : params.get(property).getAsInt();
 	}
+	private static double voltageTolerance(JsonObject params, String property) {
+		if (!params.has(property)) return 0.10;
+		if (params.get(property).isJsonNull()) throw new IllegalArgumentException(property + " must be a finite non-negative number");
+		double value = params.get(property).getAsDouble();
+		if (!Double.isFinite(value) || value < 0) throw new IllegalArgumentException(property + " must be a finite non-negative number");
+		return value;
+	}
+
 	private static double number(JsonObject params, String property, double fallback) {
 		return !params.has(property) || params.get(property).isJsonNull() ? fallback : params.get(property).getAsDouble();
 	}

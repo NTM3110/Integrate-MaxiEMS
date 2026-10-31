@@ -19,10 +19,10 @@ public record CalibrationStageEvaluation<C>(C checkpoint, List<CalibrationBlocke
 	}
 
 	public enum PersistenceReason {
-		PERIODIC_SAMPLE, FINAL_SNAPSHOT,
+		PERIODIC_SAMPLE, START_SNAPSHOT, CUTOFF_BRACKET, FINAL_SNAPSHOT,
 		QUALITY_CHANGE,
 		CURRENT_PEAK,
-		DOD_MILESTONE_5_PERCENT,
+		DOD_MILESTONE_5_PERCENT, DISCHARGE_10AH,
 		TARGET_DOD,
 		CUTOFF,
 		SAFETY_FLOOR
@@ -32,7 +32,7 @@ public record CalibrationStageEvaluation<C>(C checkpoint, List<CalibrationBlocke
 	}
 
 	public enum MilestoneType {
-		DOD_PERCENT,
+		DOD_PERCENT, DISCHARGED_AH,
 		CUTOFF,
 		TARGET_DOD
 	}

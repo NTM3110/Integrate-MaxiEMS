@@ -123,17 +123,21 @@ public class CalibrationJsonApiTest {
 		var api = api(service, Set.of(PlatformRole.BMS_VIEWER));
 		var params = token("valid-token");
 		params.addProperty("calibrationEventId", 42);
-		params.addProperty("curveVersionId", 91);
+		params.addProperty("calibrationProcessId", 17);
+		params.addProperty("processAttemptNumber", 0);
 		params.addProperty("cellIndex", 7);
 		params.addProperty("offset", 2);
 		params.addProperty("limit", 20);
 		var result = invoke(api, CalibrationJsonApi.CURVE_POINTS, params);
 		assertEquals(42, service.curveEventId);
-		assertEquals(91L, service.curveVersionId);
+		assertEquals(17L, service.curveProcessId);
+		assertEquals(0,service.curveAttemptNumber);
 		assertEquals(7, service.curveCellIndex);
 		assertEquals(2, service.curveOffset);
 		assertEquals(20, service.curveLimit);
-		assertEquals(91, result.getAsJsonObject("referenceCurve").get("curveVersionId").getAsLong());
+		assertFalse(result.getAsJsonObject("referenceCurve").has("curveVersionId"));
+		assertFalse(result.getAsJsonObject("referenceCurve").has("contentHash"));
+		assertEquals(17,result.getAsJsonObject("referenceCurve").get("calibrationProcessId").getAsLong());
 		assertTrue(result.getAsJsonObject("referenceCurve").get("activeBaseline").getAsBoolean());
 		assertEquals(1, result.getAsJsonArray("points").size());
 		assertEquals(55.5556, result.getAsJsonArray("points").get(0).getAsJsonObject()
@@ -357,11 +361,26 @@ public class CalibrationJsonApiTest {
 	}
 
 	@Test
+	public void eventDetailExposesVoltageRangeModeWithoutInventingLegacyDefaults() {
+		var legacy = CalibrationJsonApi.detail(detail(configuration())).getAsJsonObject("configuration");
+		assertTrue(legacy.get("floatVoltageTolerancePerCellV").isJsonNull());
+		assertTrue(legacy.get("boostVoltageTolerancePerCellV").isJsonNull());
+		var gson = new com.google.gson.Gson();
+		var raw = gson.toJsonTree(configuration()).getAsJsonObject();
+		raw.addProperty("floatVoltageTolerancePerCellV", 0.08);
+		raw.addProperty("boostVoltageTolerancePerCellV", 0.12);
+		var current = gson.fromJson(raw, CalibrationEventConfiguration.class);
+		var json = CalibrationJsonApi.detail(detail(current)).getAsJsonObject("configuration");
+		assertEquals(0.08, json.get("floatVoltageTolerancePerCellV").getAsDouble(), 0);
+		assertEquals(0.12, json.get("boostVoltageTolerancePerCellV").getAsDouble(), 0);
+	}
+
+	@Test
 	public void detailSerializesAllowedActionsAcceptedAuditAndNullsExactly() {
 		var detail = detail(configuration());
 		var json = CalibrationJsonApi.detail(detail);
 		assertTrue(json.get("currentStageId").isJsonNull());
-		assertTrue(json.get("referenceCalibrationEventId").isJsonNull());
+		assertFalse(json.has("referenceCalibrationEventId"));
 		assertEquals("Session Operator", json.get("createdByName").getAsString());
 		assertTrue(json.get("baselineApproved").getAsBoolean());
 		assertEquals("Session Operator", json.get("baselineApprovedByName").getAsString());
@@ -582,7 +601,7 @@ public class CalibrationJsonApiTest {
 				case "start" -> this.start((long) args[0], (long) args[1], (AuthenticatedPrincipal) args[2]);
 				case "deleteDraft" -> this.deleteDraft((DeleteDraftCommand) args[0], (AuthenticatedPrincipal) args[1]);
 				case "curvePoints" -> this.curvePoints((long) args[0], (Long) args[1], (Integer) args[2],
-						(int) args[3], (int) args[4], (AuthenticatedPrincipal) args[5]);
+						(Integer)args[3], (int) args[4], (int)args[5], (AuthenticatedPrincipal) args[6]);
 				default -> throw new UnsupportedOperationException(method.getName());
 				};
 			});
@@ -592,7 +611,8 @@ public class CalibrationJsonApiTest {
 		private long startedWithVersion = -1;
 		private DeleteDraftCommand deletedCommand;
 		private long curveEventId;
-		private Long curveVersionId;
+		private Long curveProcessId;
+		private Integer curveAttemptNumber;
 		private Integer curveCellIndex;
 		private int curveOffset;
 		private int curveLimit;
@@ -609,10 +629,11 @@ public class CalibrationJsonApiTest {
 			return new DeletedEvent(command.calibrationEventId());
 		}
 
-		public CurvePointPage curvePoints(long eventId, Long curveVersionId, Integer cellIndex, int offset, int limit,
+		public CurvePointPage curvePoints(long eventId, Long curveProcessId,Integer attemptNumber, Integer cellIndex, int offset, int limit,
 				AuthenticatedPrincipal principal) {
 			this.curveEventId = eventId;
-			this.curveVersionId = curveVersionId;
+			this.curveProcessId = curveProcessId;
+			this.curveAttemptNumber = attemptNumber;
 			this.curveCellIndex = cellIndex;
 			this.curveOffset = offset;
 			this.curveLimit = limit;

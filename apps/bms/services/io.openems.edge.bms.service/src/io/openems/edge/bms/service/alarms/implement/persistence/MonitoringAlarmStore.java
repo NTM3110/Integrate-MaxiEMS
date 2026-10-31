@@ -88,7 +88,12 @@ public final class MonitoringAlarmStore {
 
 	public MonitoringAlarmService.AlarmListResult listWithCheckpoint(String stringKey, boolean includeCleared,
 			int offset, int limit) throws SQLException {
+        return listWithCheckpoint(stringKey, includeCleared, offset, limit, MonitoringAlarmService.AlarmFilter.none());
+    }
+    public MonitoringAlarmService.AlarmListResult listWithCheckpoint(String stringKey, boolean includeCleared,
+            int offset, int limit, MonitoringAlarmService.AlarmFilter filter) throws SQLException {
 		if (offset < 0) throw new IllegalArgumentException("Alarm offset must not be negative");
+        if(filter.cursorAt()!=null&&offset!=0)throw new IllegalArgumentException("Use cursor or offset, not both");
 		if (limit < 1 || limit > 200) throw new IllegalArgumentException("Alarm limit must be between 1 and 200");
 		if (stringKey != null && stringKey.isBlank()) throw new IllegalArgumentException("stringKey must not be blank");
 		try (var connection = this.database.getConnection()) {
@@ -97,7 +102,7 @@ public final class MonitoringAlarmStore {
 			connection.setAutoCommit(false);
 			try {
 				var checkpoint = readProcessorCheckpoint(connection, stringKey);
-				var alarms = readOccurrences(connection, stringKey, includeCleared, offset, limit);
+				var alarms = readOccurrences(connection, stringKey, includeCleared, offset, limit, filter);
 				connection.commit();
 				return new MonitoringAlarmService.AlarmListResult(alarms, checkpoint);
 			} catch (SQLException | RuntimeException e) {
@@ -129,44 +134,52 @@ public final class MonitoringAlarmStore {
 	}
 
 	private static List<MonitoringAlarmService.AlarmOccurrence> readOccurrences(Connection connection,
-			String stringKey, boolean includeCleared, int offset, int limit) throws SQLException {
+			String stringKey, boolean includeCleared, int offset, int limit, MonitoringAlarmService.AlarmFilter filter) throws SQLException {
 		try (var statement = connection.prepareStatement("""
 			SELECT o.id,s.string_key,o.alarm_type,o.subject_key,o.cell_index,o.status,o.condition_active,
 				o.raised_at,o.condition_cleared_at,o.cleared_at,o.acknowledged_at,o.acknowledged_by,
 				o.trigger_observed_value,o.trigger_threshold_value,o.trigger_reason,o.trigger_generation,
-				o.trigger_sequence,o.trigger_captured_at,o.reference_event_id,o.reference_curve_version_id,
-				o.reference_process_id,o.reference_process_attempt,o.reference_float_sample_id,
-				o.reference_voc_sample_id,o.reference_content_hash,o.active_calibration_event_id,
+				o.trigger_sequence,o.trigger_captured_at,o.active_calibration_event_id,
 				o.active_calibration_stage_id,o.active_calibration_process_id,o.active_event_type,
 				o.active_stage_type,o.active_process_type,o.active_charge_current_limit_a,o.policy_version,
-				o.raise_samples,o.clear_samples,o.hysteresis_value,o.hysteresis_unit,o.latching
+				o.raise_samples,o.clear_samples,o.hysteresis_value,o.hysteresis_unit,o.latching,o.trigger_policy_version,o.trigger_reference_kind,o.trigger_reference_value,o.trigger_unit
 			FROM bms.monitoring_alarm_occurrence o
 			JOIN bms.bms_string s ON s.id=o.string_id
-			WHERE (? IS NULL OR s.string_key=?) AND (? OR o.cleared_at IS NULL)
+			WHERE (?::text IS NULL OR s.string_key=?) AND (? OR o.cleared_at IS NULL)
+                AND (?::text IS NULL OR o.alarm_type=?) AND (?::text IS NULL OR o.status=?)
+                AND (?::integer IS NULL OR o.cell_index=?) AND (?::timestamptz IS NULL OR o.raised_at>=?)
+                AND (?::timestamptz IS NULL OR o.raised_at<=?)
+                AND (?::timestamptz IS NULL OR (o.raised_at,o.id)<(?,?))
 			ORDER BY o.raised_at DESC,o.id DESC OFFSET ? LIMIT ?
 			""")) {
 			statement.setString(1, stringKey);
 			statement.setString(2, stringKey);
 			statement.setBoolean(3, includeCleared);
-			statement.setInt(4, offset);
-			statement.setInt(5, limit);
+			            statement.setString(4, filter.alarm()); statement.setString(5, filter.alarm());
+            statement.setString(6, filter.status()); statement.setString(7, filter.status());
+            statement.setObject(8, filter.cellIndex()); statement.setObject(9, filter.cellIndex());
+            statement.setTimestamp(10, filter.from() == null ? null : Timestamp.from(filter.from()));
+            statement.setTimestamp(11, filter.from() == null ? null : Timestamp.from(filter.from()));
+            statement.setTimestamp(12, filter.to() == null ? null : Timestamp.from(filter.to()));
+            statement.setTimestamp(13, filter.to() == null ? null : Timestamp.from(filter.to()));
+            statement.setTimestamp(14,filter.cursorAt()==null?null:Timestamp.from(filter.cursorAt()));
+            statement.setTimestamp(15,filter.cursorAt()==null?null:Timestamp.from(filter.cursorAt()));statement.setObject(16,filter.cursorId());
+            statement.setInt(17, offset); statement.setInt(18, limit);
 			var values = new ArrayList<MonitoringAlarmService.AlarmOccurrence>();
 			try (var rows = statement.executeQuery()) {
 				while (rows.next()) {
-					var reference = rows.getObject(19) == null ? null : new BmsMonitoringSnapshot.ReferenceIdentity(rows.getLong(19), rows.getLong(20),
-							rows.getLong(21), rows.getInt(22), rows.getLong(23), rows.getLong(24), rows.getString(25));
-					var active = new io.openems.edge.bms.service.monitoring.model.ActiveCalibrationContext(
-							(Long) rows.getObject(26), (Long) rows.getObject(27), (Long) rows.getObject(28),
-							rows.getString(29), rows.getString(30), rows.getString(31), (Double) rows.getObject(32));
+                    var active = new io.openems.edge.bms.service.monitoring.model.ActiveCalibrationContext(
+                            (Long) rows.getObject(19), (Long) rows.getObject(20), (Long) rows.getObject(21),
+                            rows.getString(22), rows.getString(23), rows.getString(24), (Double) rows.getObject(25));
 					var occurrenceId = rows.getLong(1);
 					values.add(new MonitoringAlarmService.AlarmOccurrence(occurrenceId, rows.getString(2),
 							Alarm.valueOf(rows.getString(3)), rows.getString(4), (Integer) rows.getObject(5),
 							rows.getString(6), rows.getBoolean(7), instant(rows, 8), instant(rows, 9), instant(rows, 10),
 							instant(rows, 11), rows.getString(12), (Double) rows.getObject(13),
 							(Double) rows.getObject(14), rows.getString(15), rows.getObject(16, UUID.class),
-							rows.getLong(17), instant(rows, 18), reference, active, rows.getInt(33), rows.getInt(34),
-							rows.getInt(35), rows.getDouble(36), rows.getString(37), rows.getBoolean(38),
-							transitions(connection, occurrenceId)));
+							rows.getLong(17), instant(rows, 18), null, active, rows.getInt(26), rows.getInt(27),
+							rows.getInt(28), rows.getDouble(29), rows.getString(30), rows.getBoolean(31),
+							transitions(connection, occurrenceId),rows.getLong(32),new MonitoringAlarmService.TriggerFacts(rows.getString(33),(Double)rows.getObject(34),rows.getString(35))));
 				}
 			}
 			return List.copyOf(values);
@@ -177,21 +190,18 @@ public final class MonitoringAlarmStore {
 			throws SQLException {
 		try (var statement = connection.prepareStatement("""
 			SELECT id,transition_type,transitioned_at,actor,observed_value,threshold_value,reason,
-				source_generation,source_sequence,source_captured_at,reference_event_id,
-				reference_curve_version_id,reference_process_id,reference_process_attempt,
-				reference_float_sample_id,reference_voc_sample_id,reference_content_hash,policy_version
+				source_generation,source_sequence,source_captured_at,policy_version
 			FROM bms.monitoring_alarm_transition WHERE occurrence_id=? ORDER BY id
 			""")) {
 			statement.setLong(1, occurrenceId);
 			var result = new ArrayList<MonitoringAlarmService.AlarmTransition>();
 			try (var rows = statement.executeQuery()) {
 				while (rows.next()) {
-					var reference = rows.getObject(11) == null ? null : new BmsMonitoringSnapshot.ReferenceIdentity(rows.getLong(11), rows.getLong(12),
-							rows.getLong(13), rows.getInt(14), rows.getLong(15), rows.getLong(16), rows.getString(17));
+
 					result.add(new MonitoringAlarmService.AlarmTransition(rows.getLong(1), rows.getString(2),
 							instant(rows, 3), rows.getString(4), (Double) rows.getObject(5),
-							(Double) rows.getObject(6), rows.getString(7), reference, rows.getObject(8, UUID.class),
-							rows.getLong(9), instant(rows, 10), rows.getInt(18)));
+							(Double) rows.getObject(6), rows.getString(7), null, rows.getObject(8, UUID.class),
+							rows.getLong(9), instant(rows, 10), rows.getInt(11)));
 				}
 			}
 			return List.copyOf(result);
@@ -267,7 +277,7 @@ public final class MonitoringAlarmStore {
 				if (!state.state().conditionActive()) {
 					clearOccurrence(connection, occurrenceId, acknowledgedAt);
 					insertTransition(connection, occurrenceId, "CLEARED", state.observed(), state.threshold(),
-							"Latched alarm cleared after acknowledgement", state.frame(), occurrence.reference(),
+							"Latched alarm cleared after acknowledgement", state.frame(),
 							occurrence.rule(), acknowledgedAt, actor);
 					setInactive(connection, occurrence.stringId(), occurrence.alarm(), occurrence.subjectKey());
 					connection.commit();
@@ -328,7 +338,7 @@ public final class MonitoringAlarmStore {
 			}
 			if (occurrenceId == null) throw new SQLException("Alarm transition has no open occurrence");
 			insertTransition(connection, occurrenceId, transition.name(), observation.observed(),
-					observation.threshold(), observation.reason(), FrameIdentity.of(frame), frame.reference(), rule,
+					observation.threshold(), observation.reason(), FrameIdentity.of(frame), rule,
 					at, null);
 			if (transition == Transition.CONDITION_CLEARED) {
 				markConditionCleared(connection, occurrenceId, result.state().status(), at);
@@ -336,7 +346,7 @@ public final class MonitoringAlarmStore {
 					clearOccurrence(connection, occurrenceId, at);
 					insertTransition(connection, occurrenceId, Transition.CLEARED.name(), observation.observed(),
 							observation.threshold(), "Condition cleared after prior acknowledgement",
-							FrameIdentity.of(frame), frame.reference(), rule, at, null);
+							FrameIdentity.of(frame), rule, at, null);
 					occurrenceId = null;
 					forceInactive = true;
 				}
@@ -468,13 +478,11 @@ public final class MonitoringAlarmStore {
 			INSERT INTO bms.monitoring_alarm_occurrence (
 				string_id,alarm_type,subject_key,cell_index,status,condition_active,raised_at,
 				trigger_observed_value,trigger_threshold_value,trigger_reason,trigger_generation,
-				trigger_sequence,trigger_captured_at,reference_event_id,reference_curve_version_id,
-				reference_process_id,reference_process_attempt,reference_float_sample_id,reference_voc_sample_id,
-				reference_content_hash,active_calibration_event_id,active_calibration_stage_id,
+				trigger_sequence,trigger_captured_at,active_calibration_event_id,active_calibration_stage_id,
 				active_calibration_process_id,active_event_type,active_stage_type,active_process_type,
 				active_charge_current_limit_a,policy_version,raise_samples,clear_samples,hysteresis_value,
-				hysteresis_unit,latching)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id
+				hysteresis_unit,latching,trigger_policy_version,trigger_reference_kind,trigger_reference_value,trigger_unit)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id
 			""")) {
 			int index = 1;
 			statement.setObject(index++, stringId);
@@ -490,7 +498,6 @@ public final class MonitoringAlarmStore {
 			statement.setObject(index++, frame.snapshotGeneration());
 			statement.setLong(index++, frame.snapshotSequence());
 			statement.setTimestamp(index++, Timestamp.from(frame.capturedAt()));
-			index = setReference(statement, index, frame.reference());
 			var context = frame.activeCalibration();
 			setLong(statement, index++, context.calibrationEventId());
 			setLong(statement, index++, context.calibrationStageId());
@@ -499,7 +506,10 @@ public final class MonitoringAlarmStore {
 			statement.setString(index++, context.stageType());
 			statement.setString(index++, context.processType());
 			setDouble(statement, index++, context.chargeCurrentLimitA());
-			setRule(statement, index, rule);
+			index=setRule(statement, index, rule);
+            statement.setLong(index++,frame.thresholds()==null?0:frame.thresholds().policyVersion());
+            var facts=triggerFacts(frame,key.alarm(),observation);
+            statement.setString(index++,facts.referenceKind());setDouble(statement,index++,facts.referenceValue());statement.setString(index,facts.unit());
 			try (var result = statement.executeQuery()) {
 				result.next();
 				return result.getLong(1);
@@ -507,17 +517,45 @@ public final class MonitoringAlarmStore {
 		}
 	}
 
+    private static MonitoringAlarmService.TriggerFacts triggerFacts(BmsMonitoringSnapshot frame,Alarm alarm,AlarmConditionResolver.Result observation) {
+        String kind=null;Double value=null;
+        if(frame.thresholds()!=null) switch(alarm) {
+            case LOW_CELL_VOLTAGE,HIGH_CELL_VOLTAGE -> {kind="LIVE_AVERAGE";value=frame.string().averageCellVoltageV();}
+            case CELL_RESISTANCE -> {
+                kind=frame.referenceAvailable()?"INITIAL_BASELINE":"LIVE_AVERAGE";
+                double multiplier=frame.thresholds().resistanceBaselineMultiplier();
+                if(observation.threshold()!=null&&multiplier>0)value=observation.threshold()/multiplier;
+            }
+            case FLOAT_CHARGE_OVERCURRENT -> {
+                kind="INITIAL_BASELINE_FLOAT_CURRENT";double multiplier=frame.thresholds().floatCurrentBaselineMultiplier();
+                if(observation.threshold()!=null&&multiplier>0)value=observation.threshold()/multiplier;
+            }
+            case CELL_TEMPERATURE -> {
+                boolean ambient=observation.reason()!=null&&observation.reason().toLowerCase(java.util.Locale.ROOT).contains("ambient");
+                kind=ambient?"AMBIENT_TEMPERATURE":"LIVE_AVERAGE";
+                value=ambient?frame.string().ambientTemperatureC():frame.string().averageCellTemperatureC();
+            }
+            default -> { }
+        }
+        String unit=switch(alarm) {
+            case LOW_CELL_VOLTAGE,HIGH_CELL_VOLTAGE,BATTERY_VOLTAGE_LOW,BATTERY_VOLTAGE_HIGH,MIDPOINT_VOLTAGE -> "V";
+            case CELL_RESISTANCE -> "uohm";
+            case CELL_TEMPERATURE,HIGH_AMBIENT_TEMPERATURE -> "°C";
+            case FLOAT_CHARGE_OVERCURRENT,CHARGE_OVERCURRENT -> "A";
+            case LOW_SOC -> "%";
+            case SENSOR_MODULE_FAILURE -> null;
+        };
+        return new MonitoringAlarmService.TriggerFacts(kind,value,unit);
+    }
+
 	private static void insertTransition(Connection connection, long occurrenceId, String type, Double observed,
-			Double threshold, String reason, FrameIdentity frame, BmsMonitoringSnapshot.ReferenceIdentity reference,
+			Double threshold, String reason, FrameIdentity frame,
 			AlarmLifecyclePolicy.Rule rule, Instant at, String actor) throws SQLException {
 		try (var statement = connection.prepareStatement("""
 			INSERT INTO bms.monitoring_alarm_transition (
 				occurrence_id,transition_type,transitioned_at,actor,observed_value,threshold_value,reason,
-				source_generation,source_sequence,source_captured_at,reference_event_id,
-				reference_curve_version_id,reference_process_id,reference_process_attempt,
-				reference_float_sample_id,reference_voc_sample_id,reference_content_hash,
-				policy_version,raise_samples,clear_samples,hysteresis_value,hysteresis_unit,latching)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING
+				source_generation,source_sequence,source_captured_at,policy_version,raise_samples,clear_samples,hysteresis_value,hysteresis_unit,latching,unit)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT trigger_unit FROM bms.monitoring_alarm_occurrence WHERE id=?)) ON CONFLICT DO NOTHING
 			""")) {
 			int index = 1;
 			statement.setLong(index++, occurrenceId);
@@ -530,8 +568,8 @@ public final class MonitoringAlarmStore {
 			statement.setObject(index++, frame.generation());
 			statement.setLong(index++, frame.sequence());
 			statement.setTimestamp(index++, Timestamp.from(frame.capturedAt()));
-			index = setReference(statement, index, reference);
 			setRule(statement, index, rule);
+			statement.setLong(17,occurrenceId);
 			statement.executeUpdate();
 		}
 	}
@@ -582,20 +620,16 @@ public final class MonitoringAlarmStore {
 	private static Occurrence lockOccurrence(Connection connection, long occurrenceId) throws SQLException {
 		try (var statement = connection.prepareStatement("""
 			SELECT string_id,alarm_type,subject_key,cleared_at IS NOT NULL,acknowledged_at IS NOT NULL,
-				reference_event_id,reference_curve_version_id,reference_process_id,reference_process_attempt,
-				reference_float_sample_id,reference_voc_sample_id,reference_content_hash,
 				raise_samples,clear_samples,hysteresis_value,hysteresis_unit,latching
 			FROM bms.monitoring_alarm_occurrence WHERE id=? FOR UPDATE
 			""")) {
 			statement.setLong(1, occurrenceId);
 			try (var row = statement.executeQuery()) {
 				if (!row.next()) return null;
-				var reference = row.getObject(6) == null ? null : new BmsMonitoringSnapshot.ReferenceIdentity(row.getLong(6), row.getLong(7), row.getLong(8),
-						row.getInt(9), row.getLong(10), row.getLong(11), row.getString(12));
-				var rule = new AlarmLifecyclePolicy.Rule(row.getInt(13), row.getInt(14), row.getDouble(15),
-						AlarmLifecyclePolicy.HysteresisUnit.valueOf(row.getString(16)), row.getBoolean(17));
+                var rule = new AlarmLifecyclePolicy.Rule(row.getInt(6), row.getInt(7), row.getDouble(8),
+                        AlarmLifecyclePolicy.HysteresisUnit.valueOf(row.getString(9)), row.getBoolean(10));
 				return new Occurrence(row.getObject(1, UUID.class), Alarm.valueOf(row.getString(2)), row.getString(3),
-						row.getBoolean(4), row.getBoolean(5), reference, rule);
+						row.getBoolean(4), row.getBoolean(5), rule);
 			}
 		}
 	}
@@ -632,7 +666,7 @@ public final class MonitoringAlarmStore {
 	private static void insertAckTransition(Connection connection, Occurrence occurrence, StoredState state,
 			String actor, Instant at) throws SQLException {
 		insertTransition(connection, state.occurrenceId(), "ACKNOWLEDGED", state.observed(), state.threshold(),
-				"Alarm acknowledged", state.frame(), occurrence.reference(), occurrence.rule(), at, actor);
+				"Alarm acknowledged", state.frame(), occurrence.rule(), at, actor);
 	}
 
 	private static void setInactive(Connection connection, UUID stringId, Alarm alarm, String subjectKey)
@@ -654,22 +688,6 @@ public final class MonitoringAlarmStore {
 		return result;
 	}
 
-	private static int setReference(PreparedStatement statement, int index,
-			BmsMonitoringSnapshot.ReferenceIdentity reference) throws SQLException {
-		if (reference == null) {
-			for (int offset = 0; offset < 7; offset++) statement.setNull(index++, offset == 6 ? Types.VARCHAR
-					: offset == 3 ? Types.INTEGER : Types.BIGINT);
-			return index;
-		}
-		statement.setLong(index++, reference.calibrationEventId());
-		statement.setLong(index++, reference.curveVersionId());
-		statement.setLong(index++, reference.calibrationProcessId());
-		statement.setInt(index++, reference.processAttemptNumber());
-		statement.setLong(index++, reference.recoveryFloatSampleId());
-		statement.setLong(index++, reference.vocSampleId());
-		statement.setString(index++, reference.contentHash());
-		return index;
-	}
 
 	private static int setRule(PreparedStatement statement, int index, AlarmLifecyclePolicy.Rule rule)
 			throws SQLException {
@@ -729,7 +747,7 @@ public final class MonitoringAlarmStore {
 	}
 
 	private record Occurrence(UUID stringId, Alarm alarm, String subjectKey, boolean cleared, boolean acknowledged,
-			BmsMonitoringSnapshot.ReferenceIdentity reference, AlarmLifecyclePolicy.Rule rule) {
+			AlarmLifecyclePolicy.Rule rule) {
 	}
 
 	private record AppliedTransitions(long occurrenceId, boolean forceInactive) {

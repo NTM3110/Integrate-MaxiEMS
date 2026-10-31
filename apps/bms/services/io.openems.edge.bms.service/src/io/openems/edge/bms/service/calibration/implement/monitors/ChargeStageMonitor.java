@@ -64,7 +64,11 @@ public final class ChargeStageMonitor implements CalibrationStageMonitor<ChargeS
 					List.of(PersistenceReason.PERIODIC_SAMPLE), Recommendation.CONTINUE);
 		}
 		double quantizationAllowanceV = configuration.cellCount() * CELL_VOLTAGE_QUANTIZATION_HALF_STEP_V;
-		if (measurement.stringVoltageV() + quantizationAllowanceV < targets.boostStringVoltageV()) {
+		boolean attained = configuration.boostVoltageTolerancePerCellV() == null
+				? measurement.stringVoltageV() + quantizationAllowanceV >= targets.boostStringVoltageV()
+				: Math.abs(measurement.stringVoltageV() - targets.boostStringVoltageV())
+						<= configuration.boostVoltageTolerancePerCellV() * configuration.cellCount() + 1e-9;
+		if (!attained) {
 			return new CalibrationStageEvaluation<>(updated, List.of(), List.of(), List.of(PersistenceReason.PERIODIC_SAMPLE),
 					Recommendation.CONTINUE);
 		}

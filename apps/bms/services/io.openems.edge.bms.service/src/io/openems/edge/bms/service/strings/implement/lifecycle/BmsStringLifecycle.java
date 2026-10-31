@@ -122,7 +122,7 @@ public class BmsStringLifecycle {
 				request.cellModel(), request.ratedCapacity(), request.cutoffVoltage(), request.floatVoltage(),
 				request.boostVoltage(), request.rNew(), request.highResistanceThreshold(),
 				request.highTemperatureThreshold(), request.lowVoltageThreshold(), request.highVoltageThreshold(),
-				request.bridgeId(), request.startTaUnitId(), request.socCheckpointPolicy(), request.dischargeCurrentDirection());
+				request.bridgeId(), request.startTaUnitId(), request.socCheckpointPolicy(), request.dischargeCurrentDirection(), request.floatVoltageToleranceV(), request.boostVoltageToleranceV());
 	}
 
 	private ReconciliationPlan reconciliationPlan(Definition definition) throws Exception {
@@ -541,6 +541,8 @@ public class BmsStringLifecycle {
 	}
 
 	private static void putMetadata(Dictionary<String, Object> properties, Definition definition) {
+		properties.put("maxiems.floatVoltageToleranceV", definition.floatVoltageToleranceV());
+		properties.put("maxiems.boostVoltageToleranceV", definition.boostVoltageToleranceV());
 		properties.put("maxiems.stringName", definition.stringName()); properties.put("maxiems.cellQty", definition.cellQty());
 		properties.put("maxiems.cellBrand", definition.cellBrand()); properties.put("maxiems.cellModel", definition.cellModel());
 		properties.put("maxiems.ratedCapacity", definition.ratedCapacity()); properties.put("maxiems.cutoffVoltage", definition.cutoffVoltage());
@@ -557,7 +559,9 @@ public class BmsStringLifecycle {
 				decimal(properties.get("maxiems.cutoffVoltage")), decimal(properties.get("maxiems.floatVoltage")), decimal(properties.get("maxiems.boostVoltage")),
 				decimal(properties.get("maxiems.rNew")), decimal(properties.get("maxiems.highResistanceThreshold")), decimal(properties.get("maxiems.highTemperatureThreshold")),
 				decimal(properties.get("maxiems.lowVoltageThreshold")), decimal(properties.get("maxiems.highVoltageThreshold")), string(properties.get("modbusId")), integer(properties.get("maxiems.startTaUnitId")),
-				io.openems.edge.bms.service.strings.model.SocCheckpointPolicy.parse(string(properties.get("maxiems.socCheckpointPolicy"))));
+				io.openems.edge.bms.service.strings.model.SocCheckpointPolicy.parse(string(properties.get("maxiems.socCheckpointPolicy"))), null,
+				properties.get("maxiems.floatVoltageToleranceV") == null ? 0.10 : decimal(properties.get("maxiems.floatVoltageToleranceV")),
+				properties.get("maxiems.boostVoltageToleranceV") == null ? 0.10 : decimal(properties.get("maxiems.boostVoltageToleranceV")));
 	}
 
 	private static String string(Object value) { return string(value, ""); }

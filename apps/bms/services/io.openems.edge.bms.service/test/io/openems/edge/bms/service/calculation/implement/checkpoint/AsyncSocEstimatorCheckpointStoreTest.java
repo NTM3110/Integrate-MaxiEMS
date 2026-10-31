@@ -8,7 +8,7 @@ import java.util.UUID;
 
 import org.junit.Test;
 
-import io.openems.edge.bms.service.calculation.model.BmsCalculationSnapshot.EstimatorReferenceIdentity;
+import io.openems.edge.bms.service.calculation.model.SocEstimatorCheckpoint.BaselineSelection;
 import io.openems.edge.bms.service.calculation.model.SocEstimatorCheckpoint;
 
 public class AsyncSocEstimatorCheckpointStoreTest {
@@ -20,8 +20,8 @@ public class AsyncSocEstimatorCheckpointStoreTest {
 		assertFalse(AsyncSocEstimatorCheckpointStore.persistable(checkpoint(Double.NaN)));
 		assertFalse(AsyncSocEstimatorCheckpointStore.persistable(checkpoint(-1)));
 		assertFalse(AsyncSocEstimatorCheckpointStore.persistable(checkpoint(101)));
-		var incomplete = new SocEstimatorCheckpoint(1, "str1", 2, UUID.randomUUID(), 1, 10_000,
-				valid.reference(), Map.of(1, valid.cells().get(1)));
+		var incomplete = new SocEstimatorCheckpoint(SocEstimatorCheckpoint.CURRENT_SCHEMA_VERSION, "str1", 2, UUID.randomUUID(), 1, 10_000,
+				valid.baseline(), Map.of(1, valid.cells().get(1)));
 		assertFalse(AsyncSocEstimatorCheckpointStore.persistable(incomplete));
 	}
 
@@ -63,10 +63,10 @@ public class AsyncSocEstimatorCheckpointStoreTest {
 	}
 
 	private static SocEstimatorCheckpoint checkpoint(double soc, long measuredAt, long sourceSequence) {
-		var identity = "42:2:60:1:hash";
-		return new SocEstimatorCheckpoint(1, "str1", 2, UUID.randomUUID(), sourceSequence, measuredAt,
-				new EstimatorReferenceIdentity(42L, 2L, 60L, 1, "hash"), Map.of(
-						1, new SocEstimatorCheckpoint.CellState(soc, measuredAt, identity),
-						2, new SocEstimatorCheckpoint.CellState(60, measuredAt, identity)));
+		var identity = new BaselineSelection(42L,60L,1,java.time.Instant.ofEpochMilli(1)).estimatorKey();
+		return new SocEstimatorCheckpoint(SocEstimatorCheckpoint.CURRENT_SCHEMA_VERSION, "str1", 2, UUID.randomUUID(), sourceSequence, measuredAt,
+				new BaselineSelection(42L, 60L, 1, java.time.Instant.ofEpochMilli(1)), Map.of(
+						1, new SocEstimatorCheckpoint.CellState(soc, measuredAt),
+						2, new SocEstimatorCheckpoint.CellState(60, measuredAt)));
 	}
 }
