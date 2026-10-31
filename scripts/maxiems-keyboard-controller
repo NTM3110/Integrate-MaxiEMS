@@ -57,6 +57,20 @@ start_keyboard() {
     esac
 }
 
+keyboard_accepts_show() {
+    local field mask rest
+    # wvkbd blocks SIGUSR2 for signalfd only after Wayland initialization.
+    # Sending it earlier would apply the default action and kill the process.
+    [[ -r "/proc/$1/status" ]] || return 1
+    while read -r field mask rest; do
+        case "$field" in
+            SigBlk:|SigCgt:)
+                (( (16#$mask & 0x800) != 0 )) && return 0 ;;
+        esac
+    done < "/proc/$1/status"
+    return 1
+}
+
 trap 'stop_keyboard || true; rm -f "$fifo"' EXIT
 trap 'exit 0' INT TERM
 
@@ -74,8 +88,20 @@ while true; do
     fi
     case "$action" in
         normal|dialer)
-            if [[ "$keyboard_mode" == "$action" && -n "$(keyboard_pids)" ]]; then
-                continue
+            if [[ "$keyboard_mode" == "$action" ]]; then
+                mapfile -t current_pids < <(keyboard_pids)
+                # wvkbd's own Hide button unmaps its surface but keeps the PID.
+                # Reassert visibility without restarting an already shown layout.
+                if (( ${#current_pids[@]} > 0 )); then
+                    for pid in "${current_pids[@]}"; do
+                        if keyboard_accepts_show "$pid"; then
+                            kill -USR2 -- "$pid" 2>/dev/null || true
+                        fi
+                    done
+                    # A process without the signal handler is still starting;
+                    # its initial show will complete without a second command.
+                    continue
+                fi
             fi
             if stop_keyboard; then
                 start_keyboard "$action" 8>&- 9>&-

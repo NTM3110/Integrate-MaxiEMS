@@ -19,8 +19,31 @@ PROBE_URL = "http://127.0.0.1:80/"
 LOGO_PATH = Path(__file__).with_name("maxiems-logo.png")
 WAYLAND_NAME = re.compile(r"wayland-[0-9]+")
 X11_NAME = re.compile(r"X[0-9]+")
-CHROMIUM = next((path for path in ("/snap/bin/chromium", "/usr/bin/chromium", "/usr/bin/chromium-browser")
-                 if os.access(path, os.X_OK)), None)
+def chromium_command():
+    """Ignore orphan Snap launchers; keep native and chromium-browser support."""
+    for path in ("/snap/bin/chromium", "/usr/bin/chromium", "/usr/bin/chromium-browser"):
+        if not os.access(path, os.X_OK):
+            continue
+        try:
+            if path != "/snap/bin/chromium":
+                with open(path, "rb") as command:
+                    header = command.read(65536)
+                if re.search(rb"(/snap/bin/chromium|snap\s+run\s+chromium)", header):
+                    continue
+            if path == "/snap/bin/chromium" and subprocess.run(
+                    ["/usr/bin/snap", "list", "chromium"], capture_output=True,
+                    timeout=20, check=False).returncode != 0:
+                continue
+            version = subprocess.run([path, "--version"], capture_output=True,
+                                     text=True, timeout=20, check=False)
+            if version.returncode == 0 and re.match(r"^Chromium\s+[0-9]", version.stdout):
+                return path
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+    return None
+
+
+CHROMIUM = chromium_command()
 PROFILE = Path("/home/admin/snap/chromium/common/maxiems-kiosk-profile" if CHROMIUM == "/snap/bin/chromium"
                else "/home/admin/.local/state/maxiems-kiosk/chromium-profile")
 child = None

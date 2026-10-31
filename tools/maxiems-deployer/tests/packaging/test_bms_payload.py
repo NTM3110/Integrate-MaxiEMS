@@ -103,7 +103,9 @@ class BmsPayloadTest(unittest.TestCase):
             with zipfile.ZipFile(root / 'a.zip') as archive:
                 manifest = json.loads(archive.read('manifest.json'))
                 self.assertEqual(2, manifest['formatVersion'])
-                self.assertEqual('v0.0.22', manifest['releaseVersion'])
+                self.assertEqual([line.split(' - ', 1)[0] for line in
+                                  (payload.WORKSPACE / 'release.txt').read_text().splitlines()
+                                  if line.startswith('v') and ' - ' in line][-1], manifest['releaseVersion'])
                 self.assertEqual((payload.WORKSPACE / 'release.txt').read_bytes(),
                                  archive.read('release.txt'))
                 self.assertIn(b'v0.0.21 - 2026-08-26', archive.read('release.txt'))

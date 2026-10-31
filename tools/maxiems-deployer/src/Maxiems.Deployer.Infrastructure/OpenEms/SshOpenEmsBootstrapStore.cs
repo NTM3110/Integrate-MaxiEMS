@@ -22,8 +22,17 @@ public sealed class SshOpenEmsBootstrapStore(
         };
     }
 
-    public async Task InstallFreshAsync(
+    public Task UpdateAdministratorAsync(
         IReadOnlyCollection<OpenEmsBootstrapFile> files,
+        CancellationToken cancellationToken) => InstallAsync(files, "bootstrap-admin-password", cancellationToken);
+
+    public Task InstallFreshAsync(
+        IReadOnlyCollection<OpenEmsBootstrapFile> files,
+        CancellationToken cancellationToken) => InstallAsync(files, "bootstrap-config", cancellationToken);
+
+    private async Task InstallAsync(
+        IReadOnlyCollection<OpenEmsBootstrapFile> files,
+        string operation,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(files);
@@ -41,7 +50,7 @@ public sealed class SshOpenEmsBootstrapStore(
         {
             throw new InvalidDataException("The SSH upload path did not return a valid staging token.");
         }
-        await ExecuteAsync("bootstrap-config", [token, upload.Sha256], cancellationToken).ConfigureAwait(false);
+        await ExecuteAsync(operation, [token, upload.Sha256], cancellationToken).ConfigureAwait(false);
         if (!await ConfigurationExistsAsync(cancellationToken).ConfigureAwait(false))
         {
             throw new InvalidDataException("OpenEMS bootstrap files were not visible after installation.");

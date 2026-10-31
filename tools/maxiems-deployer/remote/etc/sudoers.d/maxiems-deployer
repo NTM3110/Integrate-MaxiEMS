@@ -2,6 +2,8 @@ Defaults:maxiems-deploy secure_path=/usr/sbin:/usr/bin:/sbin:/bin
 Defaults:openems secure_path=/usr/sbin:/usr/bin:/sbin:/bin
 
 Cmnd_Alias MAXIEMS_DEPLOY = /usr/local/libexec/maxiems-deploy-helper install-prerequisites, \
+ /usr/local/libexec/maxiems-deploy-helper install-sway, \
+ /usr/local/libexec/maxiems-deploy-helper install-chromium, \
  /usr/local/libexec/maxiems-deploy-helper runtime-config managed, \
  /usr/local/libexec/maxiems-deploy-helper runtime-config preserve, \
  /usr/local/libexec/maxiems-deploy-helper bms-setup real, \
@@ -12,6 +14,7 @@ Cmnd_Alias MAXIEMS_DEPLOY = /usr/local/libexec/maxiems-deploy-helper install-pre
  /usr/local/libexec/maxiems-deploy-helper bootstrap-status, \
  /usr/local/libexec/maxiems-deploy-helper current-release, \
  /usr/local/libexec/maxiems-deploy-helper bootstrap-config *, \
+ /usr/local/libexec/maxiems-deploy-helper bootstrap-admin-password *, \
  /usr/local/libexec/maxiems-deploy-helper begin *, \
  /usr/local/libexec/maxiems-deploy-helper quiesce-legacy *, \
  /usr/local/libexec/maxiems-deploy-helper stage *, \

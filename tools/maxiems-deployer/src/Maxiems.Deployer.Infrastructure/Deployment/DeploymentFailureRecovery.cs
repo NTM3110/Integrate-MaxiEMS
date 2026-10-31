@@ -20,25 +20,62 @@ internal static class DeploymentFailureRecovery
         DeploymentApiSession? api,
         DeploymentRemoteOperations? operations,
         DeploymentRunBuilder run,
-        Exception? transportFailure = null)
+        Exception? transportFailure = null,
+        bool resetAdministrator = false)
     {
-        var attempted = transactionActive || componentCheckpoint is not null;
+        return await RecoverWithActionsAsync(previousRelease, transactionActive, componentCheckpoint is not null,
+            componentCheckpoint is not null && api is not null
+                ? () => new OpenEmsComponentReconciler(api.Client).RestoreAsync(componentCheckpoint, CancellationToken.None) : null,
+            componentCheckpoint is not null && api is not null
+                ? () => new OpenEmsComponentReconciler(api.Client).VerifyAsync(componentCheckpoint, CancellationToken.None) : null,
+            transaction is not null ? () => transaction.AbortAsync(releaseId, CancellationToken.None) : null,
+            api is not null && operations is not null ? async releaseRestored =>
+            {
+                if (!transactionActive || !releaseRestored)
+                {
+                    await operations.RunAsync("service", ["restart"], CancellationToken.None).ConfigureAwait(false);
+                }
+                await new OpenEmsReadinessProbe(api.Client).WaitAsync(TimeSpan.FromMinutes(3), TimeSpan.FromSeconds(2),
+                    CancellationToken.None).ConfigureAwait(false);
+            } : null, run, transportFailure, resetAdministrator).ConfigureAwait(false);
+    }
+
+    // Keep transport effects explicit so recovery ordering can be verified without an SSH device.
+    internal static async Task<DeploymentRecoveryResult> RecoverWithActionsAsync(
+        string? previousRelease,
+        bool transactionActive,
+        bool hasComponentCheckpoint,
+        Func<Task>? restoreComponents,
+        Func<Task>? verifyComponents,
+        Func<Task>? abortRelease,
+        Func<bool, Task>? prepareRestoredApi,
+        DeploymentRunBuilder run,
+        Exception? transportFailure = null,
+        bool resetAdministrator = false)
+    {
+        var attempted = transactionActive || hasComponentCheckpoint;
         if (!attempted)
             return new(DeploymentFinalState.Failed, null);
         var failures = new List<Exception>();
         if (transportFailure is not null)
             failures.Add(transportFailure);
-        var componentsRestored = componentCheckpoint is null;
-        if (componentCheckpoint is not null && api is null)
+        var componentsRestored = !hasComponentCheckpoint;
+        if (hasComponentCheckpoint && restoreComponents is null)
         {
             failures.Add(new IOException("Recovery API transport is unavailable."));
         }
-        if (componentCheckpoint is not null && api is not null)
+        if (hasComponentCheckpoint && restoreComponents is not null)
         {
             try
             {
-                await new OpenEmsComponentReconciler(api.Client).RestoreAsync(componentCheckpoint, CancellationToken.None)
-                    .ConfigureAwait(false);
+                await restoreComponents().ConfigureAwait(false);
+                if (resetAdministrator)
+                {
+                    // Abort restores the unknown previous password. Verify while the new one still works.
+                    if (verifyComponents is null)
+                        throw new IOException("Recovery API verification is unavailable.");
+                    await verifyComponents().ConfigureAwait(false);
+                }
                 componentsRestored = true;
             }
             catch (Exception exception)
@@ -48,15 +85,16 @@ internal static class DeploymentFailureRecovery
         }
 
         var releaseRestored = !transactionActive;
-        if (transactionActive && transaction is null)
+        if (transactionActive && abortRelease is null)
         {
             failures.Add(new IOException("Recovery release transport is unavailable."));
         }
-        if (transactionActive && transaction is not null)
+        if (transactionActive && abortRelease is not null)
         {
             try
             {
-                await transaction.AbortAsync(releaseId, CancellationToken.None).ConfigureAwait(false);
+                // Always attempt file/credential recovery, even if component restoration or verification failed.
+                await abortRelease().ConfigureAwait(false);
                 releaseRestored = true;
             }
             catch (Exception exception)
@@ -65,18 +103,13 @@ internal static class DeploymentFailureRecovery
             }
         }
 
-        if (componentsRestored && componentCheckpoint is not null && api is not null && operations is not null)
+        if (!resetAdministrator && componentsRestored && hasComponentCheckpoint
+            && prepareRestoredApi is not null && verifyComponents is not null)
         {
             try
             {
-                if (!transactionActive || !releaseRestored)
-                {
-                    await operations.RunAsync("service", ["restart"], CancellationToken.None).ConfigureAwait(false);
-                }
-                await new OpenEmsReadinessProbe(api.Client).WaitAsync(TimeSpan.FromMinutes(3), TimeSpan.FromSeconds(2),
-                    CancellationToken.None).ConfigureAwait(false);
-                await new OpenEmsComponentReconciler(api.Client).VerifyAsync(componentCheckpoint, CancellationToken.None)
-                    .ConfigureAwait(false);
+                await prepareRestoredApi(releaseRestored).ConfigureAwait(false);
+                await verifyComponents().ConfigureAwait(false);
             }
             catch (Exception exception)
             {
@@ -85,7 +118,10 @@ internal static class DeploymentFailureRecovery
         }
 
         var succeeded = releaseRestored && componentsRestored && failures.Count == 0;
-        var summary = succeeded ? "Release and managed component state rolled back and verified."
+        var summary = succeeded
+            ? resetAdministrator
+                ? "Release and prior credentials restored; managed component state verified before credential restoration when captured."
+                : "Release and managed component state rolled back and verified."
             : "Rollback failed: " + string.Join(" | ", failures.Select(failure => failure.Message));
         run.Rollback(succeeded, summary);
         return new(succeeded ? DeploymentFinalState.RolledBack : DeploymentFinalState.Failed,

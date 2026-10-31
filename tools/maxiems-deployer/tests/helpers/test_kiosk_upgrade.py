@@ -26,6 +26,30 @@ class KioskUpgradeTest(unittest.TestCase):
         self.assertFalse(self.recognized(previous.replace('system service discovers',
                                                           'another service discovers')))
 
+    def test_touch_matrix_is_loaded_once_after_fresh_upgrade_and_reapply(self):
+        script = OPERATIONS.read_text()
+        start = script.index('if [[ ! -f "$sway_config" ]]; then')
+        end = script.index('\n/usr/bin/systemctl daemon-reload', start)
+        # Exercise actual main-config write block with isolated files; ownership is
+        # outside this fixture, and all service/package calls are excluded.
+        write_config = script[start:end].replace('/usr/bin/chown admin:"$user_group" "$sway_config"', ':')
+        include_line = 'include ~/.config/sway/config.d/maxiems-kiosk.conf'
+        matrix = '    calibration_matrix 0 -1 1 1 0 0'
+        self.assertEqual(1, CURRENT_INCLUDE.read_text().count(matrix))
+        for previous in ('', '# Personal setting\noutput * scale 1\n', include_line + '\n'):
+            with self.subTest(previous=previous), tempfile.TemporaryDirectory() as directory:
+                config = Path(directory) / 'config'
+                if previous:
+                    config.write_text(previous)
+                for _ in range(2):
+                    subprocess.run(['bash', '-ec',
+                        'sway_config="$1"; include_line="$2"\n' + write_config,
+                        'bash', str(config), include_line], check=True)
+                content = config.read_text()
+                self.assertEqual(1, content.count(include_line))
+                self.assertTrue(content.startswith(previous))
+                self.assertNotIn('calibration_matrix', content)
+
     @staticmethod
     def recognized(content):
         script = OPERATIONS.read_text()

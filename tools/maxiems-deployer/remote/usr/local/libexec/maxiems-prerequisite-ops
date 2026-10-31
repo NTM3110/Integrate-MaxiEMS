@@ -1,6 +1,78 @@
 #!/usr/bin/env bash
 set -euo pipefail
-[[ "$(/usr/bin/id -u)" == 0 && $# == 0 ]] || exit 64
+[[ "$(/usr/bin/id -u)" == 0 ]] || exit 64
+chromium_version() {
+ local candidate="$1"
+ if /usr/bin/getent passwd admin >/dev/null 2>&1; then
+  /usr/sbin/runuser -u admin -- /usr/bin/timeout --kill-after=5s 20s "$candidate" --version 2>/dev/null
+ else
+  /usr/bin/timeout --kill-after=5s 20s "$candidate" --version 2>/dev/null
+ fi
+}
+chromium_ready() {
+ local candidate version
+ # Match the supervisor's Snap-first selection so its XWayland dependencies
+ # are provisioned even when a second, native browser is also installed.
+ if [[ -x /snap/bin/chromium && -x /usr/bin/snap ]] &&
+     /usr/bin/timeout --kill-after=5s 20s /usr/bin/snap list chromium >/dev/null 2>&1; then
+  if version=$(chromium_version /snap/bin/chromium) && [[ "$version" =~ ^Chromium[[:space:]][0-9] ]]; then
+   chromium_kind=snap
+   return 0
+  fi
+ fi
+ for candidate in /usr/bin/chromium /usr/bin/chromium-browser; do
+  [[ -x "$candidate" ]] || continue
+  # Ubuntu's chromium-browser may be a Snap transition launcher, not a native browser.
+  if /usr/bin/grep -aqE '(/snap/bin/chromium|snap[[:space:]]+run[[:space:]]+chromium)' < <(/usr/bin/head -c 65536 -- "$candidate"); then
+   continue
+  fi
+  version=$(chromium_version "$candidate") || continue
+  if [[ "$version" =~ ^Chromium[[:space:]][0-9] ]]; then
+   chromium_kind=native
+   return 0
+  fi
+ done
+ return 1
+}
+install_chromium=0
+install_sway=0
+if [[ $# == 1 && "$1" == --install-sway ]]; then
+ install_sway=1
+elif [[ $# == 1 && "$1" == --install-chromium ]]; then
+ install_chromium=1
+elif [[ $# == 1 && "$1" == --check-chromium ]]; then
+ chromium_ready
+ exit
+elif [[ $# != 0 ]]; then
+ exit 64
+fi
+chromium_existing=0
+if (( install_chromium )) && chromium_ready; then
+ chromium_existing=1
+ if [[ "$chromium_kind" == native ]]; then
+  echo 'Chromium is already installed and usable; keeping existing browser'
+  exit 0
+ fi
+fi
+if (( install_chromium && ! chromium_existing )) && [[ -x /usr/bin/snap ]] &&
+    /usr/bin/timeout --kill-after=5s 20s /usr/bin/snap list chromium >/dev/null 2>&1; then
+ echo 'Chromium Snap is installed but not usable; inspect snapd/session and retry (existing browser was not refreshed)' >&2
+ exit 66
+fi
+sway_packages=(sway xwayland dbus-user-session fonts-dejavu-core)
+if (( install_sway )); then
+ missing=0
+ for package in "${sway_packages[@]}"; do
+  [[ "$(/usr/bin/dpkg-query -W -f='${Status}' "$package" 2>/dev/null || true)" == 'install ok installed' ]] || missing=1
+ done
+ if (( missing == 0 )) && [[ -x /usr/bin/sway && -x /usr/bin/Xwayland ]] &&
+     /usr/bin/timeout --kill-after=5s 10s /usr/bin/sway --version >/dev/null 2>&1; then
+  echo 'Sway prerequisites already installed'
+  exit 0
+ fi
+fi
+prepare_offline_apt() {
+[[ "${offline_ready:-0}" == 0 ]] || return 0
 readonly WORK=/var/lib/maxiems/state/offline-packages
 shopt -s nullglob
 packages=("$WORK"/*.deb)
@@ -21,8 +93,71 @@ apt_options=(-o DPkg::Lock::Timeout=120 -o APT::Sandbox::User=root
  -o "Dir::Etc::sourcelist=$WORK/offline.list" -o Dir::Etc::sourceparts=-
  -o "Dir::State::lists=$WORK/lists" -o "Dir::Cache::archives=$WORK/cache")
 /usr/bin/mkdir -p "$WORK/lists/partial" "$WORK/cache/partial"
-/usr/bin/apt-get "${apt_options[@]}" update
-# The only source is the root-owned local repository. No network downloads.
+/usr/bin/apt-get "${apt_options[@]}" update || {
+ echo 'Cannot prepare verified offline Ubuntu package index' >&2; exit 66;
+}
+# The only APT source is the root-owned local repository. No APT network downloads.
+offline_ready=1
+}
+if (( ! install_chromium )); then
+ prepare_offline_apt
+fi
+if (( install_chromium )); then
+ runtime_missing=0
+ for package in xwayland dbus-user-session; do
+  [[ "$(/usr/bin/dpkg-query -W -f='${Status}' "$package" 2>/dev/null || true)" == 'install ok installed' ]] || runtime_missing=1
+ done
+ chromium_packages=()
+ if (( runtime_missing )) || [[ ! -x /usr/bin/Xwayland ]]; then
+  chromium_packages+=(xwayland dbus-user-session)
+ fi
+ if [[ ! -x /usr/bin/snap ]]; then
+  chromium_packages+=(snapd)
+ fi
+ if (( ${#chromium_packages[@]} > 0 )); then
+  # Explicit opt-in uses target repositories online; no offline-repository overrides.
+  online_apt_options=(-o DPkg::Lock::Timeout=120 -o Acquire::Retries=1
+   -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+  echo 'Installing Chromium prerequisites from target APT repositories; Internet access is required'
+  /usr/bin/timeout --kill-after=10s 120s /usr/bin/apt-get "${online_apt_options[@]}" \
+   -o APT::Update::Error-Mode=any update || {
+    echo 'Cannot update target APT repositories for Chromium; check Internet and repository configuration' >&2; exit 66;
+   }
+  DEBIAN_FRONTEND=noninteractive /usr/bin/timeout --kill-after=10s 300s /usr/bin/apt-get "${online_apt_options[@]}" \
+   --yes --no-upgrade --no-install-recommends -o Dpkg::Options::=--force-confold \
+   install "${chromium_packages[@]}" || {
+    echo 'Cannot install Chromium prerequisites from target APT repositories; check Internet and packages' >&2; exit 66;
+   }
+ fi
+ [[ -x /usr/bin/Xwayland ]] || { echo 'Chromium Snap requires XWayland' >&2; exit 66; }
+ if (( chromium_existing )); then
+  echo 'Chromium Snap is already installed and usable; keeping existing browser'
+  exit 0
+ fi
+ [[ -x /usr/bin/snap ]] || { echo 'snapd did not provide /usr/bin/snap' >&2; exit 66; }
+ /usr/bin/systemctl enable --now snapd.socket || { echo 'Cannot start snapd.socket' >&2; exit 66; }
+ /usr/bin/timeout --kill-after=10s 120s /usr/bin/snap wait system seed.loaded || {
+  echo 'snapd readiness timed out; check snapd and Internet access to the Snap Store' >&2; exit 66;
+ }
+ echo 'Installing Chromium stable from the official Snap Store; Internet access is required'
+ /usr/bin/timeout --kill-after=10s 600s /usr/bin/snap install chromium --channel=stable || {
+  echo 'Chromium Snap installation failed; check Internet access and snapd (no release activated)' >&2; exit 66;
+ }
+ chromium_ready || { echo 'Chromium is not usable after Snap installation' >&2; exit 66; }
+ exit 0
+fi
+if (( install_sway )); then
+ DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get "${apt_options[@]}" --yes --no-upgrade --no-install-recommends \
+  -o Dpkg::Options::=--force-confold install "${sway_packages[@]}" || {
+   echo 'Cannot install Sway from verified offline packages; rebuild the release with the Sway dependency closure' >&2
+   exit 66
+  }
+ [[ -x /usr/bin/sway && -x /usr/bin/Xwayland ]] &&
+  /usr/bin/timeout --kill-after=5s 10s /usr/bin/sway --version >/dev/null 2>&1 || {
+   echo 'Sway/Xwayland is missing or Sway is not usable after installation' >&2; exit 66;
+  }
+ exit 0
+fi
 DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get "${apt_options[@]}" --yes --no-upgrade \
  -o Dpkg::Options::=--force-confold install openjdk-21-jre-headless nginx postgresql python3 \
  network-manager jq unzip curl ca-certificates sudo openssh-server iproute2 procps util-linux

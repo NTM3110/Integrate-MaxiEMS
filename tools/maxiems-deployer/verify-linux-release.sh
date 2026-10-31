@@ -16,6 +16,14 @@ if [[ "$mode" == full-release ]]; then
         && -x maxiems-local-bootstrap-helper ]] \
         || { echo 'Missing local installer assets.' >&2; exit 2; }
 fi
+# This one file is local editable operator input, never part of signed/hashed executable assets.
+if [[ -e openems-management-password.txt || -L openems-management-password.txt ]]; then
+    [[ -f openems-management-password.txt && ! -L openems-management-password.txt \
+        && "$(stat -c %a openems-management-password.txt)" =~ ^(400|600)$ ]] \
+        || { echo 'Management password file must be regular and private (chmod 600).' >&2; exit 2; }
+    ! grep -Eq '[[:space:]][*]?([.]/)?openems-management-password[.]txt$' SHA256SUMS \
+        || { echo 'Editable management password file must not be included in SHA256SUMS.' >&2; exit 2; }
+fi
 sha256sum --check --strict SHA256SUMS
 if [[ -f payload.zip.manifest.json ]]; then
     metadata_file=release.txt

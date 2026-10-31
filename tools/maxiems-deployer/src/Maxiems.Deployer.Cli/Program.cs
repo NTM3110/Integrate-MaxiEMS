@@ -59,6 +59,11 @@ internal static class Program
             {
                 throw new ArgumentException("An interactive terminal is required for host trust and secret input.");
             }
+            // Validate the deploy-folder password before probing or provisioning the target.
+            management = Prompt("OpenEMS management password (separate from BMS admin/admin): ", cancellation.Token);
+            OpenEmsManagementPassword.RequireNonEmpty(management, nameof(management));
+            var passwordMode = DeploymentPasswordFile.Validate(options, management);
+            redactor = new SecretRedactor([new("privateKeyPath", options.Identity), new("password", new string(management))]);
             var xdg = Environment.GetEnvironmentVariable("XDG_DATA_HOME");
             var data = string.IsNullOrWhiteSpace(xdg) ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "share") : xdg;
             if (!Path.IsPathFullyQualified(data))
@@ -100,17 +105,18 @@ internal static class Program
                 bootstrap = Prompt("Bootstrap SSH / sudo password (empty for key and passwordless sudo): ", cancellation.Token);
                 passphrase = Prompt("SSH private-key passphrase (empty if unencrypted): ", cancellation.Token);
             }
-            management = Prompt("OpenEMS management password (required; separate from BMS admin/admin): ", cancellation.Token);
-            OpenEmsManagementPassword.RequireNonEmpty(management, nameof(management));
             redactor = new SecretRedactor([new("privateKeyPath", options.Identity), new("password", new string(management)),
                 new("bootstrapPassword", new string(bootstrap)), new("passphrase", new string(passphrase))]);
             var request = new DeploymentExecutionRequest(options.Endpoint, options.Username, bootstrap, options.Identity,
                 passphrase, management, options.Payload, options.Manifest, false, reports)
             {
+                ManagementPasswordMode = passwordMode,
                 RequireRebootAcceptance = options.RequireReboot,
                 TargetProfile = options.TargetProfile,
                 ProfileMigration = options.ProfileMigration,
                 KioskMode = options.KioskMode,
+                InstallSway = options.InstallSway,
+                InstallChromium = options.InstallChromium,
                 LocalBootstrap = options.LocalBootstrap,
                 KeepFailedReleaseForInspection = options.KeepFailedReleaseForInspection
             };

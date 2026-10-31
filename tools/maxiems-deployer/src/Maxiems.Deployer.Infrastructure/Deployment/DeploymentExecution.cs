@@ -16,10 +16,17 @@ public enum DeploymentProfileMigration
     DemoToReal,
 }
 
+public enum OpenEmsManagementPasswordMode
+{
+    VerifyExisting,
+    ResetAdministrator,
+}
+
 public enum DeploymentKioskMode
 {
     Managed,
     Preserve,
+    Auto,
 }
 
 public sealed record DeploymentExecutionRequest(
@@ -58,11 +65,19 @@ public sealed record DeploymentExecutionRequest(
     {
         get; init;
     } = DeploymentTargetProfile.Real;
+    public OpenEmsManagementPasswordMode ManagementPasswordMode { get; init; } = OpenEmsManagementPasswordMode.VerifyExisting;
+
     public DeploymentProfileMigration ProfileMigration { get; init; } = DeploymentProfileMigration.None;
     public DeploymentKioskMode KioskMode
     {
         get; init;
     } = DeploymentKioskMode.Managed;
+    public bool InstallSway { get; init; }
+    public bool InstallChromium { get; init; }
+    public bool EffectiveInstallSway => this.InstallSway || this.KioskMode == DeploymentKioskMode.Auto;
+    public bool EffectiveInstallChromium => this.InstallChromium || this.KioskMode == DeploymentKioskMode.Auto;
+    public DeploymentKioskMode EffectiveKioskMode => this.KioskMode == DeploymentKioskMode.Auto
+        ? DeploymentKioskMode.Managed : this.KioskMode;
     public bool LocalBootstrap
     {
         get; init;

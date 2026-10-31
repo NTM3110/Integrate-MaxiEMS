@@ -152,8 +152,8 @@ require_root_owned "$profile_launcher_source"
 /usr/bin/systemd-analyze verify "$source/etc/systemd/system/maxiems-kiosk.service"
 [[ -x /usr/bin/sway ]] || \
     { echo 'Sway is missing on target; install it before enabling the BMS kiosk' >&2; exit 66; }
-if [[ ! -x /usr/bin/chromium && ! -x /usr/bin/chromium-browser && ! -x /snap/bin/chromium ]]; then
-    echo 'Chromium is missing on target; install it before enabling the BMS kiosk' >&2
+if ! /usr/local/libexec/maxiems-prerequisite-ops --check-chromium; then
+    echo 'Chromium is missing or unusable on target; use --install-chromium before enabling the BMS kiosk' >&2
     exit 66
 fi
 

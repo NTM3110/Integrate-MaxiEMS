@@ -6,3 +6,6 @@ artifacts/
 payload/*.zip
 tests/vm/evidence/
 keys/
+
+# Editable deployment password; never version credentials.
+**/openems-management-password.txt

@@ -190,6 +190,7 @@ create_local_bootstrap() {
 	{
 		printf 'Defaults:%s secure_path=/usr/sbin:/usr/bin:/sbin:/bin\n' "$temporary_user"
 		printf '%s ALL=(root) NOPASSWD: /usr/bin/true, ' "$temporary_user"
+		printf '/usr/local/libexec/maxiems-local-bootstrap-helper inspect-installed, '
 		printf '/usr/local/libexec/maxiems-local-bootstrap-helper install-layout '
 		printf '/tmp/maxiems-bootstrap-????????????????????????????????\n'
 	} > "$temporary_root/sudoers"

@@ -37,6 +37,12 @@ jq -r '"releaseId=\(.releaseId)\nbuildTimestampUtc=\(.buildTimestampUtc)\ngitRev
     "$output/payload.zip.manifest.json" > "$output/build-info.txt"
 unzip -p "$output/payload.zip" release.txt > "$output/release.txt"
 cp -- "$here/BMS_DEPLOY.md" "$output/"
+# Operator-editable credential is intentionally outside the immutable payload/checksum inventory.
+if [[ -n "${MAXIEMS_MANAGEMENT_PASSWORD_FILE:-}" ]]; then
+    [[ -f "$MAXIEMS_MANAGEMENT_PASSWORD_FILE" && ! -L "$MAXIEMS_MANAGEMENT_PASSWORD_FILE" ]] \
+        || { echo 'Management password input must be a regular private file.' >&2; exit 64; }
+    /usr/bin/install --mode=0600 -- "$MAXIEMS_MANAGEMENT_PASSWORD_FILE" "$output/openems-management-password.txt"
+fi
 /usr/bin/install --mode=0755 -- "$here/release/install.sh" "$output/install.sh"
 /usr/bin/install --mode=0755 -- "$here/release/uninstall.sh" "$output/uninstall.sh"
 /usr/bin/install --mode=0755 -- "$here/remote/usr/local/libexec/maxiems-bootstrap-helper" \
@@ -45,7 +51,7 @@ cp -- "$here/BMS_DEPLOY.md" "$output/"
     cd -- "$output"
     payload_hash=$(jq -er '.payloadHash | select(test("^[0-9a-f]{64}$"))' payload.zip.manifest.json)
     printf '# payloadHash: %s\n' "$payload_hash"
-    find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum
+    find . -type f ! -name SHA256SUMS ! -path ./openems-management-password.txt -print0 | sort -z | xargs -0 sha256sum
 ) > "$output/SHA256SUMS"
 "$here/verify-linux-release.sh" "$output"
 printf 'Release ready: %s\n' "$output"

@@ -12,6 +12,49 @@ public sealed class CliTests
     private static string[] Valid => ["deploy", "--host", "192.168.1.10", "--user", "operator", "--payload", "payload.zip", "--identity", "id_ed25519"];
 
     [TestMethod]
+    public void AutoKioskModeIsExplicitAndKeepsRawInstallFlagsIndependent()
+    {
+        Assert.AreEqual(DeploymentKioskMode.Managed, CliOptions.Parse(Valid).KioskMode);
+        var auto = CliOptions.Parse([.. Valid, "--kiosk", "auto"]);
+        Assert.AreEqual(DeploymentKioskMode.Auto, auto.KioskMode);
+        Assert.IsFalse(auto.InstallSway);
+        Assert.IsFalse(auto.InstallChromium);
+        var explicitFlags = CliOptions.Parse([.. Valid, "--kiosk", "auto", "--install-sway", "--install-chromium"]);
+        Assert.IsTrue(explicitFlags.InstallSway);
+        Assert.IsTrue(explicitFlags.InstallChromium);
+        Assert.ThrowsExactly<ArgumentException>(() =>
+            CliOptions.Parse([.. Valid, "--kiosk", "auto", "--kiosk", "managed"]));
+        Assert.AreEqual(DeploymentKioskMode.Auto, CliOptions.Parse([
+            "deploy", "--host", "127.0.0.1", "--user", "temporary", "--payload", "payload.zip",
+            "--identity", "temporary-key", "--local-bootstrap", "--kiosk", "auto"]).KioskMode);
+    }
+
+    [TestMethod]
+    public void ChromiumInstallationIsExplicitAndIndependentOfOtherOptions()
+    {
+        Assert.IsFalse(CliOptions.Parse(Valid).InstallChromium);
+        Assert.IsTrue(CliOptions.Parse([.. Valid, "--install-chromium"]).InstallChromium);
+        var options = CliOptions.Parse([.. Valid, "--install-chromium", "--install-sway", "--kiosk", "preserve"]);
+        Assert.IsTrue(options.InstallChromium);
+        Assert.IsTrue(options.InstallSway);
+        Assert.AreEqual(DeploymentKioskMode.Preserve, options.KioskMode);
+        Assert.ThrowsExactly<ArgumentException>(() =>
+            CliOptions.Parse([.. Valid, "--install-chromium", "--install-chromium"]));
+    }
+
+    [TestMethod]
+    public void SwayInstallationIsExplicitAndIndependentOfKioskMode()
+    {
+        Assert.IsFalse(CliOptions.Parse(Valid).InstallSway);
+        Assert.IsTrue(CliOptions.Parse([.. Valid, "--install-sway"]).InstallSway);
+        var preserve = CliOptions.Parse([.. Valid, "--install-sway", "--kiosk", "preserve"]);
+        Assert.IsTrue(preserve.InstallSway);
+        Assert.AreEqual(DeploymentKioskMode.Preserve, preserve.KioskMode);
+        Assert.ThrowsExactly<ArgumentException>(() =>
+            CliOptions.Parse([.. Valid, "--install-sway", "--install-sway"]));
+    }
+
+    [TestMethod]
     public void ProfileMigrationIsExplicitAndOnlyDemoToReal()
     {
         Assert.AreEqual(DeploymentProfileMigration.None, CliOptions.Parse(Valid).ProfileMigration);

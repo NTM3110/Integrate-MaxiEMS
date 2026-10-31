@@ -71,7 +71,7 @@ jq '{releaseId, payloadHash, payloadArchiveSha256}' payload.zip.manifest.json
 `payloadArchiveSha256` và `payload.zip.sha256` là hash byte của ZIP để kiểm tra
 truyền tải; chúng không tham gia release ID. Dòng `# payloadHash:` là comment,
 nên `sha256sum -c SHA256SUMS` vẫn hoạt động bình thường.
-`release.txt` là lịch sử cộng dồn từ root workspace, hiện đến `v0.0.22`;
+`release.txt` là lịch sử cộng dồn từ root workspace, hiện đến `v0.0.25`;
 file nằm trong payload inventory và được xác minh hash. Manifest format 2 thêm
 `releaseVersion` tùy chọn; `releaseId` UTC/hash vẫn là định danh bất biến.
 `build-info.txt` chứa bốn dòng metadata kỹ thuật, tạo từ manifest sau khi tính
@@ -163,9 +163,55 @@ Hai mode đều tự dùng `payload.zip` cạnh script và gọi cùng `Deployme
 Fresh install, update, migration, health check và rollback vì vậy có cùng
 semantics; Bash không có pipeline migration riêng.
 
+### Preflight local và layout legacy (từ v0.0.25)
+
+`install.sh local` chỉ cấp sudo cho verb chính xác
+`maxiems-local-bootstrap-helper inspect-installed` để đọc trạng thái trước deploy;
+không cấp quyền chạy shell root tùy ý. Helper này phải thuộc cùng release với CLI
+và installer. Không trộn CLI mới với payload/helper cũ: kiểm tra compatibility sẽ
+từ chối trước kết nối target. Lỗi probe hiển thị exit code và stderr đã giới hạn,
+không in nội dung credential.
+
+Layout legacy có config trong `/etc/maxiems/config` nhưng chưa có config managed
+được báo rõ tại `Preflight`; không được hiểu là target trắng. Release này không
+có luồng tự nhận hoặc migrate database/config legacy. Nếu muốn bỏ dữ liệu cũ,
+hãy thực hiện quy trình gỡ và cài mới riêng trước khi chạy installer; không dùng
+`--migrate-profile demo-to-real` để thay thế migration layout legacy.
+
+### Mật khẩu OpenEMS do thư mục deploy quản lý (từ v0.0.24)
+
+Gói có file `openems-management-password.txt` cạnh `payload.zip`. Đây là mật
+khẩu OpenEMS mong muốn, độc lập với mật khẩu Ubuntu/SSH/sudo và BMS `admin/admin`.
+File là cấu hình operator có thể sửa, chứa đúng một dòng, quyền `0600`; nó được
+cố ý loại khỏi `SHA256SUMS` và payload immutable. Không đưa file này vào Git,
+log hoặc report. Các executable/payload còn lại vẫn được kiểm tra checksum.
+
+Khi deploy, nhập ẩn mật khẩu **khớp file này**. CLI so khớp trước khi kết nối
+thiết bị: nhập sai dừng ngay, không chạy các phase deploy. Nhập đúng cho phép
+helper sudo dừng Edge và đặt `adminPassword`/`adminSalt` theo mật khẩu mới;
+không cần nhớ mật khẩu OpenEMS cũ. User/role/cấu hình khác giữ nguyên. Reconcile
+và health check dùng chính mật khẩu mới. Rollback khôi phục file `Core/User.config`
+đã snapshot và trạng thái service; kiểm tra component trước khi phục hồi credential,
+không yêu cầu mật khẩu cũ để xác minh sau rollback.
+
+Để đổi mật khẩu: sửa file bằng editor, chạy `chmod 600 openems-management-password.txt`,
+rồi deploy và nhập giá trị mới. Có thể chỉ định file riêng bằng
+`--management-password-file /duong/dan/file`. Không truyền mật khẩu trực tiếp
+trong argument. Mật khẩu Ubuntu/SSH/sudo vẫn được hệ điều hành kiểm tra độc lập.
+
+Nếu không có file mặc định và không chỉ định file riêng, CLI tương thích luồng
+cũ: nhập mật khẩu OpenEMS hiện có, xác thực API trong `Preflight` trước khi
+triển khai release. Sai password dừng ngay; API cũ chưa sẵn sàng sẽ fail sau
+thời gian chờ giới hạn, không deploy rồi mới rollback. Target mới chưa có config
+bỏ qua bước xác thực cũ. Profile `demo`/`real` cũng được kiểm tra tại `Preflight`;
+đổi demo sang real phải thêm `--deploy-option real --migrate-profile demo-to-real`.
+
+Máy build truyền đường dẫn file secret riêng qua `MAXIEMS_MANAGEMENT_PASSWORD_FILE`
+khi chạy `build-bms-release.sh`; builder chép nó vào gói với quyền `0600`. Giá trị
+không được hardcode trong source hoặc metadata. Giữ gói có secret ở nơi chỉ
+operator được phép đọc; khi copy sang target phải giữ quyền file.
+
 CLI xác nhận fingerprint, hỏi password SSH/sudo và passphrase bằng input ẩn.
-Password quản trị **OpenEMS nội bộ** là bắt buộc và không được để trống; giữ
-lại để update. Nó độc lập với tài khoản BMS mới `admin/admin`.
 Nếu đồng hồ target lệch máy build quá 5 phút, preflight in cảnh báo và ghi vào
 report nhưng vẫn tiếp tục nếu các điều kiện khác đạt. Sau deploy hãy kiểm tra
 NTP/timezone trên appliance để timestamp của dữ liệu mới chính xác.
@@ -265,8 +311,9 @@ local `/dev/tty1`; SSH session và session đã có `WAYLAND_DISPLAY`/`DISPLAY` 
 bị tác động. Nếu tty1 đang có người đăng nhập, cấu hình có hiệu lực sau logout
 hoặc reboot. Mode `--kiosk preserve` không thay đổi getty, profile hay Sway.
 
-Cài Sway và Chromium trên thiết bị trước khi deploy; offline cache hiện chưa
-chứa chúng. Installer chỉ ghi unit/include khi nội dung đổi. Service active với
+Nếu thiếu Sway, chọn `--install-sway` để cài từ cache offline. Nếu thiếu Chromium,
+chọn `--install-chromium` để cài Snap stable với Internet trên target.
+Không chọn các cờ này thì browser/compositor phải có sẵn. Installer chỉ ghi unit/include khi nội dung đổi. Service active với
 unit không đổi không bị restart. Nếu Sway chưa chạy, system service tiếp tục
 chờ và tự mở Chromium khi socket Wayland xuất hiện. Launcher Sway cũ chỉ được thay khi nhận diện
 đúng command cũ. GNOME entry của MaxiEMS và Firefox autostart cũ chỉ được gỡ
@@ -358,7 +405,7 @@ Trước khi đổi file, helper kiểm tra marker, credential state được qu
 
 Port vật lý custom dạng `/dev/ttyS<N>`, `/dev/ttyUSB<N>` hoặc `/dev/ttyACM<N>` được giữ nguyên. Path khác, bao gồm alias serial không thuộc allowlist, được từ chối để người vận hành xác minh. Migration không kiểm tra dây nối, danh tính module hay xác nhận dữ liệu thực tế; sau cài đặt phải kiểm tra port và batch acquisition trên target.
 
-Bridge ID, baud/parity/timing/log mode hiện có, strings, tài khoản, mật khẩu và PostgreSQL được giữ. Factory legacy được chuyển sang batch bằng migration factory hiện hành. Marker chỉ ghi `real` sau khi tất cả port đã được ghi atomic thành công. Chạy lại flag trên profile `real` là idempotent nếu cả ba bridge đã dùng port vật lý hợp lệ. Chuyển `real` sang `demo` và marker không rõ nguồn không được hỗ trợ.
+Bridge ID, baud/parity/timing/log mode hiện có, strings, tài khoản và mật khẩu BMS UI/PostgreSQL được giữ. Mật khẩu quản trị OpenEMS được đặt theo file deploy khi chọn chế độ managed password như mô tả ở trên. Factory legacy được chuyển sang batch bằng migration factory hiện hành. Marker chỉ ghi `real` sau khi tất cả port đã được ghi atomic thành công. Chạy lại flag trên profile `real` là idempotent nếu cả ba bridge đã dùng port vật lý hợp lệ. Chuyển `real` sang `demo` và marker không rõ nguồn không được hỗ trợ.
 
 Simulator PTY là process ngoài quyền quản lý của deployer; migration ngắt toàn bộ bridge được quản lý khỏi PTY bằng cách đổi port. Simulator đó có thể vẫn chạy nhưng không cấp dữ liệu cho ba bridge thật. Nếu còn component BMS demo/simulator chạy bên trong OpenEMS, migration từ chối và yêu cầu disable component trước; không âm thầm xóa config.
 
@@ -387,3 +434,104 @@ cat /opt/maxiems/current/build-info.txt
 cat /opt/maxiems/current/release.txt
 sudo cat /var/lib/maxiems/state/bms/deployment-profile
 ```
+
+### Tùy chọn cài Sway khi deploy
+
+Release hỗ trợ `--install-sway` cho cả `install.sh local` và `install.sh ssh`.
+Mặc định không bật. Ví dụ cài đầy đủ kiosk trên target chưa có Sway:
+
+```bash
+sudo ./install.sh local --deploy-option real --kiosk managed --install-sway
+```
+
+Flag này cài `sway`, `xwayland`, `dbus-user-session`, `fonts-dejavu-core`
+từ cache Ubuntu đã được xác minh trong payload, không tải package qua Internet.
+Deployer kiểm tra payload có các package gốc trước khi kết nối target; cache phải
+chứa đầy đủ dependency closure do `collect-offline-packages.sh` tạo. Package đã
+cài được giữ nguyên; thiếu cache/dependency hoặc apt lỗi thì dừng trước activation.
+Package OS đã cài không bị gỡ khi rollback hoặc uninstall.
+
+`--kiosk managed` quản lý autologin/Sway/Chromium kiosk. `--kiosk preserve` giữ
+nguyên cấu hình và service kiosk; có thể kết hợp `--install-sway` để chỉ bổ sung
+package. Flag không cài Chromium: target vẫn phải có `chromium`,
+`chromium-browser` hoặc `/snap/bin/chromium` khi dùng kiosk managed.
+
+Cấu hình cảm ứng được giữ đúng một bản trong
+`/home/admin/.config/sway/config.d/maxiems-kiosk.conf`, được include từ
+`/home/admin/.config/sway/config`:
+
+```text
+input type:touch {
+    calibration_matrix 0 -1 1 1 0 0
+}
+```
+
+Không thêm một block trùng trong file chính. Apply/upgrade giữ include, không
+thay cấu hình cá nhân không thuộc ownership của MAXiEMS; preserve không sửa nó.
+
+### Tùy chọn cài Chromium còn thiếu
+
+```bash
+sudo ./install.sh local --deploy-option real --kiosk managed --install-sway --install-chromium
+```
+
+`--install-chromium` mặc định tắt và độc lập với `--install-sway`,
+`--kiosk managed|preserve`; dùng được với cả `local` và `ssh`.
+
+- Nếu Chromium native đang dùng được: giữ nguyên và không chạy APT. Với Snap
+  đang dùng được, chỉ bổ sung XWayland/session dependency nếu còn thiếu; không refresh browser.
+- Nếu thiếu browser: cài `snapd` và dependency XWayland/session **online bằng
+  APT với repository đã cấu hình trên target**, sau đó chạy cố định
+  `snap install chromium --channel=stable`. Không dùng cache offline cho bước Chromium.
+- **Target cần Internet tới APT repositories và Snap Store** để tải dependency,
+  Chromium và base/content Snap.
+  Gói `chromium-browser` của Ubuntu là transition sang Snap; không coi một file
+  launcher có sẵn là browser đã cài.
+- Cập nhật APT tối đa 120 giây, cài dependency tối đa 300 giây; chờ seed Snap
+  tối đa 120 giây, cài Chromium tối đa 600 giây. Lỗi package,
+  snapd hoặc mạng thì dừng trước khi activate release. Không thêm repository
+  bên thứ ba và không dùng `--classic` hay tắt sandbox.
+- Khi dùng Snap, installer đảm bảo `xwayland` và `dbus-user-session` có sẵn dù
+  không chọn `--install-sway`; không thay cấu hình kiosk nếu chọn preserve.
+- Snap đã cài nhưng không chạy được thì báo lỗi để kiểm tra, không refresh hoặc
+  gỡ/cài lại tự động. Package/Snap đã cài không bị xóa khi rollback/uninstall.
+
+Supervisor ưu tiên `/snap/bin/chromium` đã xác minh và dùng profile Snap/X11
+hiện có. Browser native dùng `/usr/bin/chromium` hoặc `/usr/bin/chromium-browser`.
+Launcher transition không có backend Snap hoạt động bị từ chối.
+
+Nguồn: [Ubuntu Chromium transition](https://ubuntu.com/blog/chromium-in-ubuntu-deb-to-snap-transition),
+[hướng dẫn chính thức Snapcraft](https://snapcraft.io/install/chromium/ubuntu).
+
+### Tự kiểm tra và bổ sung kiosk bằng một tùy chọn
+
+```bash
+sudo ./install.sh local --deploy-option real --kiosk auto
+```
+
+`--kiosk auto` kiểm tra lần lượt **Sway → Chromium → tích hợp kiosk** bằng cùng
+pipeline local/SSH hiện có. Không cần thêm hai cờ install riêng:
+
+1. Sway và dependency đã đủ, `sway --version` thành công: bỏ qua. Nếu thiếu,
+   cài từ cache offline đã xác minh như `--install-sway`.
+2. Chromium native/Snap dùng được: giữ nguyên, không refresh. Nếu thiếu browser
+   hoặc runtime Snap: dùng luồng `--install-chromium` **online trên target**;
+   cần Internet cho APT repositories hiện có và Snap Store.
+3. Đảm bảo unit kiosk, autologin tty1, launcher Sway và include touch do MAXiEMS
+   quản lý. Thành phần thiếu được tạo lại; cấu hình đã đúng không bị ghi lại
+   hoặc restart kiosk thừa. File custom không nhận diện hoặc symlink gây xung
+   đột vẫn bị từ chối, không bị ghi đè.
+
+Mặc định vẫn là `--kiosk managed` để giữ tương thích; `preserve` vẫn giữ nguyên
+kiosk. `auto` được ghi đúng trong report nhưng dùng protocol `managed` hiện có
+khi cấu hình target, không thêm một installer/privilege path khác.
+
+| Chọn | Kiểm tra/cài Sway | Kiểm tra/cài Chromium | Cấu hình kiosk |
+|---|---|---|---|
+| `managed` | Chỉ khi thêm `--install-sway` | Chỉ khi thêm `--install-chromium` | Quản lý |
+| `preserve` | Chỉ khi thêm `--install-sway` | Chỉ khi thêm `--install-chromium` | Giữ nguyên |
+| `auto` | Tự bảo đảm nếu thiếu | Tự bảo đảm nếu thiếu | Quản lý, tái sử dụng luồng hiện có |
+
+Package/Snap đã cài không bị gỡ khi rollback/uninstall. Snapshot/rollback của
+cấu hình kiosk giữ nguyên contract managed; không thay mật khẩu hoặc bỏ qua
+bước xác thực/preflight.

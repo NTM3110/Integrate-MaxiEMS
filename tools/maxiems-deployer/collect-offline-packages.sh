@@ -28,7 +28,8 @@ docker run --rm -i --platform linux/amd64 --env "TARGET_ARCH=$arch" \
     apt-get -y --download-only --no-install-recommends \
         -o Dir::State::status=/empty-status -o Dir::Cache::archives=/cache \
         install openjdk-21-jre-headless nginx postgresql python3 network-manager \
-        jq unzip curl ca-certificates sudo openssh-server iproute2 procps util-linux
+        jq unzip curl ca-certificates sudo openssh-server iproute2 procps util-linux \
+        sway xwayland dbus-user-session fonts-dejavu-core
     cp /cache/*.deb /out/
     cd /out
     sha256sum -- *.deb > SHA256SUMS

@@ -49,9 +49,48 @@ bootstrap_status() {
 	fi
 }
 
+rotate_administrator_config() {
+	local validated_user_config="$1"
+	local target='/var/lib/maxiems/shared/config/Core/User.config'
+	[[ -f "$MAXIEMS_DEPLOY_LOCK/id" ]] || die 'management password rotation requires a transaction'
+	local active_release transaction
+	active_release="$(<"$MAXIEMS_DEPLOY_LOCK/id")"
+	validate_release_id "$active_release"
+	active_transaction_is "$active_release" || die 'deployment transaction is not active'
+	transaction="$(transaction_dir "$active_release")"
+	[[ -f "$transaction/status" ]] || die 'deployment transaction does not exist'
+	! /usr/bin/systemctl is-active --quiet maxiems-edge.service || die 'stop Edge before password rotation'
+	local path
+	for path in /var/lib/maxiems /var/lib/maxiems/shared /var/lib/maxiems/shared/config /var/lib/maxiems/shared/config/Core; do
+		[[ -d "$path" && ! -L "$path" ]] || die 'Core config path is unsafe'
+	done
+	require_regular_no_symlink "$target"
+	/usr/bin/grep -Fxq 'service.pid="Core.User"' "$target" || die 'Core.User config is invalid'
+	local property
+	for property in adminPassword adminSalt; do
+		[[ "$(/usr/bin/grep -c "^${property}=" "$target")" == 1 ]] || die 'Core.User administrator properties are invalid'
+	done
+	if [[ ! -f "$transaction/openems-management-user.present" ]]; then
+		snapshot_path "$transaction" 'openems-management-user' "$target"
+	fi
+	local candidate
+	candidate="$(/usr/bin/mktemp --tmpdir="${target%/*}" .admin-password.XXXXXXXX)"
+	# Preserve all properties other than the two validated administrator hash lines.
+	if ! /usr/bin/awk 'FNR==NR { if ($0 ~ /^admin(Password|Salt)=/) { split($0,k,"="); v[k[1]]=$0 }; next }
+		/^admin(Password|Salt)=/ { split($0,k,"="); print v[k[1]]; next } { print }' \
+		"$validated_user_config" "$target" > "$candidate"; then
+		/usr/bin/rm -f -- "$candidate"
+		die 'Cannot prepare administrator credentials'
+	fi
+	/usr/bin/chown openems:openems "$candidate"
+	/usr/bin/chmod 0640 "$candidate"
+	/usr/bin/mv -T -- "$candidate" "$target"
+}
+
 install_bootstrap_config() {
 	local upload_token="$1"
 	local expected_hash="$2"
+	local rotate_admin="${3:-false}"
 	local source="${MAXIEMS_INCOMING}/${upload_token}"
 	local target='/var/lib/maxiems/shared/config'
 	require_regular_no_symlink "$source"
@@ -61,7 +100,7 @@ install_bootstrap_config() {
 	[[ "$actual_hash" == "$expected_hash" ]] || die 'bootstrap archive hash mismatch'
 	[[ ! -L "$target" ]] || die 'bootstrap config path is unsafe'
 	[[ ! -e "$target" || -d "$target" ]] || die 'bootstrap config path is unsafe'
-	if [[ -d "$target" && -n "$(/usr/bin/find "$target" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
+	if [[ "$rotate_admin" != true && -d "$target" && -n "$(/usr/bin/find "$target" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
 		die 'bootstrap config already exists'
 	fi
 	local state
@@ -134,6 +173,13 @@ install_bootstrap_config() {
 	fi
 [[ "$(/usr/bin/awk 'END { print NR }' "$state/Controller/Api/Websocket/maxiems.config")" == '11' ]] \
 		|| die 'WebSocket bootstrap property count is invalid'
+	if [[ "$rotate_admin" == true ]]; then
+		rotate_administrator_config "$state/Core/User.config"
+		/usr/bin/rm -- "$source"
+		/usr/bin/rm -rf -- "$state"
+		trap - EXIT
+		return
+	fi
 	if [[ -d "$target" ]]; then
 		/usr/bin/rmdir -- "$target"
 	fi
@@ -205,7 +251,7 @@ begin_transaction() {
 	/usr/bin/mkdir -- "$MAXIEMS_DEPLOY_LOCK" || die 'another deployment transaction is active'
 	/usr/bin/printf '%s\n' "$release_id" > "$MAXIEMS_DEPLOY_LOCK/id"
 	if [[ -d "$transaction" && ! -L "$transaction" && -f "$transaction/status" \
-		&& "$(<"$transaction/status")" == 'rolled-back' ]]; then
+		&& ( "$(<"$transaction/status")" == 'rolled-back' || "$(<"$transaction/status")" == 'committed' ) ]]; then
 		/usr/bin/rm -rf -- "$transaction"
 	fi
 	if [[ -e "$transaction" || -L "$transaction" ]]; then
@@ -326,7 +372,8 @@ stage_release() {
 	transaction="$(transaction_dir "$release_id")"
 	require_regular_no_symlink "$archive"
 	[[ ! -e "$staging" && ! -L "$staging" ]] || die 'release staging path already exists'
-	[[ ! -e "$destination" && ! -L "$destination" ]] || die 'release already exists'
+	[[ ! -L "$destination" && ( ! -e "$destination" || -d "$destination" ) ]] \
+		|| die 'existing release path is unsafe'
 	[[ "$(/usr/bin/stat --format='%s' -- "$archive")" -le 2147483648 ]] || die 'release archive is too large'
 	local actual_hash
 	actual_hash="$(/usr/bin/sha256sum -- "$archive")"
@@ -446,6 +493,30 @@ stage_release() {
 	/usr/bin/jq -r '"releaseId=\(.releaseId)\nbuildTimestampUtc=\(.buildTimestampUtc)\ngitRevision=\(.gitRevision)\npayloadHash=\(.payloadHash)"' \
 		"$staging/manifest.json" > "$staging/build-info.txt"
 	/usr/bin/printf 'build-info.txt\n' >> "$expected_files"
+	# Uninstall giữ release để phục hồi; chỉ tái sử dụng khi toàn bộ cây khớp
+	# payload vừa xác minh. Không đánh dấu release-created cho thư mục có sẵn.
+	if [[ -d "$destination" ]]; then
+		[[ -z "$(/usr/bin/find "$destination" ! -type f ! -type d -print -quit)" ]] \
+			|| die 'existing release contains links or special files'
+		if [[ -e "$destination/.maxiems-known-good" ]]; then
+			[[ -f "$destination/.maxiems-known-good" && ! -s "$destination/.maxiems-known-good" ]] \
+				|| die 'existing release known-good marker is invalid'
+		fi
+		/usr/bin/find "$staging" -printf '%y %P\0' | /usr/bin/sort -z > "$transaction/staged-tree"
+		/usr/bin/find "$destination" ! -path "$destination/.maxiems-known-good" -printf '%y %P\0' \
+			| /usr/bin/sort -z > "$transaction/retained-tree"
+		/usr/bin/cmp --silent "$transaction/staged-tree" "$transaction/retained-tree" \
+			|| die 'existing release inventory mismatch'
+		while IFS= read -r path; do
+			/usr/bin/cmp --silent "$staging/$path" "$destination/$path" \
+				|| die 'existing release content mismatch'
+		done < "$expected_files"
+		/usr/bin/rm -rf -- "$staging"
+		/usr/bin/printf 'staged\n' > "$transaction/status"
+		/usr/bin/rm -- "$archive"
+		trap - EXIT
+		return
+	fi
 	while IFS= read -r path; do
 		/usr/bin/sync -f -- "$staging/$path"
 	done < "$expected_files"
@@ -530,7 +601,12 @@ abort_transaction() {
 		/usr/bin/systemctl stop maxiems-kiosk.service >/dev/null 2>&1 || true
 		kiosk_user_systemctl stop maxiems-kiosk.service >/dev/null 2>&1 || true
 	fi
-	/usr/bin/systemctl stop maxiems-edge.service >/dev/null 2>&1 || true
+	if [[ -f "$transaction/openems-management-user.present" ]]; then
+		/usr/bin/systemctl stop maxiems-edge.service || die 'Cannot stop Edge to restore management credentials'
+		! /usr/bin/systemctl is-active --quiet maxiems-edge.service || die 'Edge is still active; cannot restore management credentials'
+	else
+		/usr/bin/systemctl stop maxiems-edge.service >/dev/null 2>&1 || true
+	fi
 	if [[ -f "$transaction/previous-release" ]]; then
 		local previous
 		previous="$(<"$transaction/previous-release")"
@@ -589,6 +665,11 @@ abort_transaction() {
 	if [[ -f "$transaction/bootstrap-created" ]]; then
 		/usr/bin/rm -rf -- /var/lib/maxiems/shared/config
 	fi
+	if [[ -f "$transaction/openems-management-user.present" ]]; then
+		restore_path "$transaction" 'openems-management-user' '/var/lib/maxiems/shared/config/Core/User.config'
+		/usr/bin/cmp --silent "$transaction/openems-management-user.backup" '/var/lib/maxiems/shared/config/Core/User.config' \
+			|| die 'Management credential rollback verification failed'
+	fi
 	restore_path "$transaction" 'bms-deployment-profile' '/var/lib/maxiems/state/bms/deployment-profile'
 	restore_path "$transaction" 'managed-websocket-config' "$MANAGED_WEBSOCKET_CONFIG"
 	for index in 0 1 2; do
@@ -604,6 +685,13 @@ abort_transaction() {
 	restore_service "$transaction" 'nginx.service'
 	restore_service "$transaction" 'maxiems-gpio-mode.service'
 	restore_service "$transaction" 'maxiems-edge.service'
+	if [[ -f "$transaction/openems-management-user.present" ]]; then
+		if [[ "$(<"$transaction/maxiems-edge.service.active")" == active ]]; then
+			/usr/bin/systemctl is-active --quiet maxiems-edge.service || die 'Restored Edge service is not active'
+		else
+			! /usr/bin/systemctl is-active --quiet maxiems-edge.service || die 'Restored Edge service should be stopped'
+		fi
+	fi
 	if [[ -f "$transaction/legacy-openems.present" ]]; then
 		restore_service "$transaction" 'openems.service'
 	fi
@@ -759,6 +847,8 @@ tailscale_action() {
 
 case "$1" in
 	install-prerequisites) install_prerequisites ;;
+	install-sway) /usr/local/libexec/maxiems-prerequisite-ops --install-sway ;;
+	install-chromium) /usr/local/libexec/maxiems-prerequisite-ops --install-chromium ;;
 	runtime-config)
 		/usr/local/libexec/maxiems-runtime-config-ops
 		if [[ "$2" == 'managed' ]]; then
@@ -778,6 +868,7 @@ case "$1" in
 		fi
 		;;
 	bootstrap-config) install_bootstrap_config "$2" "$3" ;;
+	bootstrap-admin-password) install_bootstrap_config "$2" "$3" true ;;
 	begin) begin_transaction "$2" ;;
 	quiesce-legacy) quiesce_legacy "$2" ;;
 	stage) stage_release "$2" "$3" "$4" ;;

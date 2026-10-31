@@ -7,6 +7,39 @@ readonly DEPLOY_HOME='/var/lib/maxiems-deploy'
 readonly OPENEMS_USER='openems'
 readonly OPENEMS_HOME='/var/lib/openems'
 [[ "$(/usr/bin/id -u)" == '0' ]] || exit 64
+inspect_installed() {
+for path in /var /var/lib /var/lib/maxiems /var/lib/maxiems/shared /var/lib/maxiems/shared/config /var/lib/maxiems/state /var/lib/maxiems/state/bms /var/lib/maxiems/state/bms/deployment-profile; do
+    [ ! -L "$path" ] || exit 64
+done
+config=/var/lib/maxiems/shared/config
+marker=/var/lib/maxiems/state/bms/deployment-profile
+legacy=/etc/maxiems/config
+for path in /etc /etc/maxiems /etc/maxiems/config; do
+    [ ! -L "$path" ] || exit 64
+done
+legacy_exists=false
+if [ -d "$legacy" ] && [ -n "$(/usr/bin/find "$legacy" -mindepth 1 -maxdepth 1 -print -quit)" ]; then legacy_exists=true; fi
+exists=false
+if [ -d "$config" ] && [ -n "$(/usr/bin/find "$config" -mindepth 1 -maxdepth 1 -print -quit)" ]; then exists=true; fi
+profile=null
+if [ -e "$marker" ]; then
+    value=$(/usr/bin/cat "$marker") || exit 64
+    case "$value" in real|demo) profile="\"$value\"" ;; *) exit 64 ;; esac
+fi
+bridges=false
+for index in 0 1 2; do
+    for factory in Bridge/Modbus/Serial Bridge/BmsModbus/Serial; do
+        [ ! -e "$config/$factory/maxiems-modbus$index.config" ] || bridges=true
+    done
+done
+printf "{\"configurationExists\":%s,\"profile\":%s,\"managedBridgesExist\":%s,\"legacyConfigurationExists\":%s}\n" "$exists" "$profile" "$bridges" "$legacy_exists"
+}
+
+if [[ "$#" == 1 && "$1" == inspect-installed ]]; then
+	inspect_installed
+	exit
+fi
+
 [[ "$#" == '2' && "$1" == 'install-layout' ]] || exit 64
 readonly SOURCE="$2"
 [[ "$SOURCE" =~ ^/tmp/maxiems-bootstrap-[0-9a-f]{32}$ ]] || exit 64

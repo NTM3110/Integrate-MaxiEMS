@@ -10,7 +10,7 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, patch, mock_open
 
 
 SOURCE = Path(__file__).resolve().parents[2] / 'remote/usr/local/libexec/maxiems-kiosk-supervisor'
@@ -27,6 +27,32 @@ def load():
 class KioskSupervisorTests(unittest.TestCase):
     def setUp(self):
         self.kiosk = load()
+
+    def test_browser_selection_prefers_verified_snap(self):
+        with patch.object(self.kiosk.os, 'access', return_value=True), \
+                patch.object(self.kiosk.subprocess, 'run', side_effect=[
+                    Mock(returncode=0), Mock(returncode=0, stdout='Chromium 123.0')]):
+            self.assertEqual('/snap/bin/chromium', self.kiosk.chromium_command())
+
+    def test_orphan_snap_falls_back_to_usable_native(self):
+        with patch.object(self.kiosk.os, 'access', return_value=True), \
+                patch('builtins.open', mock_open(read_data=b'ELF native binary')), \
+                patch.object(self.kiosk.subprocess, 'run', side_effect=[
+                    Mock(returncode=1), Mock(returncode=0, stdout='Chromium 123.0')]):
+            self.assertEqual('/usr/bin/chromium', self.kiosk.chromium_command())
+
+    def test_snap_transition_wrapper_without_snap_launcher_is_rejected(self):
+        with patch.object(self.kiosk.os, 'access', side_effect=lambda path, _: path == '/usr/bin/chromium-browser'), \
+                patch('builtins.open', mock_open(read_data=b'#!/bin/sh\nexec /snap/bin/chromium "$@"')), \
+                patch.object(self.kiosk.subprocess, 'run') as run:
+            self.assertIsNone(self.kiosk.chromium_command())
+            run.assert_not_called()
+
+    def test_native_chromium_browser_command_remains_supported(self):
+        with patch.object(self.kiosk.os, 'access', side_effect=lambda path, _: path == '/usr/bin/chromium-browser'), \
+                patch('builtins.open', mock_open(read_data=b'ELF native binary')), \
+                patch.object(self.kiosk.subprocess, 'run', return_value=Mock(returncode=0, stdout='Chromium 123.0')):
+            self.assertEqual('/usr/bin/chromium-browser', self.kiosk.chromium_command())
 
     def test_only_bms_static_page_is_ready(self):
         response = Mock()

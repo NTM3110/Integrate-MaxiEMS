@@ -120,6 +120,17 @@ public sealed class OpenEmsBootstrapConfigurationTests
     }
 
     [TestMethod]
+    public async Task ExplicitResetUpdatesAdministratorOnExistingTargetWithoutFreshInstall()
+    {
+        var store = new RecordingStore(exists: true);
+        var coordinator = new OpenEmsBootstrapCoordinator(store, new IncrementingEntropy());
+        var result = await coordinator.EnsureAsync(AdministratorPassword.AsMemory(), resetAdministrator: true, CancellationToken.None);
+        Assert.AreEqual(OpenEmsBootstrapDisposition.UpdatedAdministrator, result);
+        Assert.AreEqual(1, store.UpdateCount);
+        Assert.AreEqual(0, store.InstallCount);
+    }
+
+    [TestMethod]
     public async Task FreshConfigurationIsInstalledExactlyOnce()
     {
         var store = new RecordingStore(exists: false);
@@ -188,6 +199,15 @@ public sealed class OpenEmsBootstrapConfigurationTests
         public IReadOnlyCollection<OpenEmsBootstrapFile> InstalledFiles { get; private set; } = [];
 
         public Task<bool> ConfigurationExistsAsync(CancellationToken cancellationToken) => Task.FromResult(exists);
+
+        public int UpdateCount { get; private set; }
+
+        public Task UpdateAdministratorAsync(IReadOnlyCollection<OpenEmsBootstrapFile> files, CancellationToken cancellationToken)
+        {
+            this.UpdateCount++;
+            this.InstalledFiles = files;
+            return Task.CompletedTask;
+        }
 
         public Task InstallFreshAsync(
             IReadOnlyCollection<OpenEmsBootstrapFile> files,

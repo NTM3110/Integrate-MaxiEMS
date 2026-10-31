@@ -1,6 +1,8 @@
-"""Exercise the Sway keyboard controller when wvkbd ignores SIGTERM."""
+"""Exercise keyboard visibility, process reuse, and bounded Sway cleanup."""
 
 import os
+import json
+import signal
 from pathlib import Path
 import re
 import subprocess
@@ -42,6 +44,7 @@ class KeyboardControllerTests(unittest.TestCase):
                 '#!/usr/bin/env bash\n'
                 'exec -a "$0" /usr/bin/python3 -c '
                 "'import signal; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                "signal.signal(signal.SIGUSR2, signal.SIG_IGN); "
                 "signal.pause()'\n"
             )
             keyboard.chmod(0o755)
@@ -105,6 +108,84 @@ class KeyboardControllerTests(unittest.TestCase):
                 if stale.poll() is None:
                     stale.kill()
                 stale.wait(timeout=3)
+
+    def test_same_layout_survives_startup_and_reopens_its_hidden_surface(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fifo, state = root / 'kbd-command', root / 'visibility'
+            keyboard = root / 'fake-wvkbd'
+            # Like wvkbd's Hide button, SIGUSR1 hides the surface without exiting.
+            keyboard.write_text(
+                '#!/usr/bin/env bash\nexec -a "$0" /usr/bin/python3 -c \'\n'
+                'import signal, time\nfrom pathlib import Path\n'
+                f'state = Path({json.dumps(str(state))})\n'
+                'state.write_text("starting")\ntime.sleep(0.4)\n'
+                'signal.signal(signal.SIGUSR1, lambda *_: state.write_text("hidden"))\n'
+                'signal.signal(signal.SIGUSR2, lambda *_: state.write_text("visible"))\n'
+                'state.write_text("visible")\n'
+                'while True: signal.pause()\n\'\n'
+            )
+            keyboard.chmod(0o755)
+            controller = root / 'controller'
+            controller.write_text(CONTROLLER.read_text().replace(
+                'fifo=/var/lib/maxiems/kbd/kbd-command', f'fifo={fifo}'
+            ).replace(
+                'keyboard=/opt/maxiems/current/helpers/wvkbd-mobintl', f'keyboard={keyboard}'
+            ).replace('chgrp openems "$fifo"', ':'))
+            controller.chmod(0o755)
+            process = subprocess.Popen([str(controller)], stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL)
+            try:
+                deadline = time.monotonic() + 2
+                while not fifo.is_fifo() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue(fifo.is_fifo())
+                for mode in ['normal', 'dialer']:
+                    self._send(fifo, mode)
+                    self._wait_for_visibility(state, 'starting')
+                    pid = self._wait_for_keyboard(keyboard)
+                    # Fast taps arrive before the signal handler is installed.
+                    self._send(fifo, mode)
+                    self._send(fifo, mode)
+                    self._wait_for_visibility(state, 'visible')
+                    self.assertEqual([pid], self._keyboard_pids(keyboard))
+                    for _ in range(2):
+                        os.kill(pid, signal.SIGUSR1)
+                        self._wait_for_visibility(state, 'hidden')
+                        self._send(fifo, mode)
+                        self._wait_for_visibility(state, 'visible')
+                        self.assertEqual([pid], self._keyboard_pids(keyboard))
+                    os.kill(pid, signal.SIGTERM)
+                    deadline = time.monotonic() + 2
+                    while self._keyboard_pids(keyboard) and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    self.assertEqual([], self._keyboard_pids(keyboard))
+                    state.unlink()
+                    self._send(fifo, mode)
+                    self._wait_for_visibility(state, 'visible')
+                    replacement_pid = self._wait_for_keyboard(keyboard, excluding=pid)
+                    self.assertEqual([replacement_pid], self._keyboard_pids(keyboard))
+                    self._send(fifo, 'hide')
+                    deadline = time.monotonic() + 2
+                    while self._keyboard_pids(keyboard) and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    self.assertEqual([], self._keyboard_pids(keyboard))
+                    state.unlink()
+            finally:
+                process.terminate()
+                try:
+                    process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=3)
+
+    def _wait_for_visibility(self, state: Path, expected: str):
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            if state.exists() and state.read_text() == expected:
+                return
+            time.sleep(0.01)
+        self.fail(f'Keyboard did not become {expected}')
 
     @staticmethod
     def _keyboard_pids(keyboard: Path):

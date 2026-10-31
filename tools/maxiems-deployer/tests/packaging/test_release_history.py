@@ -71,7 +71,10 @@ class ReleaseHistoryTest(unittest.TestCase):
 
     def test_target_derives_build_info_without_overwriting_history(self):
         helper = (ROOT / 'remote/usr/local/libexec/maxiems-deploy-ops').read_text()
-        snippet = helper[helper.index('\t# Lịch sử release mới'):helper.index('\n\twhile IFS= read -r path; do', helper.index('\t# Lịch sử release mới'))]
+        metadata_end = "\t/usr/bin/printf 'build-info.txt\\n' >> \"$expected_files\""
+        snippet_start = helper.index('\t# Lịch sử release mới')
+        snippet_end = helper.index(metadata_end, snippet_start) + len(metadata_end)
+        snippet = helper[snippet_start:snippet_end]
         # local chỉ dùng bên trong function của helper.
         snippet = snippet.replace('\t\tlocal public_version', '\t\tpublic_version=')
         with tempfile.TemporaryDirectory() as temporary:

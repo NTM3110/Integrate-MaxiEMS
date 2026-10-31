@@ -18,22 +18,31 @@ public sealed class SshBootstrapSession : IRemoteCommandTransport, IAsyncDisposa
     private readonly SftpClient sftp;
     private readonly TimeSpan operationTimeout;
     private readonly ReadOnlyMemory<char> bootstrapPassword;
+    private readonly bool localBootstrap;
 
     private SshBootstrapSession(
         SshClient ssh,
         SftpClient sftp,
         TimeSpan operationTimeout,
-        ReadOnlyMemory<char> bootstrapPassword)
+        ReadOnlyMemory<char> bootstrapPassword,
+        bool localBootstrap)
     {
         this.ssh = ssh;
         this.sftp = sftp;
         this.operationTimeout = operationTimeout;
         this.bootstrapPassword = bootstrapPassword;
+        this.localBootstrap = localBootstrap;
     }
+
+    public static Task<SshBootstrapSession> ConnectAsync(
+        SshTransportOptions options,
+        HostTrustStore trustStore,
+        CancellationToken cancellationToken) => ConnectAsync(options, trustStore, false, cancellationToken);
 
     public static async Task<SshBootstrapSession> ConnectAsync(
         SshTransportOptions options,
         HostTrustStore trustStore,
+        bool localBootstrap,
         CancellationToken cancellationToken)
     {
         var trusted = await trustStore.FindAsync(options.Endpoint, cancellationToken).ConfigureAwait(false)
@@ -50,7 +59,7 @@ public sealed class SshBootstrapSession : IRemoteCommandTransport, IAsyncDisposa
         {
             await ssh.ConnectAsync(timeout.Token).ConfigureAwait(false);
             await sftp.ConnectAsync(timeout.Token).ConfigureAwait(false);
-            return new(ssh, sftp, options.OperationTimeout, options.BootstrapPassword);
+            return new(ssh, sftp, options.OperationTimeout, options.BootstrapPassword, localBootstrap);
         }
         catch
         {
@@ -134,13 +143,14 @@ public sealed class SshBootstrapSession : IRemoteCommandTransport, IAsyncDisposa
         RemoteCommandRequest request,
         CancellationToken cancellationToken = default)
     {
-        if (request.Program == RemoteProgram.SudoProbe && !this.bootstrapPassword.IsEmpty)
+        if ((request.Program is RemoteProgram.SudoProbe or RemoteProgram.InstalledDeploymentProbe)
+            && !this.bootstrapPassword.IsEmpty)
         {
             return await this.ExecutePasswordSudoAsync(
-                EncodeCommand(request, usePasswordSudo: true), request.Timeout, cancellationToken).ConfigureAwait(false);
+                EncodeCommand(request, usePasswordSudo: true, this.localBootstrap), request.Timeout, cancellationToken).ConfigureAwait(false);
         }
         var started = Stopwatch.StartNew();
-        using var command = this.ssh.CreateCommand(EncodeCommand(request, usePasswordSudo: false));
+        using var command = this.ssh.CreateCommand(EncodeCommand(request, usePasswordSudo: false, this.localBootstrap));
         command.CommandTimeout = request.Timeout < this.operationTimeout ? request.Timeout : this.operationTimeout;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(command.CommandTimeout);
@@ -148,10 +158,37 @@ public sealed class SshBootstrapSession : IRemoteCommandTransport, IAsyncDisposa
         return new(command.ExitStatus ?? -1, command.Result, command.Error, started.Elapsed);
     }
 
-    internal static string EncodeCommand(RemoteCommandRequest request, bool usePasswordSudo) =>
-        request.Program == RemoteProgram.SudoProbe && usePasswordSudo
-            ? BuildSudoCommand("/usr/bin/true", usePassword: true)
-            : RemoteCommandEncoder.Encode(request);
+    internal static string EncodeCommand(RemoteCommandRequest request, bool usePasswordSudo, bool localBootstrap = false)
+    {
+        // Validate argument count before using the exact privileged local-helper verb.
+        var encoded = RemoteCommandEncoder.Encode(request);
+        if (localBootstrap && request.Program == RemoteProgram.InstalledDeploymentProbe)
+        {
+            return BuildSudoCommand("/usr/local/libexec/maxiems-local-bootstrap-helper inspect-installed", usePasswordSudo);
+        }
+        return usePasswordSudo && (request.Program is RemoteProgram.SudoProbe or RemoteProgram.InstalledDeploymentProbe)
+            ? request.Program == RemoteProgram.SudoProbe
+                ? BuildSudoCommand("/usr/bin/true", usePassword: true)
+                : encoded.Replace("/usr/bin/sudo -n ", "/usr/bin/sudo -S -p '' -- ", StringComparison.Ordinal)
+            : encoded;
+    }
+
+    public SshLocalPortForward OpenManagementForward()
+    {
+        var forwarded = new ForwardedPortLocal("127.0.0.1", 0, "127.0.0.1", 8084);
+        this.ssh.AddForwardedPort(forwarded);
+        try
+        {
+            forwarded.Start();
+            return new(this.ssh, forwarded);
+        }
+        catch
+        {
+            this.ssh.RemoveForwardedPort(forwarded);
+            forwarded.Dispose();
+            throw;
+        }
+    }
 
     public ValueTask DisposeAsync()
     {

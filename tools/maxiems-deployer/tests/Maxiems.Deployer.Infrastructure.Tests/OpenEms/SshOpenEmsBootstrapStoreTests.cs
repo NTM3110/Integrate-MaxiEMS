@@ -38,6 +38,20 @@ public sealed class SshOpenEmsBootstrapStoreTests
         Assert.IsFalse(files.ArchiveText.Contains("fixture-admin-password", StringComparison.Ordinal));
     }
 
+    [TestMethod]
+    public async Task ResetUploadsOnlyHashedCredentialsUsingAllowlistedOperation()
+    {
+        var commands = new RecordingCommandTransport();
+        var files = new RecordingFileTransport();
+        var store = new SshOpenEmsBootstrapStore(commands, files, TimeSpan.FromSeconds(5));
+        await store.UpdateAdministratorAsync(OpenEmsBootstrapConfiguration.Create("replacement-fixture-password").Files,
+            CancellationToken.None);
+        Assert.AreEqual("bootstrap-admin-password", commands.Requests[0].Arguments[0].Value);
+        Assert.IsFalse(files.ArchiveText.Contains("replacement-fixture-password", StringComparison.Ordinal));
+        Assert.IsFalse(commands.Requests.SelectMany(item => item.Arguments).Any(item =>
+            item.Value.Contains("replacement-fixture-password", StringComparison.Ordinal)));
+    }
+
     private sealed class RecordingCommandTransport : IRemoteCommandTransport
     {
         public List<RemoteCommandRequest> Requests { get; } = [];

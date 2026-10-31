@@ -40,6 +40,7 @@ public enum RemoteProgram
     ConfigurationPresentProbe,
     RollbackReleaseProbe,
     FailureProbe,
+    InstalledDeploymentProbe,
 }
 
 public interface IRemoteCommandTransport

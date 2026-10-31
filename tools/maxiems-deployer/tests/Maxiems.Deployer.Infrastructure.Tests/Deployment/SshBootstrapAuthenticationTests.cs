@@ -56,6 +56,31 @@ public sealed class SshBootstrapAuthenticationTests
     }
 
     [TestMethod]
+    public void InstalledStateProbeUsesOnlyFixedReadOnlyCommandsAndPasswordSudoViaStdin()
+    {
+        var request = new RemoteCommandRequest(RemoteProgram.InstalledDeploymentProbe, [], TimeSpan.FromSeconds(5));
+        var password = SshBootstrapSession.EncodeCommand(request, usePasswordSudo: true);
+        var key = SshBootstrapSession.EncodeCommand(request, usePasswordSudo: false);
+        StringAssert.StartsWith(password, "/usr/bin/sudo -S -p '' -- /bin/sh");
+        StringAssert.StartsWith(key, "/usr/bin/sudo -n /bin/sh");
+        Assert.IsFalse(password.Contains("systemctl", StringComparison.Ordinal));
+        Assert.IsFalse(password.Contains("install", StringComparison.Ordinal));
+        Assert.ThrowsExactly<ArgumentException>(() => RemoteCommandEncoder.Encode(new(
+            RemoteProgram.InstalledDeploymentProbe, [new("injected")], TimeSpan.FromSeconds(5))));
+    }
+
+    [TestMethod]
+    public void LocalInstalledProbeUsesOnlyExactRootHelperVerbAndRejectsArguments()
+    {
+        var request = new RemoteCommandRequest(RemoteProgram.InstalledDeploymentProbe, [], TimeSpan.FromSeconds(5));
+        Assert.AreEqual("/usr/bin/sudo -n /usr/local/libexec/maxiems-local-bootstrap-helper inspect-installed",
+            SshBootstrapSession.EncodeCommand(request, usePasswordSudo: false, localBootstrap: true));
+        Assert.ThrowsExactly<ArgumentException>(() => SshBootstrapSession.EncodeCommand(new(
+            RemoteProgram.InstalledDeploymentProbe, [new("injected")], TimeSpan.FromSeconds(5)),
+            usePasswordSudo: false, localBootstrap: true));
+    }
+
+    [TestMethod]
     public void ManifestRequiresModbusOnlyForAModbusFactoryOrPort502()
     {
         var standard = new ComponentManifest(1, [new("Controller.Other", "other0", [])]);

@@ -13,8 +13,13 @@ internal sealed class DeploymentApiSession : IDisposable
     private readonly HttpClient http;
 
     public DeploymentApiSession(SshNetTransportSession session, ReadOnlySpan<char> password)
+        : this(session.OpenLocalForward(8084), password)
     {
-        this.restForward = session.OpenLocalForward(8084);
+    }
+
+    internal DeploymentApiSession(SshLocalPortForward forward, ReadOnlySpan<char> password)
+    {
+        this.restForward = forward;
         this.http = new HttpClient();
         var credentials = Convert.ToBase64String(Encoding.UTF8.GetBytes($"Admin:{password.ToString()}"));
         this.http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Basic", credentials);

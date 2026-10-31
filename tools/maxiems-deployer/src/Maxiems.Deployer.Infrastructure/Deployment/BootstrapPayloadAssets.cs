@@ -8,6 +8,7 @@ public sealed record BootstrapPayloadAsset(string RemoteName, byte[] Content);
 
 public static class BootstrapPayloadAssets
 {
+    private const string BootstrapHelperEntry = "remote/usr/local/libexec/maxiems-bootstrap-helper";
     private const string DeployHelperEntry = "remote/usr/local/libexec/maxiems-deploy-helper";
     private const string DeployOpsEntry = "remote/usr/local/libexec/maxiems-deploy-ops";
     private const string BmsSetupEntry = "remote/usr/local/libexec/maxiems-bms-setup";
@@ -91,17 +92,18 @@ public static class BootstrapPayloadAssets
         return result.ToImmutable();
     }
 
-    public static void ValidateCompatibility(string payloadPath)
+    public static void ValidateCompatibility(string payloadPath, bool installSway = false, bool installChromium = false)
     {
         using var archive = ZipFile.OpenRead(payloadPath);
         ValidateDeploymentProfileProtocol(
-            archive.Entries.ToDictionary(entry => entry.FullName, StringComparer.Ordinal));
+            archive.Entries.ToDictionary(entry => entry.FullName, StringComparer.Ordinal), installSway, installChromium);
     }
 
     private static void ValidateDeploymentProfileProtocol(
-        Dictionary<string, ZipArchiveEntry> entries)
+        Dictionary<string, ZipArchiveEntry> entries, bool installSway = false, bool installChromium = false)
     {
         var sudoers = ReadText(entries, SudoersEntry);
+        var bootstrapHelper = ReadText(entries, BootstrapHelperEntry);
         var deployHelper = ReadText(entries, DeployHelperEntry);
         var deployOps = ReadText(entries, DeployOpsEntry);
         var bmsSetup = ReadText(entries, BmsSetupEntry);
@@ -170,7 +172,45 @@ public static class BootstrapPayloadAssets
             && keyboardSudoCommands.Contains(
                 "/usr/local/sbin/maxiems-keyboard hide", StringComparer.Ordinal);
 
+        if (installSway && (!ContainsExecutableLine(deployHelper, "install-prerequisites|install-sway|install-chromium)")
+            || !ContainsExecutableLine(deployOps,
+                "install-sway) /usr/local/libexec/maxiems-prerequisite-ops --install-sway ;;")
+            || !sudoers.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+                .Select(line => line.TrimEnd('\\').TrimEnd().TrimEnd(','))
+                .Contains("/usr/local/libexec/maxiems-deploy-helper install-sway", StringComparer.Ordinal)))
+            throw new InvalidDataException("Payload does not support --install-sway; build a new full release.");
+
+        if (installChromium)
+        {
+            if (!ContainsExecutableLine(deployHelper, "install-prerequisites|install-sway|install-chromium)")
+                || !ContainsExecutableLine(deployOps,
+                    "install-chromium) /usr/local/libexec/maxiems-prerequisite-ops --install-chromium ;;")
+                || !sudoers.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+                    .Select(line => line.TrimEnd('\\').TrimEnd().TrimEnd(','))
+                    .Contains("/usr/local/libexec/maxiems-deploy-helper install-chromium", StringComparer.Ordinal))
+                throw new InvalidDataException("Payload does not support --install-chromium; build a new full release.");
+
+        }
+
+        if (installSway)
+        {
+            string[] packages = ["sway", "xwayland", "dbus-user-session", "fonts-dejavu-core"];
+            var packageEntries = entries.Keys.Where(path =>
+                path.StartsWith("prerequisites/ubuntu-24.04/", StringComparison.Ordinal)
+                && path.EndsWith(".deb", StringComparison.Ordinal)).Select(path => path.Split('/'))
+                .Where(parts => parts.Length == 4).GroupBy(parts => parts[2]).ToArray();
+            if (packageEntries.Length == 0 || packageEntries.Any(architecture =>
+                !packages.All(package => architecture.Any(parts =>
+                    parts[3].StartsWith(package + "_", StringComparison.Ordinal)))))
+                throw new InvalidDataException("Payload is missing offline Sway packages; rebuild the complete offline dependency closure.");
+        }
+
         var compatible = exactSudoers
+            && ContainsExecutableLine(bootstrapHelper, "if [[ \"$#\" == 1 && \"$1\" == inspect-installed ]]; then")
+            && ContainsExecutableLine(bootstrapHelper, "inspect_installed")
+            && sudoers.Contains("/usr/local/libexec/maxiems-deploy-helper bootstrap-admin-password *", StringComparison.Ordinal)
+            && ContainsExecutableLine(deployHelper, "bootstrap-config|bootstrap-admin-password)")
+            && ContainsExecutableLine(deployOps, "bootstrap-admin-password) install_bootstrap_config \"$2\" \"$3\" true ;;")
             && diagnosticsSudoers
             && ContainsExecutableLine(edgeUnit, "LogNamespace=maxiems-edge")
             && journalHelper.Contains("systemd-journald@maxiems-edge.service", StringComparison.Ordinal)

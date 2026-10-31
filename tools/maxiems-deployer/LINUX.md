@@ -49,3 +49,46 @@ Exit code: `0` thành công, `1` lỗi deployment, `2` lỗi input/trust,
 
 Xem `BMS_DEPLOY.md` để tạo gói đầy đủ. Kết quả appliance được ghi riêng trong
 report deployment; không suy ra thành công từ build hoặc `--help`.
+
+## Cài Sway tùy chọn cho kiosk
+
+```bash
+sudo ./install.sh local --deploy-option real --kiosk managed --install-sway
+```
+
+`--install-sway` mặc định tắt, dùng được với cả mode `local` và `ssh`.
+Cài Sway/Xwayland và dependency từ cache offline trong payload; không cài Chromium.
+Kết hợp `--kiosk preserve --install-sway` chỉ bổ sung package, giữ cấu hình kiosk.
+Thiếu package offline thì dừng trước activation. Package OS không bị gỡ khi rollback.
+
+Main config `/home/admin/.config/sway/config` include
+`/home/admin/.config/sway/config.d/maxiems-kiosk.conf`; block `input type:touch`
+ở file include có `calibration_matrix 0 -1 1 1 0 0`. Không thêm bản trùng vào main.
+
+## Cài Chromium tùy chọn
+
+Thêm `--install-chromium` khi target chưa có browser:
+
+```bash
+sudo ./install.sh local --deploy-option real --kiosk managed --install-sway --install-chromium
+```
+
+Flag độc lập, mặc định tắt; browser dùng được sẽ được giữ nguyên. `snapd`,
+XWayland và session dependency cài **online từ APT repositories đã cấu hình trên
+target**; Chromium stable tải từ Snap Store. **Target cần Internet cho cả APT
+và Snap Store**, không dùng cache offline cho Chromium. Không thêm repository bên thứ ba.
+Lỗi cài/seed/network dừng trước activation. Snap đã cài nhưng không dùng được
+thì báo lỗi, không refresh. Package/Snap giữ lại khi rollback/uninstall.
+
+## Chế độ kiosk tự kiểm tra
+
+```bash
+sudo ./install.sh local --deploy-option real --kiosk auto
+```
+
+`auto` lần lượt kiểm tra Sway, Chromium rồi bảo đảm kiosk/autologin/Sway include.
+Chỉ bổ sung dependency hoặc tài sản MAXiEMS còn thiếu; kiosk đã đúng không bị
+restart thừa. Sway dùng cache offline; Chromium và dependency dùng online APT/
+Snap Store trên target. Cần Internet nếu phải cài Chromium. Từ chối file custom
+không nhận diện hoặc symlink xung đột. Mặc định vẫn là `managed`; `preserve` và
+hai cờ install riêng giữ nguyên nghĩa. Cả mode local và SSH đều hỗ trợ `auto`.

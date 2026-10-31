@@ -7,6 +7,7 @@ public static class RemoteCommandEncoder
     private static readonly Dictionary<RemoteProgram, ProgramPolicy> Programs =
         new Dictionary<RemoteProgram, ProgramPolicy>
         {
+            [RemoteProgram.InstalledDeploymentProbe] = new(InstalledDeploymentProbeCommand, 0),
             [RemoteProgram.DeployHelper] = new("/usr/bin/sudo -n /usr/local/libexec/maxiems-deploy-helper", int.MaxValue),
             [RemoteProgram.NetworkHelper] = new("/usr/bin/sudo -n /usr/local/sbin/maxiems-network-helper", int.MaxValue),
             [RemoteProgram.OsReleaseProbe] = new("/usr/bin/cat /etc/os-release", 0),
@@ -54,6 +55,36 @@ public static class RemoteCommandEncoder
                 "/usr/bin/find /opt/maxiems/releases -mindepth 1 -maxdepth 1 -type d -printf '%f\\n'", 0),
             [RemoteProgram.FailureProbe] = new("/usr/bin/false", 0),
         };
+
+    // Fixed read-only probe; no credential or operator input enters the remote command.
+    internal const string InstalledDeploymentProbeCommand = """
+        /usr/bin/sudo -n /bin/sh -c '
+        for path in /var /var/lib /var/lib/maxiems /var/lib/maxiems/shared /var/lib/maxiems/shared/config /var/lib/maxiems/state /var/lib/maxiems/state/bms /var/lib/maxiems/state/bms/deployment-profile; do
+            [ ! -L "$path" ] || exit 64
+        done
+        config=/var/lib/maxiems/shared/config
+        marker=/var/lib/maxiems/state/bms/deployment-profile
+        legacy=/etc/maxiems/config
+        for path in /etc /etc/maxiems /etc/maxiems/config; do
+            [ ! -L "$path" ] || exit 64
+        done
+        legacy_exists=false
+        if [ -d "$legacy" ] && [ -n "$(/usr/bin/find "$legacy" -mindepth 1 -maxdepth 1 -print -quit)" ]; then legacy_exists=true; fi
+        exists=false
+        if [ -d "$config" ] && [ -n "$(/usr/bin/find "$config" -mindepth 1 -maxdepth 1 -print -quit)" ]; then exists=true; fi
+        profile=null
+        if [ -e "$marker" ]; then
+            value=$(/usr/bin/cat "$marker") || exit 64
+            case "$value" in real|demo) profile="\"$value\"" ;; *) exit 64 ;; esac
+        fi
+        bridges=false
+        for index in 0 1 2; do
+            for factory in Bridge/Modbus/Serial Bridge/BmsModbus/Serial; do
+                [ ! -e "$config/$factory/maxiems-modbus$index.config" ] || bridges=true
+            done
+        done
+        printf "{\"configurationExists\":%s,\"profile\":%s,\"managedBridgesExist\":%s,\"legacyConfigurationExists\":%s}\n" "$exists" "$profile" "$bridges" "$legacy_exists"'
+        """;
 
     public static string Encode(RemoteCommandRequest request)
     {

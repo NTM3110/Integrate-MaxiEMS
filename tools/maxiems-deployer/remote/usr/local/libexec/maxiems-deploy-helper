@@ -9,7 +9,7 @@ require_root
 
 readonly operation="${1:-}"
 case "$operation" in
-	install-prerequisites)
+	install-prerequisites|install-sway|install-chromium)
 		require_arg_count 1 "$#"
 		;;
 	runtime-config)
@@ -29,7 +29,7 @@ case "$operation" in
 	current-release)
 		require_arg_count 1 "$#"
 		;;
-	bootstrap-config)
+	bootstrap-config|bootstrap-admin-password)
 		require_arg_count 3 "$#"
 		validate_upload_token "$2"
 		validate_sha256 "$3"

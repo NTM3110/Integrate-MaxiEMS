@@ -8,6 +8,13 @@ namespace Maxiems.Deployer.Infrastructure.Tests.Deployment;
 public sealed class BootstrapPayloadAssetsTests
 {
     [TestMethod]
+    public void PayloadWithoutLocalReadOnlyInspectionVerbIsRejectedBeforeTargetConnection()
+    {
+        using var payload = CreatePayload(ProfileAwareSudoers, bootstrapHelper: "install-layout only");
+        Assert.Throws<InvalidDataException>(() => BootstrapPayloadAssets.ValidateCompatibility(payload.Path));
+    }
+
+    [TestMethod]
     public void WildcardProfileMigrationIsRejected()
     {
         using var payload = CreatePayload(ProfileAwareSudoers + "/usr/local/libexec/maxiems-deploy-helper bms-migrate-demo-to-real *\n");
@@ -20,6 +27,49 @@ public sealed class BootstrapPayloadAssetsTests
         using var payload = CreatePayload(ProfileAwareSudoers.Replace(
             "/usr/local/libexec/maxiems-deploy-helper bms-migrate-demo-to-real", "missing-migration", StringComparison.Ordinal));
         Assert.Throws<InvalidDataException>(() => BootstrapPayloadAssets.ValidateCompatibility(payload.Path));
+    }
+
+    [TestMethod]
+    public void AutoKioskRequiresBothCapabilitiesEvenWhenRawFlagsAreFalse()
+    {
+        using var legacy = CreatePayload(ProfileAwareSudoers);
+        BootstrapPayloadAssets.ValidateCompatibility(legacy.Path);
+        var request = new DeploymentExecutionRequest(new("127.0.0.1", 22), "admin", default,
+            "key", default, default, legacy.Path, null, false, "reports")
+        { KioskMode = DeploymentKioskMode.Auto };
+        Assert.IsFalse(request.InstallSway);
+        Assert.IsFalse(request.InstallChromium);
+        Assert.Throws<InvalidDataException>(() => BootstrapPayloadAssets.ValidateCompatibility(
+            legacy.Path, request.EffectiveInstallSway, request.EffectiveInstallChromium));
+        using var complete = CreatePayload(ProfileAwareSudoers +
+            "/usr/local/libexec/maxiems-deploy-helper install-sway,\n" +
+            "/usr/local/libexec/maxiems-deploy-helper install-chromium,\n", supportSway: true, supportChromium: true);
+        BootstrapPayloadAssets.ValidateCompatibility(complete.Path,
+            request.EffectiveInstallSway, request.EffectiveInstallChromium);
+    }
+
+    [TestMethod]
+    public void OptionalChromiumRequiresExplicitProtocolWithoutOfflineBrowserPackages()
+    {
+        using var legacy = CreatePayload(ProfileAwareSudoers);
+        Assert.Throws<InvalidDataException>(() =>
+            BootstrapPayloadAssets.ValidateCompatibility(legacy.Path, installChromium: true));
+        using var complete = CreatePayload(ProfileAwareSudoers +
+            "/usr/local/libexec/maxiems-deploy-helper install-chromium,\n", supportChromium: true);
+        BootstrapPayloadAssets.ValidateCompatibility(complete.Path, installChromium: true);
+    }
+
+    [TestMethod]
+    public void OptionalSwayRequiresNewHelperProtocolAndOfflinePackages()
+    {
+        using var legacy = CreatePayload(ProfileAwareSudoers);
+        Assert.Throws<InvalidDataException>(() => BootstrapPayloadAssets.ValidateCompatibility(legacy.Path, installSway: true));
+        using var complete = CreatePayload(ProfileAwareSudoers +
+            "/usr/local/libexec/maxiems-deploy-helper install-sway,\n", supportSway: true);
+        BootstrapPayloadAssets.ValidateCompatibility(complete.Path, installSway: true);
+        using (var archive = ZipFile.Open(complete.Path, ZipArchiveMode.Update))
+            archive.GetEntry("prerequisites/ubuntu-24.04/arm64/xwayland_1_arm64.deb")!.Delete();
+        Assert.Throws<InvalidDataException>(() => BootstrapPayloadAssets.ValidateCompatibility(complete.Path, installSway: true));
     }
 
     [TestMethod]
@@ -218,6 +268,7 @@ public sealed class BootstrapPayloadAssetsTests
     }
 
     private const string ProfileAwareSudoers =
+        "/usr/local/libexec/maxiems-deploy-helper bootstrap-admin-password *, \\\n" +
         "/usr/local/libexec/maxiems-deploy-helper runtime-config managed, \\\n" +
         "/usr/local/libexec/maxiems-deploy-helper runtime-config preserve, \\\n" +
         "/usr/local/libexec/maxiems-deploy-helper bms-setup real, \\\n" +
@@ -233,12 +284,24 @@ public sealed class BootstrapPayloadAssetsTests
     private static TemporaryPayload CreatePayload(
         string sudoers, string? deployHelper = null, bool includeKiosk = true,
         string? kioskUnit = null, string? kioskProfile = null,
-        string? kioskSway = null, string? keyboardController = null)
+        string? kioskSway = null, string? keyboardController = null, string? bootstrapHelper = null, bool supportSway = false, bool supportChromium = false)
     {
         var payload = new TemporaryPayload();
         using var archive = ZipFile.Open(payload.Path, ZipArchiveMode.Create);
         Add(archive, "remote/etc/sudoers.d/maxiems-deployer", sudoers);
+        Add(archive, "remote/usr/local/libexec/maxiems-bootstrap-helper", bootstrapHelper ?? """
+            if [[ "$#" == 1 && "$1" == inspect-installed ]]; then
+                inspect_installed
+                exit
+            fi
+            """);
         Add(archive, "remote/usr/local/libexec/maxiems-deploy-helper", deployHelper ?? """
+            install-prerequisites|install-sway|install-chromium)
+                require_arg_count 1 "$#"
+                ;;
+            bootstrap-config|bootstrap-admin-password)
+                require_arg_count 3 "$#"
+                ;;
             runtime-config)
                 require_arg_count 2 "$#"
                 [[ "$2" == 'managed' || "$2" == 'preserve' ]] || die 'invalid kiosk mode'
@@ -255,10 +318,16 @@ public sealed class BootstrapPayloadAssetsTests
                 ;;
             """);
         Add(archive, "remote/usr/local/libexec/maxiems-deploy-ops",
+            "bootstrap-admin-password) install_bootstrap_config \"$2\" \"$3\" true ;;\n" +
             "if [[ \"$2\" == 'managed' ]]; then\n" +
             "bms-setup) /usr/local/libexec/maxiems-bms-setup setup \"$2\" ;;\n" +
             "bms-migrate-demo-to-real) /usr/local/libexec/maxiems-bms-setup migrate-demo-to-real ;;\n" +
-            "diagnostics)\n  diagnostics\n  ;;\n");
+            "diagnostics)\n  diagnostics\n  ;;\n" +
+            (supportSway ? "install-sway) /usr/local/libexec/maxiems-prerequisite-ops --install-sway ;;\n" : string.Empty) +
+            (supportChromium ? "install-chromium) /usr/local/libexec/maxiems-prerequisite-ops --install-chromium ;;\n" : string.Empty));
+        if (supportSway)
+            foreach (var package in new[] { "sway", "xwayland", "dbus-user-session", "fonts-dejavu-core" })
+                Add(archive, $"prerequisites/ubuntu-24.04/arm64/{package}_1_arm64.deb", "fixture");
         Add(archive, "remote/usr/local/libexec/maxiems-bms-setup",
             "if os.geteuid() != 0 or (sys.argv[1:] not in (['setup', 'real'], ['setup', 'demo'], ['ready'], ['migrate-demo-to-real'])):\n");
         Add(archive, "remote/etc/systemd/system/maxiems-edge.service",

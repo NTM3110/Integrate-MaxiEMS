@@ -4,6 +4,7 @@ using Maxiems.Deployer.Core.Manufacturing;
 using Maxiems.Deployer.Core.Preflight;
 using Maxiems.Deployer.Core.Reporting;
 using Maxiems.Deployer.Core.Security;
+using Maxiems.Deployer.Core.Transport;
 using Maxiems.Deployer.Infrastructure.Manufacturing.Inspection;
 using Maxiems.Deployer.Infrastructure.OpenEms;
 using Maxiems.Deployer.Infrastructure.Payload;
@@ -57,9 +58,12 @@ public sealed class DeploymentEngine(
         ValidateManufacturingReview(request, releaseId, payloadHash);
 
         var state = new DeploymentSessionState();
-        run.AddCheck("kiosk-mode", true, request.KioskMode == DeploymentKioskMode.Preserve
-            ? "Preserve the target's existing kiosk configuration and service."
-            : "Manage the MAXiEMS Chromium kiosk configuration and service.");
+        run.AddCheck("kiosk-mode", true, request.KioskMode switch
+        {
+            DeploymentKioskMode.Preserve => "Preserve the target's existing kiosk configuration and service.",
+            DeploymentKioskMode.Auto => "Auto: check Sway, then Chromium, then ensure the managed MAXiEMS kiosk; install only missing dependencies.",
+            _ => "Manage the MAXiEMS Chromium kiosk configuration and service.",
+        });
 
         try
         {
@@ -163,6 +167,7 @@ public sealed class DeploymentEngine(
             () => SshBootstrapSession.ConnectAsync(
                 bootstrapOptions,
                 trustStore,
+                request.LocalBootstrap,
                 cancellationToken)).ConfigureAwait(false);
         state.Bootstrap = bootstrap;
 
@@ -218,6 +223,22 @@ public sealed class DeploymentEngine(
                 throw new InvalidOperationException(
                     "Target preflight failed: " + string.Join(", ", issues));
             }
+
+            var installed = await bootstrap.ExecuteAsync(new(RemoteProgram.InstalledDeploymentProbe,
+                [], TimeSpan.FromSeconds(20)), cancellationToken).ConfigureAwait(false);
+            if (installed.ExitCode != 0)
+            {
+                throw InstalledDeploymentPreflight.ProbeFailure(installed);
+            }
+            await InstalledDeploymentPreflight.VerifyAsync(installed.StandardOutput, request.TargetProfile,
+                request.ProfileMigration, async token =>
+                {
+                    using var forward = bootstrap.OpenManagementForward();
+                    using var api = new DeploymentApiSession(forward, request.AdministratorPassword.Span);
+                    _ = await new OpenEmsReadinessProbe(api.Client).WaitAsync(TimeSpan.FromSeconds(30),
+                        TimeSpan.FromSeconds(2), token).ConfigureAwait(false);
+                }, cancellationToken, request.ManagementPasswordMode == OpenEmsManagementPasswordMode.ResetAdministrator)
+                .ConfigureAwait(false);
 
             return collected;
         }).ConfigureAwait(false);
@@ -298,6 +319,27 @@ public sealed class DeploymentEngine(
         state.ResetRemoteClients();
     }
 
+    internal static Task<string> ConfigureRuntimeAsync(
+        DeploymentRemoteOperations operations, DeploymentExecutionRequest request, CancellationToken cancellationToken = default) =>
+        operations.RunAsync("runtime-config", [request.EffectiveKioskMode.ToString().ToLowerInvariant()], cancellationToken);
+
+    internal static async Task InstallPrerequisitesAsync(
+        DeploymentRemoteOperations operations, bool installSway, bool installChromium = false, CancellationToken cancellationToken = default)
+    {
+        await operations.RunAsync("install-prerequisites", cancellationToken: cancellationToken).ConfigureAwait(false);
+        if (installSway)
+        {
+            await operations.RunAsync("install-sway", cancellationToken: cancellationToken).ConfigureAwait(false);
+        }
+        if (installChromium)
+        {
+            // Online APT update/install and Snap seed/install have independent
+            // bounded deadlines; the transport must allow their combined budget.
+            await operations.RunAsync("install-chromium", arguments: null,
+                timeoutOverride: TimeSpan.FromMinutes(25), cancellationToken: cancellationToken).ConfigureAwait(false);
+        }
+    }
+
     private static async Task<ReleasePlan> InstallAndStageReleaseAsync(
         DeploymentExecutionRequest request,
         ReleaseId releaseId,
@@ -310,9 +352,7 @@ public sealed class DeploymentEngine(
 
         await run.PhaseAsync(
             DeploymentPhase.InstallPrerequisites,
-            () => operations.RunAsync(
-                "install-prerequisites",
-                cancellationToken: cancellationToken)).ConfigureAwait(false);
+            () => InstallPrerequisitesAsync(operations, request.EffectiveInstallSway, request.EffectiveInstallChromium, cancellationToken)).ConfigureAwait(false);
 
         state.PreviousRelease = await operations
             .RunAsync("current-release", cancellationToken: cancellationToken)
@@ -327,7 +367,8 @@ public sealed class DeploymentEngine(
         await run.PhaseAsync(DeploymentPhase.StageRelease, async () =>
         {
             if (!RequiresReleaseTransaction(redeploy, quiesceLegacy,
-                request.ProfileMigration != DeploymentProfileMigration.None))
+                request.ProfileMigration != DeploymentProfileMigration.None,
+                request.ManagementPasswordMode == OpenEmsManagementPasswordMode.ResetAdministrator))
             {
                 return;
             }
@@ -386,11 +427,13 @@ public sealed class DeploymentEngine(
                     .ConfigureAwait(false);
             }
 
-            await operations
-                .RunAsync("runtime-config", [request.KioskMode.ToString().ToLowerInvariant()],
-                    cancellationToken)
-                .ConfigureAwait(false);
+            await ConfigureRuntimeAsync(operations, request, cancellationToken).ConfigureAwait(false);
 
+            if (request.ManagementPasswordMode == OpenEmsManagementPasswordMode.ResetAdministrator)
+            {
+                // ConfigAdmin must be stopped before changing on-disk administrator credentials.
+                await operations.RunAsync("service", ["stop"], cancellationToken).ConfigureAwait(false);
+            }
             var bootstrapStore = new SshOpenEmsBootstrapStore(
                 restricted,
                 restricted,
@@ -398,7 +441,8 @@ public sealed class DeploymentEngine(
             var bootstrapCoordinator = new OpenEmsBootstrapCoordinator(bootstrapStore);
 
             await bootstrapCoordinator
-                .EnsureAsync(request.AdministratorPassword, cancellationToken)
+                .EnsureAsync(request.AdministratorPassword,
+                    request.ManagementPasswordMode == OpenEmsManagementPasswordMode.ResetAdministrator, cancellationToken)
                 .ConfigureAwait(false);
 
             if (request.ProfileMigration == DeploymentProfileMigration.DemoToReal)
@@ -603,7 +647,8 @@ public sealed class DeploymentEngine(
             state.Api,
             state.Operations,
             run,
-            recoveryTransportFailure).ConfigureAwait(false);
+            recoveryTransportFailure,
+            request.ManagementPasswordMode == OpenEmsManagementPasswordMode.ResetAdministrator).ConfigureAwait(false);
 
         run.AddCheck("failure", false, exception.Message);
 
@@ -738,6 +783,12 @@ public sealed class DeploymentEngine(
 
     private static ComponentManifest? Validate(DeploymentExecutionRequest request)
     {
+        if (!Enum.IsDefined(request.KioskMode))
+        {
+            throw new ArgumentException("Invalid kiosk mode.");
+        }
+        if (!Enum.IsDefined(request.ManagementPasswordMode))
+            throw new ArgumentException("Invalid OpenEMS management password mode.");
         if (!Enum.IsDefined(request.ProfileMigration)
             || request.ProfileMigration == DeploymentProfileMigration.DemoToReal
                 && request.TargetProfile != DeploymentTargetProfile.Real)
@@ -748,7 +799,7 @@ public sealed class DeploymentEngine(
         }
         OpenEmsManagementPassword.RequireNonEmpty(request.AdministratorPassword.Span,
             nameof(request.AdministratorPassword));
-        BootstrapPayloadAssets.ValidateCompatibility(request.PayloadPath);
+        BootstrapPayloadAssets.ValidateCompatibility(request.PayloadPath, request.EffectiveInstallSway, request.EffectiveInstallChromium);
         return PayloadComponentManifestResolver.Resolve(request.PayloadPath, request.ComponentManifestPath);
     }
 
@@ -795,8 +846,8 @@ public sealed class DeploymentEngine(
 
     internal static bool ShouldQuiesceLegacy(bool active, bool enabled) => active || enabled;
 
-    internal static bool RequiresReleaseTransaction(bool redeploy, bool quiesceLegacy, bool profileMigration = false) =>
-        !redeploy || quiesceLegacy || profileMigration;
+    internal static bool RequiresReleaseTransaction(bool redeploy, bool quiesceLegacy, bool profileMigration = false, bool resetAdministrator = false) =>
+        !redeploy || quiesceLegacy || profileMigration || resetAdministrator;
 
     internal static bool RequiresRecoveryConnection(
         bool transactionActive,
