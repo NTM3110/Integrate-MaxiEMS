@@ -75,4 +75,5 @@ import org.osgi.service.metatype.annotations.ObjectClassDefinition;
 	@AttributeDefinition(name = "SoC checkpoint policy", description = "DISABLED or PERSIST_DATABASE; persistence never runs on the scheduler thread")
 	String socCheckpointPolicy() default "DISABLED";
 
+    long configVersionId() default 0;
 }

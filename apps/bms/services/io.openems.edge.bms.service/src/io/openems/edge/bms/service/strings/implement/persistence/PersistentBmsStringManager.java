@@ -46,7 +46,6 @@ public class PersistentBmsStringManager implements BmsStringManager {
 		var created = this.lifecycle.create(request);
 		try {
 			this.repository.synchronize(created, null, actor);
-			return created;
 		} catch (Exception persistenceError) {
 			try {
 				this.lifecycle.delete(created.stringIndex());
@@ -55,6 +54,8 @@ public class PersistentBmsStringManager implements BmsStringManager {
 			}
 			throw persistenceError;
 		}
+		this.publishConfigVersion(created);
+		return created;
 	}
 
 	@Override
@@ -72,14 +73,25 @@ public class PersistentBmsStringManager implements BmsStringManager {
 		var updated = this.lifecycle.update(request);
 		try {
 			this.repository.synchronize(updated, expectedVersion, actor);
-			return updated;
 		} catch (Exception persistenceError) {
 			try {
 				this.lifecycle.update(previous);
+				this.publishConfigVersion(previous);
 			} catch (Exception rollbackError) {
 				persistenceError.addSuppressed(rollbackError);
 			}
 			throw persistenceError;
+		}
+		this.publishConfigVersion(updated);
+		return updated;
+	}
+
+	private void publishConfigVersion(Definition definition) {
+		try {
+			var version = this.repository.currentConfigVersion(definition.stringIndex());
+			if (version != null) this.lifecycle.reconcileCalculator(definition, version);
+		} catch (Exception error) {
+			this.log.warn("Unable to publish the persisted configuration version for [{}]", definition.id(), error);
 		}
 	}
 
@@ -113,6 +125,7 @@ public class PersistentBmsStringManager implements BmsStringManager {
 		for (var definition : definitions) {
 			try {
 				this.repository.synchronize(definition);
+				this.publishConfigVersion(definition);
 			} catch (Exception e) {
 				failure = addReconciliationFailure(failure, "PostgreSQL metadata", definition, e);
 			}

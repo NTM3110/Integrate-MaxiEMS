@@ -21,6 +21,7 @@ import io.openems.edge.bms.service.measurement.implement.persistence.Measurement
 import io.openems.edge.bms.service.measurement.model.CanonicalMeasurement;
 import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot;
 import io.openems.edge.bms.service.persistence.implement.BmsDatabase;
+import io.openems.edge.bms.service.persistence.implement.StringConfigVersionStore;
 
 /** Selected samples, reasons and the per-string replay/cadence state commit together. */
 public final class Section14Store {
@@ -42,6 +43,16 @@ public final class Section14Store {
 						if(!row.next()){connection.rollback();return;}
 						stringId=row.getObject(1,UUID.class);cells=row.getInt(2);capacity=row.getDouble(3);floatVoltage=row.getDouble(4)*cells;
 					}
+				}
+				var calculation = frame.calculationSnapshot();
+				if (calculation != null && calculation.configVersionId() != null) {
+					var settings = StringConfigVersionStore.settingsUsed(connection, stringId, calculation.configVersionId());
+					if (settings.isEmpty()) throw new SQLException("Measurement configuration does not belong to the string", "23503");
+					cells = ((Number) settings.get("cell_count")).intValue();
+					var historicalCapacity = (Number) settings.get("capacity_ah");
+					var historicalFloat = (Number) settings.get("float_voltage");
+					capacity = historicalCapacity == null ? 0 : historicalCapacity.doubleValue();
+					floatVoltage = historicalFloat == null ? 0 : historicalFloat.doubleValue() * cells;
 				}
 				if(!Double.isFinite(capacity)||capacity<=0) {connection.rollback();return;}
 				try(var insert=connection.prepareStatement("INSERT INTO bms.section14_log_state(string_id) VALUES(?) ON CONFLICT DO NOTHING")) {
@@ -129,7 +140,7 @@ public final class Section14Store {
 		var context=new CanonicalMeasurement.Context(configured,f.currentMeasuredAt(),f.currentQuality().name(),f.currentDirectionMapping().name(),0,
 				fresh.size()==configured?"FRESH":"PARTIAL",freshCurrent?null:calc!=null&&calc.currentWarning()!=null?calc.currentWarning():"CURRENT_MEASUREMENT_UNAVAILABLE",f.qualityWarning(),
 				f.socEstimator()==null?null:f.socEstimator().method(),f.sohEstimator()==null?null:f.sohEstimator().method(),
-				freshCurrent&&calc!=null?calc.stringCurrent():null,selectedCurrent,f.stale());
+				freshCurrent&&calc!=null?calc.stringCurrent():null,selectedCurrent,f.stale(),calc==null?null:calc.configVersionId());
 		var children=includeCells?f.cells().values().stream().map(c->new CanonicalMeasurement.Cell(c.cellIndex(),c.voltageV(),c.resistanceUohm(),c.temperatureC(),c.socPct(),c.sohPct(),null,c.quality().name(),c.availabilityWarning(),c.measuredAtEpochMs(),c.socEstimator()==null?null:c.socEstimator().method(),c.sohEstimator()==null?null:c.sohEstimator().method())).toList():List.<CanonicalMeasurement.Cell>of();
 		return new CanonicalMeasurement(id,new CanonicalMeasurement.Source(f.sourceGeneration(),f.sourceSequence(),f.capturedAt()),context,values,children);
 	}
@@ -179,7 +190,12 @@ public final class Section14Store {
 			connection.setReadOnly(true);connection.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);connection.setAutoCommit(false);
 			try(var query=connection.prepareStatement("SELECT s.string_key FROM bms.section14_record r JOIN bms.measurement_sample m ON m.id=r.sample_id JOIN bms.bms_string s ON s.id=m.string_id WHERE m.id=?")) {
 				query.setLong(1,id);String key;try(var row=query.executeQuery()){if(!row.next())throw new IllegalArgumentException("Measurement history record not found");key=row.getString(1);}
-				var row=readRow(connection,id,key);var sample=MeasurementSampleStore.load(connection,id);connection.commit();return new Detail(row,sample.cells());
+				var row = readRow(connection, id, key);
+				var sample = MeasurementSampleStore.load(connection, id);
+				var usedConfig = StringConfigVersionStore.settingsUsed(connection, sample.stringId(),
+						sample.context().configVersionId());
+				connection.commit();
+				return new Detail(row, sample.cells(), usedConfig);
 			}catch(SQLException|RuntimeException error){connection.rollback();throw error;}
 		}
 	}

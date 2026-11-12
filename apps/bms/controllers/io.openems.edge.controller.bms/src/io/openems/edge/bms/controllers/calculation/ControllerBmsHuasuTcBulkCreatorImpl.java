@@ -134,7 +134,7 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 	}
 
 	@Activate
-	protected void activate(ComponentContext context, Config config) {
+	protected synchronized void activate(ComponentContext context, Config config) {
 		super.activate(context, config.id(), config.alias(), config.enabled());
 		this.apply(config);
 		this.resetCalculationState();
@@ -171,7 +171,7 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 	}
 
 	@Modified
-	protected void modified(ComponentContext context, Config config) {
+	protected synchronized void modified(ComponentContext context, Config config) {
 		super.modified(context, config.id(), config.alias(), config.enabled());
 		this.apply(config);
 		this.resetCalculationState();
@@ -876,7 +876,8 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 				baselineEstimator ? aggregateProvenance(this.calculatedStringSoc, cells, true)
 						: legacyProvenance("LEGACY_AGGREGATE", this.calculatedStringSoc, "Legacy string SoC aggregate"),
 				baselineEstimator ? aggregateProvenance(this.calculatedStringSoh, cells, false)
-						: legacyProvenance("LEGACY_AGGREGATE", this.calculatedStringSoh, "Legacy string SoH aggregate"));
+						: legacyProvenance("LEGACY_AGGREGATE", this.calculatedStringSoh, "Legacy string SoH aggregate"),
+				this.config.configVersionId() > 0 ? this.config.configVersionId() : null);
 
 		// This is the only publication point. Readers see the previous complete
 		// generation or this complete generation, never the local work in progress.

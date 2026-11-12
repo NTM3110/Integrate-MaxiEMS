@@ -31,7 +31,7 @@ public final class MeasurementSampleStore {
 			"ambient_temperature_c", "max_cell_temperature_c", "average_cell_temperature_c", "battery_soc_pct",
 			"remaining_discharge_hours", "battery_soh_average_pct", "minimum_cell_soh_pct", "min_voltage_cell_index",
 			"max_voltage_cell_index", "max_resistance_cell_index", "max_temperature_cell_index",
-			"minimum_soh_cell_index", "valid_cell_count");
+			"minimum_soh_cell_index", "valid_cell_count", "config_version_id");
 	private static final String INSERT = "INSERT INTO bms.measurement_sample (" + String.join(",", HEADER_COLUMNS)
 			+ ") VALUES (" + String.join(",", Collections.nCopies(HEADER_COLUMNS.size(), "?")) + ") RETURNING id";
 
@@ -123,7 +123,7 @@ public final class MeasurementSampleStore {
 						row.getString("current_quality"), row.getString("current_direction"), row.getLong("mapping_version"),
 						row.getString("quality_code"), row.getString("current_warning"), row.getString("string_warning"),
 						row.getString("soc_method"), row.getString("soh_method"), doubleValue(row, "raw_current_a"),
-						doubleValue(row, "domain_current_a"), row.getBoolean("stale"));
+						doubleValue(row, "domain_current_a"), row.getBoolean("stale"), longValue(row, "config_version_id"));
 				values = new Values(doubleValue(row, "battery_voltage_v"), doubleValue(row, "midpoint_voltage_v"),
 						doubleValue(row, "battery_current_a"), doubleValue(row, "battery_power_w"),
 						doubleValue(row, "float_current_a"), doubleValue(row, "min_cell_voltage_v"),
@@ -170,7 +170,7 @@ public final class MeasurementSampleStore {
 				values.maxCellTemperatureC(), values.averageCellTemperatureC(), values.batterySocPct(),
 				values.remainingDischargeHours(), values.batterySohAveragePct(), values.minimumCellSohPct(),
 				values.minVoltageCellIndex(), values.maxVoltageCellIndex(), values.maxResistanceCellIndex(),
-				values.maxTemperatureCellIndex(), values.minimumSohCellIndex(), values.validCellCount());
+				values.maxTemperatureCellIndex(), values.minimumSohCellIndex(), values.validCellCount(), context.configVersionId());
 	}
 
 	private static void bind(PreparedStatement statement, List<Object> values) throws SQLException {

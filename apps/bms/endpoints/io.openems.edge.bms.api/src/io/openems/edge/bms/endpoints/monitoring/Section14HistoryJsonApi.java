@@ -29,7 +29,7 @@ public final class Section14HistoryJsonApi implements JsonApi {
 			var result=new JsonObject();var values=new JsonArray();page.records().forEach(row->values.add(row(row)));result.add("records",values);result.addProperty("nextCursor",page.nextCursor());
 			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(),result);});
 		builder.handleRequest(GET,call->{var p=call.getRequest().getParams();authorize(p);long id=positiveLong(p,"recordId");var detail=this.history.get(id);
-			var result=new JsonObject();result.add("record",row(detail.record()));result.add("cells",GSON.toJsonTree(detail.cells()));return new GenericJsonrpcResponseSuccess(call.getRequest().getId(),result);});
+			var result=new JsonObject();result.add("record",row(detail.record()));result.add("cells",GSON.toJsonTree(detail.cells()));result.add("usedConfig",GSON.toJsonTree(detail.usedConfig()));return new GenericJsonrpcResponseSuccess(call.getRequest().getId(),result);});
 		builder.handleRequest(EXPORT,call->{var p=call.getRequest().getParams();authorize(p);var page=this.history.list(filter(p));
 			var result=new JsonObject();result.addProperty("filename","section14-measurements.csv");result.addProperty("contentType","text/csv");result.addProperty("content",csv(page));result.addProperty("nextCursor",page.nextCursor());
 			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(),result);});

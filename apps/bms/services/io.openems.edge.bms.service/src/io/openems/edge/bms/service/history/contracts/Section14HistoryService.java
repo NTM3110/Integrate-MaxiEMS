@@ -3,6 +3,7 @@ package io.openems.edge.bms.service.history.contracts;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import io.openems.edge.bms.service.history.model.Section14Selection.Reason;
 import io.openems.edge.bms.service.measurement.model.CanonicalMeasurement;
 
@@ -26,7 +27,16 @@ public interface Section14HistoryService {
 		public Row {reasons=List.copyOf(reasons);}
 	}
 	record Page(List<Row> records,String nextCursor) { public Page {records=List.copyOf(records);} }
-	record Detail(Row record,List<CanonicalMeasurement.Cell> cells) {public Detail{cells=List.copyOf(cells);}}
+	record Detail(Row record, List<CanonicalMeasurement.Cell> cells, Map<String, Object> usedConfig) {
+		public Detail(Row record, List<CanonicalMeasurement.Cell> cells) {
+			this(record, cells, Map.of());
+		}
+
+		public Detail {
+			cells = List.copyOf(cells);
+			usedConfig = Map.copyOf(usedConfig);
+		}
+	}
 	Page list(Filter filter) throws SQLException;
 	Detail get(long id) throws SQLException;
 }

@@ -16,7 +16,20 @@ public record CalibrationMeasurement(UUID snapshotGeneration, long snapshotSeque
 		DischargeCurrentDirection currentDirection, long mappingVersion, Double stringSocPct, Double stringSohPct,
 		Double stringVoltageV, Double midpointVoltageV,
 		Double averageVoltageV, Double averageTemperatureC, Double averageResistanceUohm,
+		Map<Integer, Cell> cells, String stringWarning, String socMethod, String sohMethod, Long configVersionId) {
+
+	public CalibrationMeasurement(UUID snapshotGeneration, long snapshotSequence, long capturedAt,
+		int configuredCellCount, Double ambientTemperatureC, Double rawCurrentA, Double domainCurrentA,
+		Long currentMeasuredAt, BmsCalculationSnapshot.CurrentQuality currentQuality, String currentWarning,
+		DischargeCurrentDirection currentDirection, long mappingVersion, Double stringSocPct, Double stringSohPct,
+		Double stringVoltageV, Double midpointVoltageV,
+		Double averageVoltageV, Double averageTemperatureC, Double averageResistanceUohm,
 		Map<Integer, Cell> cells, String stringWarning, String socMethod, String sohMethod) {
+		this(snapshotGeneration, snapshotSequence, capturedAt, configuredCellCount, ambientTemperatureC, rawCurrentA,
+			domainCurrentA, currentMeasuredAt, currentQuality, currentWarning, currentDirection, mappingVersion,
+			stringSocPct, stringSohPct, stringVoltageV, midpointVoltageV, averageVoltageV, averageTemperatureC,
+			averageResistanceUohm, cells, stringWarning, socMethod, sohMethod, null);
+	}
 
 	public CalibrationMeasurement {
 		cells = Collections.unmodifiableMap(new LinkedHashMap<>(Objects.requireNonNull(cells, "cells")));
@@ -49,7 +62,7 @@ public record CalibrationMeasurement(UUID snapshotGeneration, long snapshotSeque
 				configuration.currentDirection(), configuration.mappingVersion(), snapshot.stringSoc(), snapshot.stringSoh(),
 				snapshot.stringVoltage(), snapshot.midpointVoltage(),
 				snapshot.averageVoltage(), snapshot.averageTemperature(),
-				snapshot.averageResistance(), cells, snapshot.stringWarning(),snapshot.socEstimator()==null?null:snapshot.socEstimator().method(),snapshot.sohEstimator()==null?null:snapshot.sohEstimator().method());
+				snapshot.averageResistance(), cells, snapshot.stringWarning(),snapshot.socEstimator()==null?null:snapshot.socEstimator().method(),snapshot.sohEstimator()==null?null:snapshot.sohEstimator().method(), snapshot.configVersionId());
 	}
 
 	public record Cell(int cellId, Double voltageV, Double temperatureC, Integer internalResistanceUohm,

@@ -150,6 +150,14 @@ final class FeatureSchemaMigration {
 				)
 				""");
 			io.openems.edge.bms.service.measurement.implement.persistence.MeasurementSchemaMigration.migrate(connection);
+			execute(statement, """
+				DO $$ BEGIN
+					ALTER TABLE bms.measurement_sample ADD CONSTRAINT measurement_config_owner_fk
+					FOREIGN KEY (string_id, config_version_id)
+					REFERENCES bms.battery_string_config_version (string_id, id);
+				EXCEPTION WHEN duplicate_object THEN NULL;
+				END $$
+				""");
 			migrateCalibrationEvents(statement);
 			migrateMonitoringAlarms(statement);
 			migrateMonitoringPublication(statement);

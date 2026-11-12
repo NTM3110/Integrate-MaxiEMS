@@ -45,7 +45,16 @@ public record CanonicalMeasurement(UUID stringId, Source source, Context context
 	public record Context(int configuredCellCount, Long currentMeasuredAt, String currentQuality,
 			String currentDirection, long mappingVersion, String qualityCode, String currentWarning,
 			String stringWarning, String socMethod, String sohMethod, Double rawCurrentA,
+			Double domainCurrentA, boolean stale, Long configVersionId) {
+
+		public Context(int configuredCellCount, Long currentMeasuredAt, String currentQuality,
+			String currentDirection, long mappingVersion, String qualityCode, String currentWarning,
+			String stringWarning, String socMethod, String sohMethod, Double rawCurrentA,
 			Double domainCurrentA, boolean stale) {
+			this(configuredCellCount, currentMeasuredAt, currentQuality, currentDirection, mappingVersion, qualityCode,
+				currentWarning, stringWarning, socMethod, sohMethod, rawCurrentA, domainCurrentA,
+				stale, null);
+		}
 		public Context {
 			if (configuredCellCount < 0 || mappingVersion < 0) {
 				throw new IllegalArgumentException("Negative measurement configuration");

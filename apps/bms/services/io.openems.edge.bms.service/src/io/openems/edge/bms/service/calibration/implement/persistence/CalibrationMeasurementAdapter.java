@@ -24,7 +24,7 @@ final class CalibrationMeasurementAdapter {
 		return new CanonicalMeasurement(stringId,new CanonicalMeasurement.Source(measurement.snapshotGeneration(),measurement.snapshotSequence(),Instant.ofEpochMilli(measurement.capturedAt())),
 				new CanonicalMeasurement.Context(measurement.configuredCellCount(),measurement.currentMeasuredAt(),measurement.currentQuality()==null?null:measurement.currentQuality().name(),
 						measurement.currentDirection().name(),measurement.mappingVersion(),quality,measurement.currentWarning(),measurement.stringWarning(),
-						derivedEstimates?measurement.socMethod():null,derivedEstimates?measurement.sohMethod():null,measurement.rawCurrentA(),measurement.domainCurrentA(),"STALE".equals(quality)),
+						derivedEstimates?measurement.socMethod():null,derivedEstimates?measurement.sohMethod():null,measurement.rawCurrentA(),measurement.domainCurrentA(),"STALE".equals(quality), measurement.configVersionId()),
 				values(measurement,cells,derivedEstimates),cells);
 	}
 
@@ -67,7 +67,7 @@ final class CalibrationMeasurementAdapter {
 
 	private static CanonicalMeasurement.Context unavailableContext(CanonicalMeasurement.Context value,String warning,String sohMethod) {
 		return new CanonicalMeasurement.Context(value.configuredCellCount(),value.currentMeasuredAt(),value.currentQuality(),value.currentDirection(),value.mappingVersion(),"PARTIAL",
-				value.currentWarning(),value.stringWarning()==null?warning:value.stringWarning()+"; "+warning,value.socMethod(),sohMethod,value.rawCurrentA(),value.domainCurrentA(),value.stale());
+				value.currentWarning(),value.stringWarning()==null?warning:value.stringWarning()+"; "+warning,value.socMethod(),sohMethod,value.rawCurrentA(),value.domainCurrentA(),value.stale(),value.configVersionId());
 	}
 	private static CanonicalMeasurement.Values withSoh(CanonicalMeasurement.Values v,Double mean,Double minimum,Integer minimumCell) {
 		return new CanonicalMeasurement.Values(v.batteryVoltageV(),v.midpointVoltageV(),v.batteryCurrentA(),v.batteryPowerW(),v.floatCurrentA(),v.minCellVoltageV(),v.maxCellVoltageV(),

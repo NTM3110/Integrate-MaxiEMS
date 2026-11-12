@@ -115,7 +115,8 @@ public final class CalibrationRuntimeRepository {
 		new Field("averageTemperatureC","average_temperature_c",Kind.NUMERIC),
 		new Field("averageResistanceUohm","average_resistance_uohm",Kind.NUMERIC),
 		new Field("stringWarning","string_warning",Kind.TEXT),
-		new Field("socMethod","soc_method",Kind.TEXT),new Field("sohMethod","soh_method",Kind.TEXT)
+		new Field("socMethod","soc_method",Kind.TEXT),new Field("sohMethod","soh_method",Kind.TEXT),
+		new Field("configVersionId","config_version_id",Kind.BIGINT)
 	};
 	private static final Field[] TARGETS={
 		new Field("averageCellTemperatureC","average_cell_temperature_c",Kind.NUMERIC),
@@ -210,6 +211,7 @@ public final class CalibrationRuntimeRepository {
 			}
 			sql.execute("CREATE TABLE IF NOT EXISTS bms.calibration_runtime_measurement(runtime_id BIGINT PRIMARY KEY REFERENCES bms.calibration_runtime(id) ON DELETE CASCADE,"+CalibrationTypedFields.definitions(MEASUREMENT)+")");
 			sql.execute("ALTER TABLE bms.calibration_runtime_measurement ADD COLUMN IF NOT EXISTS soc_method TEXT,ADD COLUMN IF NOT EXISTS soh_method TEXT");
+			sql.execute("ALTER TABLE bms.calibration_runtime_measurement ADD COLUMN IF NOT EXISTS config_version_id BIGINT");
 			sql.execute("CREATE OR REPLACE FUNCTION bms.calibration_runtime_measurement_json(owner_runtime_id BIGINT) RETURNS jsonb LANGUAGE sql STABLE AS $$ SELECT "+CalibrationTypedFields.projection(MEASUREMENT,"c")+" FROM bms.calibration_runtime_measurement c WHERE c.runtime_id=owner_runtime_id $$");
 			sql.execute("CREATE OR REPLACE FUNCTION bms.calibration_runtime_targets_json(owner_runtime_id BIGINT) RETURNS jsonb LANGUAGE sql STABLE AS $$ SELECT "+CalibrationTypedFields.projection(prefixed(TARGETS,"target_"),"c")+" FROM bms.calibration_runtime c WHERE c.id=owner_runtime_id AND c.targets_present $$");
 			sql.execute("CREATE OR REPLACE FUNCTION bms.calibration_runtime_endpoint_json(owner_runtime_id BIGINT) RETURNS jsonb LANGUAGE sql STABLE AS $$ SELECT "+CalibrationTypedFields.projection(prefixed(ENDPOINT,"endpoint_"),"c")+" FROM bms.calibration_discharge_checkpoint c WHERE c.runtime_id=owner_runtime_id AND c.endpoint_present $$");

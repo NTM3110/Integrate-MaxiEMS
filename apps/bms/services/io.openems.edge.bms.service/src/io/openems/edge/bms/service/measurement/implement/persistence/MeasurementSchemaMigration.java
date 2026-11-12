@@ -61,6 +61,8 @@ public final class MeasurementSchemaMigration {
 		cells.append(')');
 		try (var statement = connection.createStatement()) {
 			statement.execute(header.toString());
+			statement.execute("ALTER TABLE bms.measurement_sample ADD COLUMN IF NOT EXISTS config_version_id BIGINT");
+
 			statement.execute(cells.toString());
 			statement.execute("""
 					CREATE INDEX IF NOT EXISTS measurement_sample_source_idx

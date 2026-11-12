@@ -2,7 +2,9 @@ package io.openems.edge.bms.service.persistence.implement;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -110,6 +112,26 @@ public final class StringConfigVersionStore {
 			statement.setObject(1, actor);
 			statement.setObject(2, stringId);
 			statement.executeUpdate();
+		}
+	}
+
+	public static Map<String, Object> settingsUsed(Connection connection, UUID stringId, Long configVersionId)
+			throws SQLException {
+		if (configVersionId == null) return Map.of();
+		try (var query = connection.prepareStatement("SELECT " + String.join(", ", FIELDS)
+				+ " FROM bms.battery_string_config_version WHERE string_id=? AND id=?")) {
+			query.setObject(1, stringId);
+			query.setLong(2, configVersionId);
+			try (var row = query.executeQuery()) {
+				var settings = new LinkedHashMap<String, Object>();
+				if (row.next()) {
+					for (var field : FIELDS) {
+						var value = row.getObject(field);
+						if (value != null) settings.put(field, value);
+					}
+				}
+				return settings;
+			}
 		}
 	}
 

@@ -186,6 +186,9 @@ public class BmsStringLifecycle {
 			if (!propertiesMatch(primary.getProperties(), expected)) {
 				var merged = copyProperties(primary.getProperties());
 				putAll(merged, expected);
+				if (CALCULATOR_FACTORY.equals(entry.getValue().factoryPid())) {
+					merged.remove("configVersionId");
+				}
 				updates.add(new ConfigurationMutation(primary, merged));
 			}
 			for (var configuration : matches) {
@@ -370,6 +373,10 @@ public class BmsStringLifecycle {
 	 * an existing correct configuration is not written again.
 	 */
 	public synchronized void reconcileCalculator(Definition definition) throws Exception {
+		this.reconcileCalculator(definition, null);
+	}
+
+	public synchronized void reconcileCalculator(Definition definition, Long version) throws Exception {
 		var calculatorId = "ctrlBmsHuasuCalc-" + definition.id();
 		var calculatorFilter = "(&(" + ConfigurationAdmin.SERVICE_FACTORYPID + "=" + CALCULATOR_FACTORY + ")(id="
 				+ calculatorId + "))";
@@ -387,6 +394,7 @@ public class BmsStringLifecycle {
 		var expected = calculatorProperties(definition);
 		expected.put("dischargeCurrentDirection", direction);
 		expected.put("estimatorMode", estimatorMode);
+		if (version != null) expected.put("configVersionId", version);
 		if (calculators.length == 0) {
 			var calculator = this.configurationAdmin.createFactoryConfiguration(CALCULATOR_FACTORY, "?");
 			calculator.update(expected);
@@ -395,6 +403,7 @@ public class BmsStringLifecycle {
 			if (!calculatorMatches(primary.getProperties(), expected)) {
 				var merged = copyProperties(primary.getProperties());
 				putAll(merged, expected);
+				if (version == null) merged.remove("configVersionId");
 				primary.update(merged);
 			}
 			// Duplicate configurations with the same component ID cannot be activated
