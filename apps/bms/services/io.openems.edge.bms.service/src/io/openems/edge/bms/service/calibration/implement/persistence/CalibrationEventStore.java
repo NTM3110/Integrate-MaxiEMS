@@ -1245,6 +1245,7 @@ public class CalibrationEventStore {
 		}
 
 		var write = new SampleWrite(measurement, evaluation, "VALID", null, now);
+		CalibrationRuntimeRepository.save(connection, expected, write, null);
 		var reasons = List.of(CalibrationStageEvaluation.PersistenceReason.FINAL_SNAPSHOT);
 		long sample = Math.abs(insertSample(connection, expected, write, reasons));
 		insertSampleReasons(connection, sample, reasons, List.of());
