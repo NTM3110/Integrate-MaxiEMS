@@ -55,10 +55,10 @@ public class BmsModbusServerJsonApiTest {
 		assertEquals("/dev/ttyS7", port.get("portName").getAsString());
 		assertTrue(port.get("selected").getAsBoolean());
 		var map = json.getAsJsonObject("registerMap");
-		assertEquals(6, map.get("version").getAsInt());
+		assertEquals(7, map.get("version").getAsInt());
 		assertEquals(4, map.get("functionCode").getAsInt());
 		assertEquals(1000, map.get("stringStride").getAsInt());
-		assertEquals(36, map.get("registersPerString").getAsInt());
+		assertEquals(998, map.get("registersPerString").getAsInt());
 		assertEquals(35, map.get("alarmActiveRelativeAddress").getAsInt());
 		assertEquals(36, map.get("alarmValidityRelativeAddress").getAsInt());
 		assertEquals("0x80000000", map.get("unavailableS32").getAsString());

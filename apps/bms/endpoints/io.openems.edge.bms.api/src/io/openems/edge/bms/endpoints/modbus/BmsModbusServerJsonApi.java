@@ -98,6 +98,13 @@ public class BmsModbusServerJsonApi implements JsonApi {
 		map.addProperty("maxStringId", BmsMonitoringModbusMap.MAX_STRING_INDEX);
 		map.addProperty("registersPerString", BmsMonitoringModbusMap.LAST_RELATIVE_ADDRESS);
 		map.addProperty("unavailableS32", "0x80000000");
+		map.addProperty("stringSiStateRelativeAddress", BmsMonitoringModbusMap.STRING_SI_STATE_ADDRESS);
+		map.addProperty("stringSiValidityRelativeAddress", BmsMonitoringModbusMap.STRING_SI_VALIDITY_ADDRESS);
+		map.addProperty("configuredCellCountRelativeAddress", BmsMonitoringModbusMap.CONFIGURED_CELL_COUNT_ADDRESS);
+		map.addProperty("firstCellRelativeAddress", BmsMonitoringModbusMap.FIRST_CELL_ADDRESS);
+		map.addProperty("registersPerCell", BmsMonitoringModbusMap.REGISTERS_PER_CELL);
+		map.addProperty("maxCellCount", BmsMonitoringModbusMap.MAX_CELL_COUNT);
+
 		map.addProperty("alarmActiveRelativeAddress", BmsMonitoringModbusMap.ALARM_ACTIVE_MASK_ADDRESS);
 		map.addProperty("alarmValidityRelativeAddress", BmsMonitoringModbusMap.ALARM_VALIDITY_MASK_ADDRESS);
 		var measurements = new JsonArray();

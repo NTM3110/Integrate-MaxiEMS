@@ -51,7 +51,7 @@ public class BmsModbusProcessImage implements ProcessImage {
 			}
 			// Capture one immutable provider frame for the complete FC4 request.
 			var frame = frames.get(stringIndex);
-			var registers = BmsMonitoringModbusMap.registers(frame);
+			var registers = BmsMonitoringModbusMap.registers(frame, firstAddress, lastAddress);
 			for (var i = 0; i < count; i++) {
 				var value = registers.get(firstAddress + i);
 				if (value == null) throw new IllegalArgumentException("Unsupported BMS monitoring address "

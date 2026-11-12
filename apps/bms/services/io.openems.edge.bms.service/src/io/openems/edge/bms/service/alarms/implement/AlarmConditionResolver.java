@@ -19,6 +19,11 @@ public final class AlarmConditionResolver {
 	private AlarmConditionResolver() {
 	}
 
+	/** Evaluates the current frame without applying a stored alarm's hysteresis. */
+	public static Observation instantaneous(BmsMonitoringSnapshot frame, Alarm alarm, int cellIndex) {
+		return resolve(frame, alarm, cellIndex, null, false, null).observation();
+	}
+
 	public static Result resolve(BmsMonitoringSnapshot frame, Alarm alarm, Integer cellIndex,
 			Double previousThreshold, boolean raised, AlarmLifecyclePolicy.Rule rule) {
 		/*
