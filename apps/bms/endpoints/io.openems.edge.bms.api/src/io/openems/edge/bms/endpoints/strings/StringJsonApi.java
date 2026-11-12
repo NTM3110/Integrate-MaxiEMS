@@ -47,8 +47,7 @@ public class StringJsonApi implements JsonApi {
 		builder.handleRequest(UPDATE, call -> {
 			var params = call.getRequest().getParams();
 			var principal = this.authorize(params, PlatformRole.BMS_OPERATOR);
-			var version = params.has("expectedConfigVersionId") && !params.get("expectedConfigVersionId").isJsonNull()
-					? params.get("expectedConfigVersionId").getAsLong() : null;
+			var version = expectedConfigVersion(params);
 			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(),
 					detail(this.strings.update(updateRequest(params), version, principal.id())));
 		});
@@ -90,6 +89,21 @@ public class StringJsonApi implements JsonApi {
 				.orElseThrow(() -> new SecurityException("Session is invalid or expired"));
 		if (!principal.hasRole(role)) throw new SecurityException("Insufficient role for BMS operation");
 		return principal;
+	}
+
+	private static Long expectedConfigVersion(JsonObject params) {
+		var version = params.get("expectedConfigVersionId");
+		if (version == null || version.isJsonNull()) {
+			return null;
+		}
+		try {
+			if (version.isJsonPrimitive() && version.getAsString().matches("[1-9][0-9]*")) {
+				return Long.parseLong(version.getAsString());
+			}
+		} catch (NumberFormatException e) {
+			throw new IllegalArgumentException("expectedConfigVersionId is outside the supported range", e);
+		}
+		throw new IllegalArgumentException("expectedConfigVersionId must be a positive whole number");
 	}
 
 	private static Definition createRequest(JsonObject params) {

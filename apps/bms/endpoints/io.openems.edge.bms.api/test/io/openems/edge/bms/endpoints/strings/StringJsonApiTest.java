@@ -44,6 +44,29 @@ import io.openems.edge.common.jsonapi.JsonApiBuilder;
 public class StringJsonApiTest {
 
 	@Test
+	public void configurationVersionRoundTripsWithoutLosingPrecisionAndUsesTheAuthenticatedActor() throws Exception {
+		var operations = new Operations();
+		operations.version = 9_007_199_254_740_993L;
+		var routes = new JsonApiBuilder();
+		api(Set.of(PlatformRole.PLATFORM_ADMIN), operations).buildJsonApiRoutes(routes);
+		var list = call(routes, StringJsonApi.LIST, tokenParams());
+		var row = list.getAsJsonObject("result").getAsJsonArray("strings").get(0).getAsJsonObject();
+		assertTrue(row.get("configVersionId").getAsJsonPrimitive().isString());
+		assertEquals("9007199254740993", row.get("configVersionId").getAsString());
+
+		var update = mutationParams(true);
+		update.addProperty("expectedConfigVersionId", row.get("configVersionId").getAsString());
+		update.addProperty("actor", UUID.randomUUID().toString());
+		assertTrue(call(routes, StringJsonApi.UPDATE, update).has("result"));
+		assertEquals(operations.version, operations.expectedVersion);
+		assertEquals(Authentication.USER_ID, operations.actor);
+
+		update.addProperty("expectedConfigVersionId", "1.5");
+		assertErrorContains(call(routes, StringJsonApi.UPDATE, update), "positive whole number");
+		assertEquals(1, operations.updates);
+	}
+
+	@Test
 	public void voltageToleranceInputsRoundTripAndOldUpdatePreservesCustomTolerances() throws Exception {
 		var operations = new Operations();
 		var api = api(Set.of(PlatformRole.PLATFORM_ADMIN), operations);
@@ -306,6 +329,19 @@ public class StringJsonApiTest {
 		private Definition lastUpdate;
 		private Definition lastCreate;
 		private Definition listed = definition();
+		private Long version;
+		private Long expectedVersion;
+		private UUID actor;
+
+		@Override public List<VersionedDefinition> listVersioned() {
+			return List.of(new VersionedDefinition(this.listed, this.version));
+		}
+
+		@Override public Detail update(Definition request, Long expectedVersion, UUID actor) {
+			this.expectedVersion = expectedVersion;
+			this.actor = actor;
+			return this.update(request);
+		}
 
 		@Override public Detail create(Definition request) { this.creates++; this.lastCreate = request; return detail(); }
 		@Override public Detail update(Definition request) { this.updates++; this.lastUpdate = request; return detail(); }
@@ -320,13 +356,14 @@ public class StringJsonApiTest {
 	}
 
 	private static final class Authentication implements PlatformAuthenticationService {
+		private static final UUID USER_ID = UUID.fromString("3b04f795-d3b0-499b-8329-4e5728c828d3");
 		private final Set<PlatformRole> roles;
 		private Authentication(Set<PlatformRole> roles) { this.roles = roles; }
 		@Override public Optional<Login> authenticate(String username, char[] password) { return Optional.empty(); }
 		@Override public boolean isAvailable() { return true; }
 		@Override public Optional<AuthenticatedPrincipal> authenticateToken(String token) {
 			return this.roles == null ? Optional.empty()
-					: Optional.of(new AuthenticatedPrincipal(UUID.randomUUID(), "user", "BMS User", this.roles));
+					: Optional.of(new AuthenticatedPrincipal(USER_ID, "user", "BMS User", this.roles));
 		}
 		@Override public boolean logout(String token) { return false; }
 		@Override public boolean changePassword(AuthenticatedPrincipal principal, char[] oldPassword, char[] newPassword) { return false; }
