@@ -464,12 +464,13 @@ public class CalibrationJsonApiTest {
 				1.65, 198.4, 23.0, 1.014, 201.2, null, null, 99.2, 251.35, 266.75,
 				Instant.parse("2026-08-13T10:00:01Z"),
 				List.of(new CellSample(73, 1.849, 26.0, 1450, 0.8, "VOLTAGE_ESTIMATE", 91.8,
-						"RESISTANCE_ESTIMATE", "VALID", null)));
+						"RESISTANCE_ESTIMATE", "VALID", null)), java.util.Map.of("rated_resistance_uohm", 550));
 		var json = CalibrationJsonApi.sample(sample);
 		assertEquals(generation.toString(), json.get("snapshotGeneration").getAsString());
 		assertEquals(17, json.get("calibrationProcessId").getAsLong());
 		assertEquals(2, json.get("processAttemptNumber").getAsInt());
 		assertEquals(412, json.get("snapshotSequence").getAsLong());
+		assertEquals(550, json.getAsJsonObject("usedConfig").get("rated_resistance_uohm").getAsInt());
 		assertEquals(-19.8, json.get("rawCurrentA").getAsDouble());
 		assertEquals(19.8, json.get("domainCurrentA").getAsDouble());
 		assertEquals("NEGATIVE", json.get("currentDirection").getAsString());

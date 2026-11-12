@@ -16,6 +16,7 @@ import java.util.UUID;
 import org.osgi.service.component.annotations.Component;
 import org.osgi.service.component.annotations.Reference;
 
+import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonNull;
@@ -664,6 +665,7 @@ public class CalibrationJsonApi implements JsonApi {
 		var cells = new JsonArray();
 		value.cells().forEach(cell -> cells.add(cell(cell)));
 		json.add("cells", cells);
+		json.add("usedConfig", new Gson().toJsonTree(value.usedConfig()));
 		return json;
 	}
 

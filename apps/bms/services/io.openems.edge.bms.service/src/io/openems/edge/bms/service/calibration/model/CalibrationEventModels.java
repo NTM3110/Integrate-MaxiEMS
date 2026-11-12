@@ -2,6 +2,7 @@ package io.openems.edge.bms.service.calibration.model;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import com.google.gson.JsonElement;
@@ -249,9 +250,10 @@ public final class CalibrationEventModels {
 			Double deltaSeconds, Double deltaAh, Double rawUsedAh, Double representativeDischargeTemperatureC,
 			Double temperatureFactorKc,
 			Double correctedUsedAh, Double socPct, String socMethod, Double dodPct, Double floatTargetVoltageV,
-			Double boostTargetVoltageV, Instant createdAt, List<CellSample> cells) {
+			Double boostTargetVoltageV, Instant createdAt, List<CellSample> cells, Map<String, Object> usedConfig) {
 		public Sample {
 			cells = List.copyOf(cells);
+			usedConfig = Map.copyOf(usedConfig);
 		}
 	}
 

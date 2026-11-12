@@ -271,6 +271,27 @@ public class CalibrationSchemaPostgresTest {
 			var store=store();var migrated=store.get(existingEventId);
 			assertEquals("Operator Name",migrated.event().createdByName());assertEquals(1,migrated.stages().size());
 			var samples=store.samples(existingEventId);assertEquals(1,samples.size());assertEquals(1,samples.get(0).cells().size());
+			assertTrue(samples.get(0).usedConfig().isEmpty());
+			StringConfigVersionStore.captureCurrent(connection, stringId);
+			try (var link = connection.prepareStatement("""
+					UPDATE bms.measurement_sample
+					SET config_version_id=(SELECT current_config_version_id FROM bms.bms_string WHERE id=?)
+					WHERE id=(SELECT measurement_sample_id FROM bms.calibration_sample WHERE id=?)
+					""")) {
+				link.setObject(1, stringId);
+				link.setLong(2, samples.get(0).id());
+				assertEquals(1, link.executeUpdate());
+			}
+			var saved = store.samples(existingEventId).get(0).usedConfig();
+			assertFalse(saved.isEmpty());
+			try (var update = connection.prepareStatement(
+					"UPDATE bms.bms_string SET rated_resistance_uohm=9000 WHERE id=?")) {
+				update.setObject(1, stringId);
+				assertEquals(1, update.executeUpdate());
+			}
+			StringConfigVersionStore.captureCurrent(connection, stringId);
+			assertEquals(saved, store.samples(existingEventId).get(0).usedConfig());
+
 			var history=store.history(existingEventId);assertEquals(1,history.transitions().size());assertEquals(1,history.evidence().size());
 			assertEquals("Operator Name",history.evidence().get(0).actorName());
 		}

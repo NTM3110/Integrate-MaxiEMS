@@ -33,9 +33,11 @@ import java.sql.Types;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -91,6 +93,7 @@ import io.openems.edge.bms.service.calibration.model.CalibrationEventModels.Stag
 import io.openems.edge.bms.service.calibration.model.CalibrationEventModels.StageState;
 import io.openems.edge.bms.service.calibration.model.CalibrationEventModels.WorkerEvent;
 import io.openems.edge.bms.service.persistence.implement.BmsDatabase;
+import io.openems.edge.bms.service.persistence.implement.StringConfigVersionStore;
 
 /** One JDBC transaction owner for the complete calibration aggregate. */
 @Component(name = "io.openems.edge.bms.platform.calibration.CalibrationEventStore", service = CalibrationEventStore.class)
@@ -214,19 +217,27 @@ public class CalibrationEventStore {
 		try (var connection = this.database.getConnection()) {
 			loadDetail(connection, eventId, false);
 			var samples = new ArrayList<Sample>();
+			var configByVersion = new HashMap<Long, Map<String, Object>>();
 			try (var query = connection.prepareStatement("""
 					SELECT id,calibration_event_id,calibration_stage_id,calibration_process_id,process_attempt_number,snapshot_generation,snapshot_sequence,measurement_time,
 					persistence_reason,quality,blocker_reason,raw_current_a,domain_current_a,current_direction,mapping_version,
 					current_measured_at,current_quality,string_voltage_v,midpoint_voltage_v,average_voltage_v,ambient_temperature_c,
 					average_cell_temperature_c,delta_seconds,delta_ah,raw_used_ah,representative_discharge_temperature_c,
 					temperature_factor_kc,corrected_used_ah,
-					soc_pct,soc_method,dod_pct,float_target_voltage_v,boost_target_voltage_v,created_at
-				FROM bms.calibration_evidence_sample WHERE calibration_event_id=? ORDER BY measurement_time,id
+					soc_pct,soc_method,dod_pct,float_target_voltage_v,boost_target_voltage_v,created_at,string_id,
+					(SELECT m.config_version_id FROM bms.measurement_sample m WHERE m.id=e.measurement_sample_id)
+				FROM bms.calibration_evidence_sample e WHERE calibration_event_id=? ORDER BY measurement_time,id
 				""")) {
 				query.setLong(1, eventId);
 				try (var result = query.executeQuery()) {
 					while (result.next()) {
 						long sampleId = result.getLong(1);
+						var versionId = result.getObject(36, Long.class);
+						if (versionId != null && !configByVersion.containsKey(versionId)) {
+							configByVersion.put(versionId, StringConfigVersionStore.settingsUsed(
+									connection, result.getObject(35, UUID.class), versionId));
+						}
+						var usedConfig = versionId == null ? Map.<String, Object>of() : configByVersion.get(versionId);
 							samples.add(new Sample(sampleId, result.getLong(2), result.getLong(3),
 									result.getObject(4, Long.class), result.getObject(5, Integer.class), result.getObject(6, UUID.class),
 									result.getLong(7), instant(result.getTimestamp(8)), result.getString(9), result.getString(10),
@@ -236,7 +247,7 @@ public class CalibrationEventStore {
 									number(result, 23), number(result, 24), number(result, 25), number(result, 26),
 									number(result, 27), number(result, 28), number(result, 29), result.getString(30),
 									number(result, 31), number(result, 32), number(result, 33), instant(result.getTimestamp(34)),
-								cells(connection, sampleId)));
+								cells(connection, sampleId), usedConfig));
 					}
 				}
 			}
