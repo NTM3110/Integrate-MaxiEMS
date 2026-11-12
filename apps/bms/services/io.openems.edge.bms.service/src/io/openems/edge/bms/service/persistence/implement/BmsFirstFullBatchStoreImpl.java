@@ -26,9 +26,14 @@ public class BmsFirstFullBatchStoreImpl implements BmsFirstFullBatchStore {
 		try (var connection = this.database.getConnection()) {
 			connection.setAutoCommit(false);
 			try {
+				var r3 = this.database.usesR3Schema();
 				var expected = new TreeSet<String>();
 				try (var query = connection.prepareStatement(
-						"SELECT string_key, cell_count FROM bms.bms_string WHERE bridge_id = ? FOR SHARE")) {
+						r3 ? """
+						SELECT s.string_key, v.cell_count FROM bms.battery_string s
+						JOIN bms.battery_string_config_version v ON (v.string_id,v.id)=(s.id,s.current_config_version_id)
+						WHERE s.config_present AND v.bridge_id=? FOR SHARE OF s
+						""" : "SELECT string_key, cell_count FROM bms.bms_string WHERE bridge_id = ? FOR SHARE")) {
 					query.setString(1, bridgeId);
 					try (var rows = query.executeQuery()) {
 						while (rows.next()) {
@@ -43,6 +48,11 @@ public class BmsFirstFullBatchStoreImpl implements BmsFirstFullBatchStore {
 				if (expected.isEmpty() || !batch.outcomes().keySet().equals(expected)) {
 					connection.rollback();
 					return false;
+				}
+				if (r3) {
+					saveR3(connection, bridgeId, batch, expected);
+					connection.commit();
+					return true;
 				}
 				try (var statement = connection.prepareStatement("""
 						INSERT INTO bms.first_full_acquisition_batch
@@ -69,4 +79,30 @@ public class BmsFirstFullBatchStoreImpl implements BmsFirstFullBatchStore {
 			return false;
 		}
 	}
+	private static void saveR3(java.sql.Connection connection, String bridgeId, CompletedBatch batch,
+			TreeSet<String> expected) throws java.sql.SQLException {
+		var generation = UUID.fromString(batch.generation());
+		var sources = connection.createArrayOf("text", expected.toArray(String[]::new));
+		try (var statement = connection.prepareStatement("""
+				INSERT INTO bms.bridge_checkpoint
+				    (bridge_id,startup_epoch,source_set_revision,generation,batch_id,completed_at,source_ids)
+				VALUES (?, ?, 1, ?, ?, ?, ?)
+				ON CONFLICT (bridge_id) DO UPDATE SET startup_epoch=excluded.startup_epoch,
+				    generation=excluded.generation, batch_id=excluded.batch_id, completed_at=excluded.completed_at,
+				    source_set_revision=bms.bridge_checkpoint.source_set_revision +
+				        CASE WHEN bms.bridge_checkpoint.source_ids IS DISTINCT FROM excluded.source_ids THEN 1 ELSE 0 END,
+				    source_ids=excluded.source_ids
+				""")) {
+			statement.setString(1, bridgeId);
+			statement.setObject(2, generation);
+			statement.setObject(3, generation);
+			statement.setLong(4, batch.batchId());
+			statement.setTimestamp(5, new Timestamp(batch.completedAt()));
+			statement.setArray(6, sources);
+			statement.executeUpdate();
+		} finally {
+			sources.free();
+		}
+	}
+
 }

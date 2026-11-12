@@ -14,4 +14,8 @@ public interface BmsDatabase {
 	Connection getConnection() throws SQLException;
 
 	boolean isAvailable();
+
+	default boolean usesR3Schema() {
+		return false;
+	}
 }

@@ -35,10 +35,13 @@ public class BmsDatabaseImpl implements BmsDatabase {
 	private volatile PostgresConnection legacyConnection;
 	private volatile PostgresConnection activeConnection;
 	private volatile boolean available;
+	private volatile boolean r3;
 
 	@Activate
 	@Modified
 	protected synchronized void activate(Config config) {
+		this.available = false;
+		this.r3 = false;
 		this.closeLegacyConnection();
 		this.activeConnection = null;
 		try {
@@ -48,11 +51,15 @@ public class BmsDatabaseImpl implements BmsDatabase {
 				this.legacyConnection = this.connectionFactory.create(legacySettings(config));
 				this.activeConnection = this.legacyConnection;
 			}
-			BmsSchema.migrate(this);
-			// Keep feature tables in the same startup path as the base schema. This
-			// avoids relying on a second OSGi component activation after PostgreSQL
-			// has already become available.
-			FeatureSchemaMigration.migrate(this);
+			if (config.r3Schema()) {
+				try (var connection = this.getConnection()) {
+					SchemaContractGuard.requireR3(connection);
+				}
+				this.r3 = true;
+			} else {
+				BmsSchema.migrate(this);
+				FeatureSchemaMigration.migrate(this);
+			}
 			this.available = true;
 			this.log.info("MaxiEMS BMS PostgreSQL schemas are ready.");
 		} catch (Exception e) {
@@ -66,6 +73,7 @@ public class BmsDatabaseImpl implements BmsDatabase {
 	@Deactivate
 	protected synchronized void deactivate() {
 		this.available = false;
+		this.r3 = false;
 		this.activeConnection = null;
 		this.closeLegacyConnection();
 	}
@@ -82,6 +90,11 @@ public class BmsDatabaseImpl implements BmsDatabase {
 	@Override
 	public boolean isAvailable() {
 		return this.available;
+	}
+
+	@Override
+	public boolean usesR3Schema() {
+		return this.r3;
 	}
 
 	static PostgresConnectionSettings legacySettings(Config config) {

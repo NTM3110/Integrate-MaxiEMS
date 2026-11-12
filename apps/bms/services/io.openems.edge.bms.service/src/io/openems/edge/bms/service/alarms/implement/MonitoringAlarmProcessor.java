@@ -85,18 +85,20 @@ public class MonitoringAlarmProcessor implements MonitoringAlarmService {
 	@Override
 	public List<AlarmOccurrence> list(String stringKey, boolean includeCleared, int offset, int limit)
 			throws SQLException {
-		return new MonitoringAlarmStore(this.database).list(stringKey, includeCleared, offset, limit);
+		return this.listWithCheckpoint(stringKey, includeCleared, offset, limit).alarms();
 	}
 
 	@Override
 	public AlarmListResult listWithCheckpoint(String stringKey, boolean includeCleared, int offset, int limit)
 			throws SQLException {
-		return new MonitoringAlarmStore(this.database).listWithCheckpoint(stringKey, includeCleared, offset, limit);
+		return this.listWithCheckpoint(stringKey, includeCleared, offset, limit, AlarmFilter.none());
 	}
 
     @Override public AlarmListResult listWithCheckpoint(String key, boolean cleared, int offset, int limit,
             AlarmFilter filter) throws SQLException {
-        return new MonitoringAlarmStore(this.database).listWithCheckpoint(key, cleared, offset, limit, filter);
+        var store = new MonitoringAlarmStore(this.database);
+		return this.database.usesR3Schema() ? store.listR3(key, cleared, offset, limit, filter)
+				: store.listWithCheckpoint(key, cleared, offset, limit, filter);
     }
 	@Override
 	public AcknowledgeResult acknowledge(long occurrenceId, String actor,

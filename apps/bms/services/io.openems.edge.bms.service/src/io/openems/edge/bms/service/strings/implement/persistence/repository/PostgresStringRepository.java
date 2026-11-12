@@ -26,6 +26,9 @@ public class PostgresStringRepository implements StringRepository {
 
 	@Override
 	public List<Definition> list() throws SQLException {
+		if (this.database.usesR3Schema()) {
+			return new R3StringRepository(this.database).list();
+		}
 		try (var connection = this.database.getConnection();
 				var statement = connection.prepareStatement("""
 					SELECT s.* FROM bms.bms_string s
@@ -41,6 +44,9 @@ public class PostgresStringRepository implements StringRepository {
 
 	@Override
 	public Optional<Definition> findByIndex(int stringIndex) throws SQLException {
+		if (this.database.usesR3Schema()) {
+			return new R3StringRepository(this.database).findByIndex(stringIndex);
+		}
 		try (var connection = this.database.getConnection();
 				var statement = connection.prepareStatement("""
 					SELECT s.* FROM bms.bms_string s WHERE s.config_present AND s.string_index = ?
@@ -59,6 +65,9 @@ public class PostgresStringRepository implements StringRepository {
 	@Override
 	public Definition synchronize(io.openems.edge.bms.service.strings.model.BmsStringModels.Definition source,
 			Long expectedVersion, UUID actor) throws SQLException {
+		if (this.database.usesR3Schema()) {
+			return new R3StringRepository(this.database).synchronize(source, expectedVersion, actor);
+		}
 		var key = source.id();
 		try (var connection = this.database.getConnection()) {
 			connection.setAutoCommit(false);
@@ -108,6 +117,9 @@ public class PostgresStringRepository implements StringRepository {
 
 	@Override
 	public Long currentConfigVersion(int stringIndex) throws SQLException {
+		if (this.database.usesR3Schema()) {
+			return new R3StringRepository(this.database).currentConfigVersion(stringIndex);
+		}
 		try (var connection = this.database.getConnection()) {
 			return configVersion(connection, stringIndex);
 		}
@@ -126,6 +138,10 @@ public class PostgresStringRepository implements StringRepository {
 
 	@Override
 	public void delete(Definition definition) throws SQLException {
+		if (this.database.usesR3Schema()) {
+			new R3StringRepository(this.database).delete(definition);
+			return;
+		}
 		try (var connection = this.database.getConnection(); var statement = connection.prepareStatement("""
 				UPDATE bms.bms_string SET config_present = false, string_index = NULL, bridge_id = NULL, updated_at = now()
 				WHERE id = ?

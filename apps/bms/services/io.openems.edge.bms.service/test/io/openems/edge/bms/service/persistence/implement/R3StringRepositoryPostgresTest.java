@@ -19,7 +19,11 @@ import org.junit.Assume;
 import org.junit.Test;
 import org.postgresql.ds.PGSimpleDataSource;
 
+import io.openems.edge.bms.bridge.modbus.api.BmsModbusBatchBridge.CompletedBatch;
+import io.openems.edge.bms.bridge.modbus.api.BmsModbusBatchBridge.Outcome;
 import io.openems.edge.bms.service.alarms.implement.persistence.MonitoringAlarmStore;
+import io.openems.edge.bms.service.auth.implement.platform.PlatformAuthenticationServiceImpl;
+import io.openems.edge.bms.service.auth.model.PlatformRole;
 import io.openems.edge.bms.service.monitoring.contracts.MonitoringAlarmService.AlarmFilter;
 import io.openems.edge.bms.service.history.contracts.Section14HistoryService.Filter;
 import io.openems.edge.bms.service.history.implement.persistence.R3HistoryReader;
@@ -30,11 +34,12 @@ import io.openems.edge.bms.service.monitoring.model.ActiveCalibrationContext;
 import io.openems.edge.bms.service.monitoring.model.BmsCurrentDirectionMapping;
 import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot;
 import io.openems.edge.bms.service.history.implement.persistence.R3HistoryStore;
+import io.openems.edge.bms.service.history.implement.persistence.OperatingHistoryRetentionStore;
 import io.openems.edge.bms.service.history.model.Section14Selection.Code;
 import io.openems.edge.bms.service.history.model.Section14Selection.Reason;
 import io.openems.edge.bms.service.measurement.implement.persistence.MeasurementSampleStore;
 import io.openems.edge.bms.service.measurement.implement.persistence.MeasurementSampleStore.R3Context;
-import io.openems.edge.bms.service.strings.implement.persistence.repository.R3StringRepository;
+import io.openems.edge.bms.service.strings.implement.persistence.repository.PostgresStringRepository;
 import io.openems.edge.bms.service.strings.model.BmsStringModels.Definition;
 
 public class R3StringRepositoryPostgresTest {
@@ -64,8 +69,19 @@ public class R3StringRepositoryPostgresTest {
 			public boolean isAvailable() {
 				return true;
 			}
+
+			@Override
+			public boolean usesR3Schema() {
+				return true;
+			}
 		};
-		var store = new R3StringRepository(database);
+		try (var connection = source.getConnection()) {
+			SchemaContractGuard.requireR3(connection);
+		}
+		var store = new PostgresStringRepository();
+		var repositoryDatabase = PostgresStringRepository.class.getDeclaredField("database");
+		repositoryDatabase.setAccessible(true);
+		repositoryDatabase.set(store, database);
 		assertEquals("55000", assertThrows(SQLException.class, () -> FeatureSchemaMigration.migrate(database))
 				.getSQLState());
 		var initial = store.synchronize(definition(500));
@@ -179,6 +195,53 @@ public class R3StringRepositoryPostgresTest {
 		assertEquals(List.of(at15, started), checkpointRows.stream().map(row -> row.measuredAt()).toList());
 		assertEquals(at15, checkpointRows.getFirst().reasons().getFirst().dueAt());
 
+		try (var connection = source.getConnection(); var statement = connection.createStatement()) {
+			statement.execute("""
+					INSERT INTO bms.calibration_event (string_id, event_type, status, event_version, measurement_revision,
+					    created_at, string_key_at_create, cell_count, rated_capacity_ah, capacity_reference_ah,
+					    cutoff_cell_v, float_cell_v, boost_cell_v, float_temp_coefficient_mv, boost_temp_coefficient_mv,
+					    current_direction, mapping_version, deadband_a, initial_float_limit_a, periodic_float_limit_a,
+					    float_overcurrent_reference_a, charge_current_limit_a, sample_interval_s, freshness_s,
+					    voltage_floor_policy, float_stable_minutes, float_tolerance_string_v, float_current_min_a,
+					    float_current_max_a, safety_floor_cell_v)
+					SELECT id,'INITIAL_BASELINE','ACTIVE',1,0,now(),string_key,24,100,100,1.8,2.25,2.35,0,0,
+					    'POSITIVE',1,.2,1,1,1,10,1,60,'CELL_MINIMUM',10,1,0,1,1.7 FROM bms.battery_string;
+					INSERT INTO bms.calibration_step (step_kind,event_id,step_type,step_order)
+					SELECT 'STAGE',id,'DISCHARGE',1 FROM bms.calibration_event;
+					INSERT INTO bms.calibration_run (step_id,attempt_number,state,execution_epoch,included_in_report)
+					SELECT id,1,'ACTIVE',1,false FROM bms.calibration_step;
+					INSERT INTO bms.measurement_use (measurement_id, selected_at, purpose)
+					SELECT id, measured_at, 'HISTORY' FROM bms.measurement WHERE id=3;
+					INSERT INTO bms.measurement_reason (use_id, ordinal, reason_code)
+					SELECT id, 1, 'PERIODIC_30M' FROM bms.measurement_use WHERE measurement_id=3;
+					INSERT INTO bms.measurement_use (measurement_id, run_id, selected_at, purpose)
+					SELECT 3, id, now(), 'CALIBRATION' FROM bms.calibration_run;
+					""");
+		}
+		var retention = new OperatingHistoryRetentionStore(database);
+		assertEquals(1, retention.countExpired(started));
+		assertEquals(1, retention.deleteExpired(started));
+		assertEquals(0, retention.deleteExpired(started));
+		assertThrows(IllegalArgumentException.class, () -> history.get(1));
+		assertEquals(2, history.get(2).record().reasons().size());
+		assertEquals(3, history.get(3).record().id());
+
+		var batchStore = new BmsFirstFullBatchStoreImpl();
+		var batchDatabase = BmsFirstFullBatchStoreImpl.class.getDeclaredField("database");
+		batchDatabase.setAccessible(true);
+		batchDatabase.set(batchStore, database);
+		var outcomes = IntStream.rangeClosed(1, 24).boxed().collect(Collectors.toMap(
+				cell -> "bmsHuasuTa-str1-cell" + cell, cell -> Outcome.SUCCESS));
+		assertFalse(batchStore.save("bridge0", new CompletedBatch(generation.toString(), 1, 0, 1000, outcomes)));
+		outcomes.put("bmsHuasuTc-str1", Outcome.SUCCESS);
+		assertTrue(batchStore.save("bridge0", new CompletedBatch(generation.toString(), 2, 0, 2000, outcomes)));
+		try (var connection = source.getConnection(); var statement = connection.createStatement();
+				var row = statement.executeQuery("SELECT batch_id, cardinality(source_ids) FROM bms.bridge_checkpoint")) {
+			assertTrue(row.next());
+			assertEquals(2, row.getLong(1));
+			assertEquals(25, row.getInt(2));
+		}
+
 		store.delete(updated);
 		assertFalse(store.findByIndex(1).isPresent());
 		assertTrue(store.list().isEmpty());
@@ -195,6 +258,28 @@ public class R3StringRepositoryPostgresTest {
 			assertEquals(3, rows.getInt(3));
 			assertEquals(29, rows.getInt(4));
 		}
+
+		var auth = new PlatformAuthenticationServiceImpl();
+		var field = PlatformAuthenticationServiceImpl.class.getDeclaredField("database");
+		field.setAccessible(true);
+		field.set(auth, database);
+		var bootstrap = PlatformAuthenticationServiceImpl.class.getDeclaredMethod("bootstrapAdministrator",
+				String.class, String.class, char[].class);
+		bootstrap.setAccessible(true);
+		var fixturePassword = UUID.randomUUID().toString();
+		assertEquals(true, bootstrap.invoke(auth, "r3-test-admin", "R3 test", fixturePassword.toCharArray()));
+		assertEquals(false, bootstrap.invoke(auth, "r3-test-extra", "R3 extra", fixturePassword.toCharArray()));
+		assertTrue(auth.authenticate("r3-test-admin", "invalid".toCharArray()).isEmpty());
+		var login = auth.authenticate("r3-test-admin", fixturePassword.toCharArray()).orElseThrow();
+		assertTrue(auth.authenticateToken(login.token()).orElseThrow().hasRole(PlatformRole.PLATFORM_ADMIN));
+		assertTrue(auth.logout(login.token()));
+		assertTrue(auth.authenticateToken(login.token()).isEmpty());
+		var secondLogin = auth.authenticate("r3-test-admin", fixturePassword.toCharArray()).orElseThrow();
+		try (var connection = source.getConnection(); var statement = connection.createStatement()) {
+			statement.executeUpdate("UPDATE bms.account SET credential_epoch=credential_epoch+1");
+		}
+		assertTrue(auth.authenticateToken(secondLogin.token()).isEmpty());
+
 	}
 
 	private static BmsMonitoringSnapshot frame(UUID generation, long sequence, Instant at, long configVersion) {

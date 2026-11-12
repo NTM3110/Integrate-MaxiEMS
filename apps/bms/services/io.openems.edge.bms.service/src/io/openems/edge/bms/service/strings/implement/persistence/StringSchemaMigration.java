@@ -17,6 +17,9 @@ public class StringSchemaMigration {
 
 	@Activate
 	protected void activate() throws SQLException {
+		if (this.database.usesR3Schema()) {
+			return;
+		}
 		if (!this.database.isAvailable()) return;
 		try (var connection = this.database.getConnection(); var statement = connection.createStatement()) {
 			statement.execute("ALTER TABLE bms.bms_string ADD COLUMN IF NOT EXISTS string_index INTEGER");

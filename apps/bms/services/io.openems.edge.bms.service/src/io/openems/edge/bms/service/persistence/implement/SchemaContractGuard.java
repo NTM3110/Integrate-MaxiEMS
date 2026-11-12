@@ -20,6 +20,19 @@ final class SchemaContractGuard {
 		}
 	}
 
+	static void requireR3(Connection connection) throws SQLException {
+		try (var query = connection.prepareStatement("""
+				SELECT installed_schema_version,
+				    (SELECT count(*) FROM pg_tables WHERE schemaname='bms'),
+				    to_regclass('bms.schema_version') IS NULL
+				FROM bms.site WHERE id=1
+				"""); var result = query.executeQuery()) {
+			if (!result.next() || result.getInt(1) != 3 || result.getInt(2) != 29 || !result.getBoolean(3)) {
+				throw new SQLException("Expected pre-provisioned BMS R3 schema version 3 with 29 tables", "55000");
+			}
+		}
+	}
+
 	static void requireSupportedVersion(Connection connection) throws SQLException {
 		try(var query=connection.prepareStatement("SELECT max(version) FROM bms.schema_version");var row=query.executeQuery()) {
 			if(row.next() && row.getInt(1)>14)throw new SQLException("Installed BMS schema is newer than this backend; refusing downgrade","55000");

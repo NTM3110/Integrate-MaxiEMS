@@ -18,6 +18,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import io.openems.edge.bms.service.history.contracts.Section14HistoryService;
 import io.openems.edge.bms.service.history.implement.persistence.Section14Store;
+import io.openems.edge.bms.service.history.implement.persistence.R3HistoryCheckpointStore;
+import io.openems.edge.bms.service.history.implement.persistence.R3HistoryReader;
 import io.openems.edge.bms.service.monitoring.contracts.BmsMonitoringSnapshotProvider;
 import io.openems.edge.bms.service.persistence.implement.BmsDatabase;
 
@@ -52,12 +54,20 @@ public final class Section14HistoryWriter implements Section14HistoryService {
 	@Deactivate protected void deactivate(){if(this.executor!=null)this.executor.shutdownNow();}
 	private void poll(){
 		if(!this.database.isAvailable())return;
-		var store=new Section14Store(this.database);
+		var r3 = this.database.usesR3Schema();
 		for(var provider:this.providers)try{
 			var frame=provider.latestFrame();if(frame==null||!provider.stringKey().equals(frame.stringKey()))continue;
-			store.persist(frame,provider.currentDeadbandA(),provider.snapshotFreshnessSeconds(),Instant.now(),this.fastMinutes,this.fastLimitMinutes);
+			if (r3) {
+				new R3HistoryCheckpointStore(this.database).persist(frame, provider.currentDeadbandA(),
+						provider.snapshotFreshnessSeconds(), Instant.now(), this.fastMinutes, this.fastLimitMinutes);
+			} else {
+				new Section14Store(this.database).persist(frame, provider.currentDeadbandA(),
+						provider.snapshotFreshnessSeconds(), Instant.now(), this.fastMinutes, this.fastLimitMinutes);
+			}
 		}catch(Exception error){LOG.warn("Section14 persistence unavailable for [{}]",provider.stringKey(),error);}
 	}
-	@Override public Page list(Filter filter)throws SQLException{return new Section14Store(this.database).list(filter);}
-	@Override public Detail get(long id)throws SQLException{return new Section14Store(this.database).get(id);}
+	@Override public Page list(Filter filter)throws SQLException{return this.database.usesR3Schema()
+			? new R3HistoryReader(this.database).list(filter) : new Section14Store(this.database).list(filter);}
+	@Override public Detail get(long id)throws SQLException{return this.database.usesR3Schema()
+			? new R3HistoryReader(this.database).get(id) : new Section14Store(this.database).get(id);}
 }

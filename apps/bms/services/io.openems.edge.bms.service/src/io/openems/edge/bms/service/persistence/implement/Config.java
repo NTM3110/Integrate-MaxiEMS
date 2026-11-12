@@ -24,4 +24,7 @@ import org.osgi.service.metatype.annotations.ObjectClassDefinition;
 
 	@AttributeDefinition(name = "Connection pool size")
 	int connectionPoolSize() default 5;
+
+	@AttributeDefinition(name = "Use pre-provisioned R3 PostgreSQL schema")
+	boolean r3Schema() default false;
 }

@@ -76,7 +76,10 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 			return Optional.empty();
 		}
 		try (var connection = this.database.getConnection();
-				var statement = connection.prepareStatement("""
+				var statement = connection.prepareStatement(isR3(connection) ? """
+						SELECT id,username,display_name,password_hash,salt,enabled
+						FROM bms.account WHERE username=? AND algorithm='PBKDF2_SHA256_600000' FOR SHARE
+						""" : """
 						SELECT id,username,display_name,password_hash,salt,enabled
 						FROM bms.auth_user WHERE username=? FOR SHARE
 						""")) {
@@ -129,24 +132,35 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 			return Optional.empty();
 		}
 		var tokenHash = sha256(token);
-		try (var connection = this.database.getConnection();
-				var statement = connection.prepareStatement("""
-						SELECT u.id, u.username, u.display_name FROM bms.auth_session s
-						JOIN bms.auth_user u ON u.id = s.user_id
-						WHERE s.token_hash = ? AND s.revoked_at IS NULL AND u.enabled = TRUE
-						""")) {
-			statement.setBytes(1, tokenHash);
-			try (var result = statement.executeQuery()) {
-				if (!result.next()) {
-					return Optional.empty();
+		try (var connection = this.database.getConnection()) {
+			var r3 = isR3(connection);
+			try (var statement = connection.prepareStatement(r3 ? """
+					UPDATE bms.account_session s SET last_used_at=now()
+					FROM bms.account u WHERE u.id=s.account_id AND s.token_hash=?
+					    AND s.revoked_at IS NULL AND u.enabled AND s.credential_epoch=u.credential_epoch
+					    AND (s.expires_at IS NULL OR s.expires_at>now())
+					RETURNING u.id, u.username, u.display_name
+					""" : """
+					SELECT u.id, u.username, u.display_name FROM bms.auth_session s
+					JOIN bms.auth_user u ON u.id = s.user_id
+					WHERE s.token_hash = ? AND s.revoked_at IS NULL AND u.enabled = TRUE
+					""")) {
+				statement.setBytes(1, tokenHash);
+				try (var result = statement.executeQuery()) {
+					if (!result.next()) {
+						return Optional.empty();
+					}
+					var id = result.getObject("id", UUID.class);
+					if (!r3) {
+						try (var update = connection.prepareStatement(
+								"UPDATE bms.auth_session SET last_used_at = now() WHERE token_hash = ?")) {
+							update.setBytes(1, tokenHash);
+							update.executeUpdate();
+						}
+					}
+					return Optional.of(new AuthenticatedPrincipal(id, result.getString("username"),
+							result.getString("display_name"), this.roles(connection, id)));
 				}
-				var id = result.getObject("id", UUID.class);
-				try (var update = connection.prepareStatement("UPDATE bms.auth_session SET last_used_at = now() WHERE token_hash = ?")) {
-					update.setBytes(1, tokenHash);
-					update.executeUpdate();
-				}
-				return Optional.of(new AuthenticatedPrincipal(id, result.getString("username"),
-						result.getString("display_name"), this.roles(connection, id)));
 			}
 		} catch (SQLException e) {
 			this.log.warn("Platform session validation failed", e);
@@ -163,7 +177,9 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 		}
 		var tokenHash = sha256(token);
 		try (var connection = this.database.getConnection();
-				var statement = connection.prepareStatement("UPDATE bms.auth_session SET revoked_at = now() WHERE token_hash = ? AND revoked_at IS NULL")) {
+				var statement = connection.prepareStatement(isR3(connection)
+						? "UPDATE bms.account_session SET revoked_at=now() WHERE token_hash=? AND revoked_at IS NULL"
+						: "UPDATE bms.auth_session SET revoked_at=now() WHERE token_hash=? AND revoked_at IS NULL")) {
 			statement.setBytes(1, tokenHash);
 			return statement.executeUpdate() == 1;
 		} catch (SQLException e) {
@@ -254,9 +270,14 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 				|| (enforceMinimumPasswordLength && password.length < this.minimumPasswordLength)) {
 			return false;
 		}
-		try (var connection = this.database.getConnection(); var count = connection.createStatement().executeQuery("SELECT count(*) FROM bms.auth_user")) {
-			if (!count.next() || count.getLong(1) != 0) {
-				return false;
+		try (var connection = this.database.getConnection()) {
+			if (isR3(connection)) {
+				return this.createR3Administrator(connection, username, name, password);
+			}
+			try (var query = connection.createStatement(); var count = query.executeQuery("SELECT count(*) FROM bms.auth_user")) {
+				if (!count.next() || count.getLong(1) != 0) {
+					return false;
+				}
 			}
 			var id = UUID.randomUUID();
 			var salt = newSalt();
@@ -275,6 +296,40 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 			return false;
 		} finally {
 			Arrays.fill(password, '\0');
+		}
+	}
+
+	private boolean createR3Administrator(java.sql.Connection connection, String username, String name,
+			char[] password) throws SQLException {
+		connection.setAutoCommit(false);
+		try (var lock = connection.createStatement()) {
+			lock.execute("LOCK TABLE bms.account IN SHARE ROW EXCLUSIVE MODE");
+		}
+		var salt = newSalt();
+		var credential = hash(password, salt);
+		try (var insert = connection.prepareStatement("""
+				INSERT INTO bms.account (id,username,credential_epoch,display_name,enabled,bms_role,password_hash,
+				    salt,algorithm,changed_at,row_epoch)
+				SELECT ?,?,1,?,true,'PLATFORM_ADMIN',?,?,'PBKDF2_SHA256_600000',now(),1
+				WHERE NOT EXISTS (SELECT 1 FROM bms.account)
+				""")) {
+			insert.setObject(1, UUID.randomUUID());
+			insert.setString(2, username.trim());
+			insert.setString(3, name.trim());
+			insert.setBytes(4, credential);
+			insert.setBytes(5, salt);
+			var created = insert.executeUpdate() == 1;
+			if (created) {
+				this.audit(connection, null, "ACCOUNT_BOOTSTRAPPED", null);
+			}
+			connection.commit();
+			return created;
+		} catch (SQLException | RuntimeException e) {
+			connection.rollback();
+			throw e;
+		} finally {
+			Arrays.fill(salt, (byte) 0);
+			Arrays.fill(credential, (byte) 0);
 		}
 	}
 
@@ -328,7 +383,9 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 
 	private boolean hasUsers() {
 		if (!this.database.isAvailable()) return false;
-		try (var connection = this.database.getConnection(); var result = connection.createStatement().executeQuery("SELECT 1 FROM bms.auth_user LIMIT 1")) {
+		try (var connection = this.database.getConnection(); var query = connection.createStatement();
+				var result = query.executeQuery(isR3(connection)
+						? "SELECT 1 FROM bms.account LIMIT 1" : "SELECT 1 FROM bms.auth_user LIMIT 1")) {
 			return result.next();
 		} catch (SQLException e) {
 			this.log.warn("Unable to check for existing platform users", e);
@@ -494,7 +551,8 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 
 	private Set<PlatformRole> roles(java.sql.Connection connection, UUID userId) throws SQLException {
 		var roles = EnumSet.noneOf(PlatformRole.class);
-		try (var statement = connection.prepareStatement("SELECT role FROM bms.auth_user_role WHERE user_id = ?")) {
+		try (var statement = connection.prepareStatement(isR3(connection)
+				? "SELECT bms_role FROM bms.account WHERE id=?" : "SELECT role FROM bms.auth_user_role WHERE user_id=?")) {
 			statement.setObject(1, userId);
 			try (var result = statement.executeQuery()) {
 				while (result.next()) {
@@ -507,14 +565,57 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 
 	private void createSession(java.sql.Connection connection, UUID userId, String token, Instant expiresAt) throws SQLException {
 		var hash = sha256(token);
-		try (var statement = connection.prepareStatement("INSERT INTO bms.auth_session(token_hash, user_id, expires_at) VALUES (?, ?, ?)")) {
-			statement.setBytes(1, hash); statement.setObject(2, userId); statement.setTimestamp(3, Timestamp.from(expiresAt)); statement.executeUpdate();
-		} finally { Arrays.fill(hash, (byte) 0); }
+		try {
+			if (isR3(connection)) {
+				try (var statement = connection.prepareStatement("""
+						INSERT INTO bms.account_session (id, token_hash, account_id, credential_epoch, issued_at, last_used_at)
+						SELECT ?, ?, id, credential_epoch, now(), now() FROM bms.account WHERE id=?
+						""")) {
+					statement.setObject(1, UUID.randomUUID());
+					statement.setBytes(2, hash);
+					statement.setObject(3, userId);
+					statement.executeUpdate();
+				}
+			} else {
+				try (var statement = connection.prepareStatement(
+						"INSERT INTO bms.auth_session(token_hash, user_id, expires_at) VALUES (?, ?, ?)")) {
+					statement.setBytes(1, hash);
+					statement.setObject(2, userId);
+					statement.setTimestamp(3, Timestamp.from(expiresAt));
+					statement.executeUpdate();
+				}
+			}
+		} finally {
+			Arrays.fill(hash, (byte) 0);
+		}
 	}
 
 	private void audit(java.sql.Connection connection, UUID userId, String event, String detail) throws SQLException {
+		if (isR3(connection)) {
+			try (var statement = connection.prepareStatement("""
+					INSERT INTO bms.audit_action (recorded_at, actor_kind, actor_account_id, actor_name_at_action,
+					    actor_role_at_action, command_code, outcome)
+					SELECT now(), CASE WHEN a.id IS NULL THEN 'SYSTEM' ELSE 'ACCOUNT' END, a.id,
+					    COALESCE(a.display_name,'BMS'), a.bms_role, ?, ?
+					FROM (VALUES (CAST(? AS uuid))) candidate(id) LEFT JOIN bms.account a ON a.id=candidate.id
+					""")) {
+				statement.setString(1, event);
+				statement.setString(2, event.endsWith("_FAILED") ? "FAILURE" : "SUCCESS");
+				statement.setObject(3, userId);
+				statement.executeUpdate();
+			}
+			return;
+		}
 		try (var statement = connection.prepareStatement("INSERT INTO bms.auth_audit(user_id, event_type, detail) VALUES (?, ?, ?)")) {
 			statement.setObject(1, userId); statement.setString(2, event); statement.setString(3, detail); statement.executeUpdate();
+		}
+	}
+
+	private static boolean isR3(java.sql.Connection connection) throws SQLException {
+		try (var query = connection.prepareStatement("SELECT to_regclass('bms.account_session') IS NOT NULL");
+				var result = query.executeQuery()) {
+			result.next();
+			return result.getBoolean(1);
 		}
 	}
 

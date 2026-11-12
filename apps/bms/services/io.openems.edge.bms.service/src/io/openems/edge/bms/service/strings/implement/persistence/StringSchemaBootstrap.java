@@ -23,6 +23,9 @@ public class StringSchemaBootstrap {
 
 	@Activate
 	protected void activate() throws SQLException {
+		if (this.database.usesR3Schema()) {
+			return;
+		}
 		if (!this.database.isAvailable()) {
 			return;
 		}
