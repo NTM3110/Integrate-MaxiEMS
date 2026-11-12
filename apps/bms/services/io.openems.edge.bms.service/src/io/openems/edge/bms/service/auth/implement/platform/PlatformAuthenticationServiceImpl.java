@@ -2,17 +2,21 @@ package io.openems.edge.bms.service.auth.implement.platform;
 
 import io.openems.edge.bms.service.auth.model.AuthenticatedPrincipal;
 import io.openems.edge.bms.service.auth.contracts.PlatformAuthenticationService;
+import io.openems.edge.bms.service.auth.contracts.PlatformAccountAdminService;
 import io.openems.edge.bms.service.auth.model.PlatformRole;
 
 import java.nio.charset.StandardCharsets;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.security.MessageDigest;
+import java.sql.Connection;
 import java.sql.Timestamp;
 import java.security.SecureRandom;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Base64;
 import java.util.EnumSet;
 import java.util.Optional;
@@ -34,9 +38,9 @@ import com.google.gson.JsonParser;
 
 import io.openems.edge.bms.service.persistence.implement.BmsDatabase;
 
-@Component(name = "io.openems.edge.bms.platform.auth.PlatformAuthenticationServiceImpl", service = PlatformAuthenticationService.class, immediate = true)
+@Component(name = "io.openems.edge.bms.platform.auth.PlatformAuthenticationServiceImpl", service = { PlatformAuthenticationService.class, PlatformAccountAdminService.class }, immediate = true)
 @Designate(ocd = Config.class)
-public class PlatformAuthenticationServiceImpl implements PlatformAuthenticationService {
+public class PlatformAuthenticationServiceImpl implements PlatformAuthenticationService, PlatformAccountAdminService {
 
 	private static final int SALT_BYTES = 16;
 	private static final int HASH_BYTES = 32;
@@ -72,11 +76,16 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 			return Optional.empty();
 		}
 		try (var connection = this.database.getConnection();
-				var statement = connection.prepareStatement("SELECT id, username, display_name, password_hash, salt, enabled FROM bms.auth_user WHERE username = ?")) {
+				var statement = connection.prepareStatement("""
+						SELECT id,username,display_name,password_hash,salt,enabled
+						FROM bms.auth_user WHERE username=? FOR SHARE
+						""")) {
+			connection.setAutoCommit(false);
 			statement.setString(1, username.trim());
 			try (var result = statement.executeQuery()) {
 				if (!result.next() || !result.getBoolean("enabled")) {
 					this.audit(connection, null, "LOGIN_FAILED", username);
+					connection.commit();
 					return Optional.empty();
 				}
 				var expected = result.getBytes("password_hash");
@@ -84,10 +93,12 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 				try {
 					if (!MessageDigest.isEqual(expected, actual)) {
 						this.audit(connection, result.getObject("id", UUID.class), "LOGIN_FAILED", username);
+						connection.commit();
 						return Optional.empty();
 					}
 				} finally {
 					Arrays.fill(actual, (byte) 0);
+					Arrays.fill(expected, (byte) 0);
 				}
 
 				var principal = new AuthenticatedPrincipal(result.getObject("id", UUID.class), result.getString("username"),
@@ -96,6 +107,7 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 				var expiresAt = NON_EXPIRING_STORAGE_DATE;
 				this.createSession(connection, principal.id(), token, expiresAt);
 				this.audit(connection, principal.id(), "LOGIN_SUCCEEDED", null);
+				connection.commit();
 				return Optional.of(new Login(token, principal, null));
 			}
 		} catch (SQLException e) {
@@ -322,6 +334,162 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 			this.log.warn("Unable to check for existing platform users", e);
 			return true;
 		}
+	}
+
+	@Override
+	public List<Account> listAccounts(AuthenticatedPrincipal actor) throws SQLException {
+		requireAdministrator(actor);
+		try (var connection = this.database.getConnection(); var query = connection.prepareStatement(
+				"SELECT id,username,display_name,enabled FROM bms.auth_user ORDER BY username");
+				var result = query.executeQuery()) {
+			var accounts = new ArrayList<Account>();
+			while (result.next()) {
+				var id = result.getObject(1, UUID.class);
+				accounts.add(new Account(id, result.getString(2), result.getString(3), result.getBoolean(4),
+						this.roles(connection, id)));
+			}
+			return List.copyOf(accounts);
+		}
+	}
+
+	@Override
+	public Account createAccount(AuthenticatedPrincipal actor, String username, String name, char[] password,
+			Set<PlatformRole> roles) throws SQLException {
+		try {
+			requireAdministrator(actor);
+			validateRoles(roles);
+			if (username.isBlank() || username.length() > 128 || name.isBlank() || name.length() > 160) {
+				throw new IllegalArgumentException("Enter a username and name within the allowed lengths");
+			}
+			if (password.length < this.minimumPasswordLength) {
+				throw new IllegalArgumentException("The password is shorter than the device minimum");
+			}
+			var id = UUID.randomUUID();
+			var salt = newSalt();
+			var hashed = hash(password, salt);
+			try (var connection = this.database.getConnection()) {
+				connection.setAutoCommit(false);
+				try (var insert = connection.prepareStatement("""
+						INSERT INTO bms.auth_user(id,username,display_name,password_hash,salt) VALUES (?,?,?,?,?)
+						""")) {
+					insert.setObject(1, id);
+					insert.setString(2, username);
+					insert.setString(3, name);
+					insert.setBytes(4, hashed);
+					insert.setBytes(5, salt);
+					insert.executeUpdate();
+					saveRoles(connection, id, roles);
+					this.audit(connection, actor.id(), "ACCOUNT_CREATED", id + " roles=" + roleList(roles));
+					connection.commit();
+					return new Account(id, username, name, true, roles);
+				} catch (SQLException | RuntimeException error) {
+					connection.rollback();
+					if (error instanceof SQLException sql && "23505".equals(sql.getSQLState())) {
+						throw new IllegalArgumentException("This username already exists", sql);
+					}
+					throw error;
+				}
+			} finally {
+				Arrays.fill(hashed, (byte) 0);
+				Arrays.fill(salt, (byte) 0);
+			}
+		} finally {
+			Arrays.fill(password, '\0');
+		}
+	}
+
+	@Override
+	public Account updateAccount(AuthenticatedPrincipal actor, UUID id, boolean enabled, Set<PlatformRole> roles)
+			throws SQLException {
+		requireAdministrator(actor);
+		validateRoles(roles);
+		try (var connection = this.database.getConnection()) {
+			connection.setAutoCommit(false);
+			try {
+				// Serialize admin availability checks with account updates.
+				try (var lock = connection.createStatement()) {
+					lock.execute("LOCK TABLE bms.auth_user IN SHARE ROW EXCLUSIVE MODE");
+				}
+				var before = account(connection, id);
+				if (before.enabled() && before.roles().contains(PlatformRole.PLATFORM_ADMIN)
+						&& (!enabled || !roles.contains(PlatformRole.PLATFORM_ADMIN))) {
+					requireAnotherAdministrator(connection, id);
+				}
+				if (enabled == before.enabled() && roles.equals(before.roles())) {
+					connection.commit();
+					return before;
+				}
+				try (var update = connection.prepareStatement("UPDATE bms.auth_user SET enabled=?,updated_at=now() WHERE id=?")) {
+					update.setBoolean(1, enabled);
+					update.setObject(2, id);
+					update.executeUpdate();
+				}
+				saveRoles(connection, id, roles);
+				try (var revoke = connection.prepareStatement(
+						"UPDATE bms.auth_session SET revoked_at=now() WHERE user_id=? AND revoked_at IS NULL")) {
+					revoke.setObject(1, id);
+					revoke.executeUpdate();
+				}
+				this.audit(connection, actor.id(), "ACCOUNT_UPDATED", id + " enabled=" + before.enabled() + "->" + enabled
+						+ " roles=" + roleList(before.roles()) + "->" + roleList(roles));
+				connection.commit();
+				return new Account(id, before.username(), before.name(), enabled, roles);
+			} catch (SQLException | RuntimeException error) {
+				connection.rollback();
+				throw error;
+			}
+		}
+	}
+
+	private Account account(Connection connection, UUID id) throws SQLException {
+		try (var query = connection.prepareStatement("SELECT username,display_name,enabled FROM bms.auth_user WHERE id=?")) {
+			query.setObject(1, id);
+			try (var result = query.executeQuery()) {
+				if (!result.next()) throw new IllegalArgumentException("Account was not found");
+				return new Account(id, result.getString(1), result.getString(2), result.getBoolean(3),
+						this.roles(connection, id));
+			}
+		}
+	}
+
+	private static void requireAdministrator(AuthenticatedPrincipal actor) {
+		if (actor == null || !actor.hasRole(PlatformRole.PLATFORM_ADMIN)) {
+			throw new SecurityException("Administrator permission is required");
+		}
+	}
+
+	private static void validateRoles(Set<PlatformRole> roles) {
+		if (roles == null || roles.isEmpty()) throw new IllegalArgumentException("Select at least one role");
+	}
+
+	private static void requireAnotherAdministrator(Connection connection, UUID excluded) throws SQLException {
+		try (var query = connection.prepareStatement("""
+				SELECT 1 FROM bms.auth_user u JOIN bms.auth_user_role r ON r.user_id=u.id
+				WHERE u.enabled AND r.role='PLATFORM_ADMIN' AND u.id<>? LIMIT 1
+				""")) {
+			query.setObject(1, excluded);
+			try (var result = query.executeQuery()) {
+				if (!result.next()) throw new IllegalArgumentException("The device must retain an active administrator");
+			}
+		}
+	}
+
+	private static void saveRoles(Connection connection, UUID id, Set<PlatformRole> roles) throws SQLException {
+		try (var delete = connection.prepareStatement("DELETE FROM bms.auth_user_role WHERE user_id=?");
+				var insert = connection.prepareStatement("INSERT INTO bms.auth_user_role(user_id,role) VALUES (?,?)")) {
+			delete.setObject(1, id);
+			delete.executeUpdate();
+			for (var role : roles) {
+				insert.setObject(1, id);
+				insert.setString(2, role.name());
+				insert.addBatch();
+			}
+			insert.executeBatch();
+		}
+	}
+
+	private static String roleList(Set<PlatformRole> roles) {
+		return String.join(",", roles.stream().map(PlatformRole::name).sorted().toList());
 	}
 
 	private Set<PlatformRole> roles(java.sql.Connection connection, UUID userId) throws SQLException {

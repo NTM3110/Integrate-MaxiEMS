@@ -1,7 +1,12 @@
 package io.openems.edge.bms.endpoints.auth;
 
+import java.util.EnumSet;
+import java.util.UUID;
+
 import io.openems.edge.bms.service.auth.model.AuthenticatedPrincipal;
 import io.openems.edge.bms.service.auth.contracts.PlatformAuthenticationService;
+import io.openems.edge.bms.service.auth.contracts.PlatformAccountAdminService;
+import io.openems.edge.bms.service.auth.model.PlatformRole;
 
 import org.osgi.service.component.annotations.Component;
 import org.osgi.service.component.annotations.Reference;
@@ -26,9 +31,38 @@ public class PlatformAuthenticationJsonApi implements JsonApi {
 
 	@Reference
 	private PlatformAuthenticationService authentication;
+	@Reference
+	private PlatformAccountAdminService accountAdmin;
 
 	@Override
 	public void buildJsonApiRoutes(JsonApiBuilder builder) {
+		builder.handleRequest("platformAccounts.list", call -> {
+			var actor = administrator(call.getRequest().getParams());
+			var result = new JsonObject();
+			var accounts = new JsonArray();
+			this.accountAdmin.listAccounts(actor).forEach(account -> accounts.add(accountJson(account)));
+			result.add("accounts", accounts);
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), result);
+		});
+		builder.handleRequest("platformAccounts.create", call -> {
+			var params = call.getRequest().getParams();
+			var actor = administrator(params);
+			var roles = accountRoles(params);
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), accountJson(this.accountAdmin
+					.createAccount(actor, required(params, "username").trim(), required(params, "name").trim(),
+							required(params, "password").toCharArray(), roles)));
+		});
+		builder.handleRequest("platformAccounts.update", call -> {
+			var params = call.getRequest().getParams();
+			var actor = administrator(params);
+			var enabled = params.get("enabled");
+			if (enabled == null || !enabled.isJsonPrimitive() || !enabled.getAsJsonPrimitive().isBoolean()) {
+				throw new IllegalArgumentException("enabled must be true or false");
+			}
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), accountJson(this.accountAdmin
+					.updateAccount(actor, UUID.fromString(required(params, "id")), enabled.getAsBoolean(),
+							accountRoles(params))));
+		});
 		builder.handleRequest(READY, call -> {
 			var response = new JsonObject();
 			response.addProperty("ready", this.authentication.isAvailable());
@@ -68,6 +102,40 @@ public class PlatformAuthenticationJsonApi implements JsonApi {
 					.orElseThrow(() -> new IllegalArgumentException("Account name must be between 1 and 160 characters"));
 			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), principalJson(updated));
 		});
+	}
+
+	private AuthenticatedPrincipal administrator(JsonObject params) {
+		var principal = this.authentication.authenticateToken(required(params, "token"))
+				.orElseThrow(() -> new SecurityException("Session is invalid or expired"));
+		if (!principal.hasRole(PlatformRole.PLATFORM_ADMIN)) {
+			throw new SecurityException("Administrator permission is required");
+		}
+		return principal;
+	}
+
+	private static EnumSet<PlatformRole> accountRoles(JsonObject params) {
+		var raw = params.get("roles");
+		if (raw == null || !raw.isJsonArray()) throw new IllegalArgumentException("Select one or more roles");
+		var roles = EnumSet.noneOf(PlatformRole.class);
+		for (var item : raw.getAsJsonArray()) {
+			if (!item.isJsonPrimitive() || !item.getAsJsonPrimitive().isString()) {
+				throw new IllegalArgumentException("Roles must be named platform roles");
+			}
+			roles.add(PlatformRole.valueOf(item.getAsString()));
+		}
+		return roles;
+	}
+
+	private static JsonObject accountJson(PlatformAccountAdminService.Account account) {
+		var result = new JsonObject();
+		result.addProperty("id", account.id().toString());
+		result.addProperty("username", account.username());
+		result.addProperty("name", account.name());
+		result.addProperty("enabled", account.enabled());
+		var roles = new JsonArray();
+		account.roles().stream().sorted().forEach(role -> roles.add(role.name()));
+		result.add("roles", roles);
+		return result;
 	}
 
 	private static String required(JsonObject params, String field) {
