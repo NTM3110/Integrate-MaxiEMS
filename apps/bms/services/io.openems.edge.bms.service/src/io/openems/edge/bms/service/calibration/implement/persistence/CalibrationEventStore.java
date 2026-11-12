@@ -1005,7 +1005,13 @@ public class CalibrationEventStore {
 		values.addProperty("boostVoltagePerCell", version.boostVoltage());
 		values.addProperty("floatVoltageTolerancePerCellV", version.floatTolerance());
 		values.addProperty("boostVoltageTolerancePerCellV", version.boostTolerance());
-		return GSON.fromJson(values, CalibrationEventConfiguration.class);
+		try {
+			return GSON.fromJson(values, CalibrationEventConfiguration.class);
+		} catch (RuntimeException error) {
+			if (!(error.getCause() instanceof IllegalArgumentException invalid)) throw error;
+			throw new IllegalArgumentException("Current string configuration cannot start calibration: "
+					+ invalid.getMessage(), invalid);
+		}
 	}
 
 	private static void freezeDraftStringConfiguration(Connection connection, EventDetail detail) throws SQLException {
@@ -3090,7 +3096,15 @@ public class CalibrationEventStore {
 		}
 		if (event.status() == EventStatus.DRAFT) {
 			var version = currentStringVersion(connection, event.stringId());
-			if (version != null) configuration = applyStringVersion(configuration, version);
+			if (version != null) {
+				try {
+					configuration = applyStringVersion(configuration, version);
+				} catch (IllegalArgumentException invalid) {
+					var draftBlockers = new ArrayList<>(blockers);
+					draftBlockers.add("STRING_CONFIGURATION_INVALID");
+					blockers = List.copyOf(draftBlockers);
+				}
+			}
 		}
 		var stages = new ArrayList<Stage>();
 		try (var query = connection.prepareStatement("""

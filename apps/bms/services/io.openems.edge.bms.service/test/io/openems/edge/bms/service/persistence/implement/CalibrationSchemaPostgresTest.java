@@ -241,7 +241,7 @@ public class CalibrationSchemaPostgresTest {
 			seed(connection,actorId,stringId);
 			existingEventId=store().create(new CreateCommand(stringId,monthlyConfiguration(),null,operator(actorId))).event().id();
 			long stageId=insertStage(connection,existingEventId);
-			StringConfigVersionStore.captureCurrent(connection, stringId);
+			saveStringVersion(stringId, 200, 2.25);
 			long versionId;
 			try (var version = connection.prepareStatement(
 					"SELECT current_config_version_id FROM bms.bms_string WHERE id=?")) {
