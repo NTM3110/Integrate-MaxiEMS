@@ -3,6 +3,21 @@
 -- Apply to a new database. The existing Edge initializer uses a different schema.
 BEGIN;
 
+SELECT pg_advisory_xact_lock(7165463149021);
+
+DO $migration$
+BEGIN
+    IF to_regnamespace('bms') IS NOT NULL THEN
+        IF to_regclass('bms.battery_string') IS NOT NULL
+            AND to_regclass('bms.measurement_use') IS NOT NULL
+            AND to_regtype('bms.finite_numeric') IS NOT NULL
+            AND to_regclass('bms.schema_version') IS NULL
+            AND (SELECT count(*) FROM pg_tables WHERE schemaname = 'bms') = 29 THEN
+            RETURN;
+        END IF;
+        RAISE EXCEPTION 'Expected a fresh database or the 29-table R3 structure' USING ERRCODE = '55000';
+    END IF;
+
 CREATE SCHEMA bms;
 
 CREATE DOMAIN bms.finite_numeric AS NUMERIC
@@ -1180,5 +1195,8 @@ CREATE UNIQUE INDEX measurement_use_history_once ON bms.measurement_use (measure
 CREATE UNIQUE INDEX calibration_stage_order ON bms.calibration_step (event_id, step_order) WHERE step_kind = 'STAGE';
 CREATE UNIQUE INDEX calibration_process_order ON bms.calibration_step (parent_stage_id, step_order) WHERE step_kind = 'PROCESS';
 CREATE UNIQUE INDEX alarm_open_subject ON bms.alarm_occurrence (string_id, alarm_type, subject_key) WHERE cleared_at IS NULL;
+
+END;
+$migration$;
 
 COMMIT;

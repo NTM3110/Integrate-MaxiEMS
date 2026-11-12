@@ -21,6 +21,7 @@ final class FeatureSchemaMigration {
 		try (var connection = database.getConnection(); var statement = connection.createStatement()) {
 			connection.setAutoCommit(false);
 			try(var lock=connection.prepareStatement("SELECT pg_advisory_xact_lock(7165463149021)")){lock.execute();}
+			SchemaContractGuard.requireLegacySchema(connection);
 			SchemaContractGuard.requireSupportedVersion(connection);
 			execute(statement, """
 				CREATE TABLE IF NOT EXISTS bms.first_full_acquisition_batch (

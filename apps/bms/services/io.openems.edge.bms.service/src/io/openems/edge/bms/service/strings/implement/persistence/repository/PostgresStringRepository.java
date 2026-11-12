@@ -134,7 +134,7 @@ public class PostgresStringRepository implements StringRepository {
 		}
 	}
 
-	private static Definition map(ResultSet result) throws SQLException {
+	static Definition map(ResultSet result) throws SQLException {
 		return new Definition(result.getObject("id", UUID.class), result.getInt("string_index"), result.getString("string_key"),
 				result.getString("display_name"), result.getInt("cell_count"), result.getString("brand"), result.getString("model"),
 				result.getDouble("capacity_ah"), requiredDouble(result, "cutoff_voltage"),

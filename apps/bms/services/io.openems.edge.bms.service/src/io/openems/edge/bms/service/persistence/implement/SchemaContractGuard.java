@@ -8,6 +8,18 @@ import java.util.List;
 final class SchemaContractGuard {
 	private SchemaContractGuard() { }
 
+	static void requireLegacySchema(Connection connection) throws SQLException {
+		try (var query = connection.prepareStatement("""
+				SELECT to_regclass('bms.battery_string') IS NOT NULL
+				    OR to_regtype('bms.finite_numeric') IS NOT NULL
+				"""); var result = query.executeQuery()) {
+			if (result.next() && result.getBoolean(1)) {
+				throw new SQLException("BMS R3 requires an R3 backend; refusing to apply legacy schema migrations",
+						"55000");
+			}
+		}
+	}
+
 	static void requireSupportedVersion(Connection connection) throws SQLException {
 		try(var query=connection.prepareStatement("SELECT max(version) FROM bms.schema_version");var row=query.executeQuery()) {
 			if(row.next() && row.getInt(1)>14)throw new SQLException("Installed BMS schema is newer than this backend; refusing downgrade","55000");

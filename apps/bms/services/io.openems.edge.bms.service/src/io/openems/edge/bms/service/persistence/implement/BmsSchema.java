@@ -23,6 +23,7 @@ final class BmsSchema {
 		try (var connection = source.getConnection(); var statement = connection.createStatement()) {
 			connection.setAutoCommit(false);
 			try(var lock=connection.prepareStatement("SELECT pg_advisory_xact_lock(7165463149021)")){lock.execute();}
+			SchemaContractGuard.requireLegacySchema(connection);
 			execute(statement, "CREATE SCHEMA IF NOT EXISTS bms");
 			execute(statement, "CREATE TABLE IF NOT EXISTS bms.schema_version (version INTEGER PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())");
 			SchemaContractGuard.requireSupportedVersion(connection);
