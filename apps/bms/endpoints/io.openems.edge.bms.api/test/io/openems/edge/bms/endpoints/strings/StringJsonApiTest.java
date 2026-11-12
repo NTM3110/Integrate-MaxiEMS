@@ -323,6 +323,29 @@ public class StringJsonApiTest {
 						5L, List.of(), null));
 	}
 
+	@Test
+	public void currentExportShowsEachConfiguredCellAndKeepsTwoWorksheets() throws Exception {
+		var tables = LiveMeasurementExport.tables(detail());
+		assertEquals(detail().definition().cellQty() + 1, tables.cells().size());
+		assertEquals(90d, tables.cells().get(1)[5]);
+		assertTrue(tables.overview().stream().anyMatch(row -> "SoH (%)".equals(row[0])
+				&& "90 / Cell 1".equals(row[3])));
+		var workbook = new java.util.HashMap<String, String>();
+		try (var zip = new java.util.zip.ZipInputStream(
+				new java.io.ByteArrayInputStream(LiveMeasurementExport.spreadsheet(tables)))) {
+			for (var part = zip.getNextEntry(); part != null; part = zip.getNextEntry()) {
+				workbook.put(part.getName(), new String(zip.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+			}
+		}
+		assertTrue(workbook.get("xl/workbook.xml").contains("Tổng quan giàn"));
+		assertTrue(workbook.get("xl/workbook.xml").contains("Chi tiết cell"));
+		assertTrue(workbook.get("xl/worksheets/sheet2.xml").contains("SoH (%)"));
+		var pdf = new String(LiveMeasurementExport.pdf(tables), java.nio.charset.StandardCharsets.US_ASCII);
+		assertTrue(pdf.startsWith("%PDF-1.4"));
+		assertTrue(pdf.contains("/Count 2"));
+		assertTrue(pdf.contains("Resistance"));
+	}
+
 	private static final class Operations implements StringManagementOperations {
 		private int creates;
 		private int updates;

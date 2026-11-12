@@ -1,5 +1,7 @@
 package io.openems.edge.bms.endpoints.strings;
 
+import java.util.Base64;
+
 import org.osgi.service.component.annotations.Component;
 import org.osgi.service.component.annotations.Reference;
 
@@ -69,6 +71,17 @@ public class StringJsonApi implements JsonApi {
 			this.authorize(call.getRequest().getParams(), PlatformRole.BMS_VIEWER);
 			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(),
 					detail(this.strings.getData(requiredInt(call.getRequest().getParams(), "stringIndex"))));
+		});
+		builder.handleRequest("bms.strings.exportCurrent", call -> {
+			var params = call.getRequest().getParams();
+			this.authorize(params, PlatformRole.BMS_VIEWER);
+			var format = LiveMeasurementExport.Format.valueOf(required(params, "format"));
+			var file = LiveMeasurementExport.create(this.strings.getData(requiredInt(params, "stringIndex")), format);
+			var result = new JsonObject();
+			result.addProperty("filename", file.filename());
+			result.addProperty("mediaType", file.mediaType());
+			result.addProperty("contentBase64", Base64.getEncoder().encodeToString(file.content()));
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), result);
 		});
 		builder.handleRequest(DELETE, call -> {
 			this.authorize(call.getRequest().getParams(), PlatformRole.PLATFORM_ADMIN);
