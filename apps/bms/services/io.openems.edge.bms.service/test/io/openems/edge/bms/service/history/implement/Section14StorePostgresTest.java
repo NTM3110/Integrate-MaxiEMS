@@ -7,6 +7,7 @@ import java.util.*;
 import org.junit.*;
 import org.postgresql.ds.PGSimpleDataSource;
 import io.openems.edge.bms.service.persistence.implement.*;
+import io.openems.edge.bms.service.history.implement.persistence.OperatingHistoryRetentionStore;
 import io.openems.edge.bms.service.history.implement.persistence.Section14Store;
 import io.openems.edge.bms.service.history.contracts.Section14HistoryService.Filter;
 import io.openems.edge.bms.service.history.model.Section14Selection.*;
