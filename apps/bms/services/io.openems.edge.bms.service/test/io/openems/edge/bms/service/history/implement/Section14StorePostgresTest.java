@@ -137,13 +137,33 @@ public class Section14StorePostgresTest {
         try(var connection=source.getConnection();var query=connection.prepareStatement("INSERT INTO bms.monitoring_alarm_occurrence(id,string_id,alarm_type,trigger_observed_value,trigger_threshold_value,trigger_reason,raised_at) VALUES(1,?,'LOW_SOC',60,70,'low',?)")){
             query.setObject(1,stringId);query.setTimestamp(2,Timestamp.from(AT));query.executeUpdate();}
         try(var connection=source.getConnection();var query=connection.createStatement()){query.execute("INSERT INTO bms.monitoring_alarm_transition(id,occurrence_id,transition_type) VALUES(1,1,'RAISED')");}
-        store.enqueue(settings,AT.plusSeconds(3600));assertEquals(1,store.statuses().size());
-        var raised=store.claim(AT.plusSeconds(3600));assertEquals("RAISED",raised.kind());store.complete(raised,true,AT.plusSeconds(3600));
-        store.enqueue(settings,AT.plusSeconds(7200));store.enqueue(settings,AT.plusSeconds(7200));
-        assertEquals(2,store.statuses().size());
+        var firstAttempt = AT.plusSeconds(3600);
+        store.enqueue(settings, firstAttempt);
+        assertEquals(1, store.statuses().size());
+        var raised = store.claim(firstAttempt);
+        assertEquals("RAISED", raised.kind());
+        store.complete(raised, false, firstAttempt);
+        var retry = store.statuses().getFirst();
+        assertEquals("RETRY", retry.lastDeliveryStatus());
+        assertEquals("one@example.com", retry.recipient());
+        assertEquals("LOW_SOC", retry.alarmType());
+        assertEquals("1", retry.occurrenceId());
+        assertEquals("SMTP_DELIVERY_FAILED", retry.errorCode());
+        assertEquals(1, retry.attempts());
+        var retryAt = firstAttempt.plusSeconds(60);
+        assertEquals(Long.valueOf(retryAt.toEpochMilli()), retry.nextAttemptAt());
+        assertNull(store.claim(retryAt.minusSeconds(1)));
+        store.complete(store.claim(retryAt), true, retryAt);
+        var reminderAt = firstAttempt.plusSeconds(3600);
+        store.enqueue(settings, reminderAt);
+        store.enqueue(settings, reminderAt);
+        assertEquals(2, store.statuses().size());
+        var reminder = store.statuses().getFirst();
+        assertEquals("REMINDER", reminder.kind());
+        assertEquals(Long.valueOf(reminderAt.toEpochMilli()), reminder.reminderDueAt());
         try(var connection=source.getConnection();var query=connection.prepareStatement("UPDATE bms.monitoring_alarm_occurrence SET cleared_at=? WHERE id=1")){
-            query.setTimestamp(1,Timestamp.from(AT.plusSeconds(7201)));query.executeUpdate();}
-        assertNull(store.claim(AT.plusSeconds(7202)));
+            query.setTimestamp(1,Timestamp.from(reminderAt.plusSeconds(1)));query.executeUpdate();}
+        assertNull(store.claim(reminderAt.plusSeconds(2)));
         assertTrue(store.statuses().stream().anyMatch(status->"CANCELLED".equals(status.lastDeliveryStatus())));
     }
 

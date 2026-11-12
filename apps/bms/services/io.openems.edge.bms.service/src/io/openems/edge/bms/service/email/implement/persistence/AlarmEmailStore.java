@@ -113,12 +113,35 @@ public final class AlarmEmailStore {
 		}
 	}
 	public List<EmailAlertService.DeliveryStatus> statuses() throws SQLException {
-		var result=new java.util.ArrayList<EmailAlertService.DeliveryStatus>();
-		try(var connection=this.database.getConnection();var query=connection.prepareStatement("SELECT d.id,o.cleared_at IS NULL,d.sent_at,d.status,COALESCE(d.sent_at,d.next_attempt_at) FROM bms.alarm_email_delivery d JOIN bms.monitoring_alarm_occurrence o ON o.id=d.occurrence_id ORDER BY d.id DESC LIMIT 200");var rows=query.executeQuery()) {
-			while(rows.next()) result.add(new EmailAlertService.DeliveryStatus("alarm-delivery:"+rows.getLong(1),rows.getBoolean(2),rows.getTimestamp(3)==null?0:rows.getTimestamp(3).getTime(),rows.getString(4),rows.getTimestamp(5).getTime()));
+		var result = new java.util.ArrayList<EmailAlertService.DeliveryStatus>();
+		try (var connection = this.database.getConnection(); var query = connection.prepareStatement("""
+				SELECT d.id,o.cleared_at IS NULL,d.sent_at,d.status,COALESCE(d.sent_at,d.next_attempt_at),
+					d.occurrence_id,s.string_key,o.alarm_type,o.cell_index,d.recipient,d.kind,d.attempt_count,
+					CASE WHEN d.status IN ('PENDING','RETRY') THEN d.next_attempt_at END,
+					d.reminder_due_at,d.last_error_code
+				FROM bms.alarm_email_delivery d
+				JOIN bms.monitoring_alarm_occurrence o ON o.id=d.occurrence_id
+				JOIN bms.bms_string s ON s.id=o.string_id
+				ORDER BY d.id DESC LIMIT 200
+				"""); var rows = query.executeQuery()) {
+			while (rows.next()) {
+				var sentAt = epochMillis(rows.getTimestamp(3));
+				var updatedAt = epochMillis(rows.getTimestamp(5));
+				result.add(new EmailAlertService.DeliveryStatus("alarm-delivery:" + rows.getLong(1),
+						rows.getBoolean(2), sentAt == null ? 0L : sentAt, rows.getString(4),
+						updatedAt == null ? 0L : updatedAt, Long.toString(rows.getLong(6)), rows.getString(7),
+						rows.getString(8), rows.getObject(9, Integer.class), rows.getString(10), rows.getString(11),
+						rows.getInt(12), epochMillis(rows.getTimestamp(13)), epochMillis(rows.getTimestamp(14)),
+						rows.getString(15)));
+			}
 		}
 		return List.copyOf(result);
 	}
+
+	private static Long epochMillis(Timestamp timestamp) {
+		return timestamp == null ? null : timestamp.getTime();
+	}
+
 	public static boolean selected(List<String> categories,String alarm) {
 		if(categories.contains(alarm))return true;
 		String legacy=switch(Alarm.valueOf(alarm)) {

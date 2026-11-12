@@ -9,7 +9,9 @@ public interface EmailAlertService {
 			boolean passwordConfigured, String senderAddress, String senderName, List<String> recipients,
 			List<String> categories, boolean sendRecovery, int reminderMinutes) {
 	}
-	record DeliveryStatus(String eventKey, boolean active, long lastSentAt, String lastDeliveryStatus, long updatedAt) {
+	record DeliveryStatus(String eventKey, boolean active, long lastSentAt, String lastDeliveryStatus, long updatedAt,
+			String occurrenceId, String stringKey, String alarmType, Integer cellIndex, String recipient, String kind,
+			int attempts, Long nextAttemptAt, Long reminderDueAt, String errorCode) {
 	}
 
 	Settings getSettings();

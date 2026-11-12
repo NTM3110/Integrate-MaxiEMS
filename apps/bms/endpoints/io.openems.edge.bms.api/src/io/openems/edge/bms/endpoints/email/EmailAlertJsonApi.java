@@ -27,7 +27,32 @@ public class EmailAlertJsonApi implements JsonApi {
 		builder.handleRequest(GET, call -> { authorize(call.getRequest().getParams()); return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), response(this.email.getSettings())); });
 		builder.handleRequest(SAVE, call -> { var p = call.getRequest().getParams(); authorize(p); return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), response(this.email.save(settings(p), optionalString(p, "password")))); });
 		builder.handleRequest(TEST, call -> { var p = call.getRequest().getParams(); authorize(p); var result = new JsonObject(); result.addProperty("message", this.email.sendTest(optionalString(p, "subject", "MaxiEMS email alert test"), optionalString(p, "body", "This is a MaxiEMS email-alert configuration test."))); return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), result); });
-		builder.handleRequest(STATUS, call -> { authorize(call.getRequest().getParams()); var result = new JsonObject(); var events = new JsonArray(); for (var status : this.email.getDeliveryStatus()) { var event = new JsonObject(); event.addProperty("eventKey", status.eventKey()); event.addProperty("active", status.active()); event.addProperty("lastSentAt", status.lastSentAt()); event.addProperty("lastDeliveryStatus", status.lastDeliveryStatus()); event.addProperty("updatedAt", status.updatedAt()); events.add(event); } result.add("events", events); return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), result); });
+		builder.handleRequest(STATUS, call -> {
+			authorize(call.getRequest().getParams());
+			var result = new JsonObject();
+			var events = new JsonArray();
+			for (var status : this.email.getDeliveryStatus()) {
+				var event = new JsonObject();
+				event.addProperty("eventKey", status.eventKey());
+				event.addProperty("active", status.active());
+				event.addProperty("lastSentAt", status.lastSentAt());
+				event.addProperty("lastDeliveryStatus", status.lastDeliveryStatus());
+				event.addProperty("updatedAt", status.updatedAt());
+				event.addProperty("occurrenceId", status.occurrenceId());
+				event.addProperty("stringKey", status.stringKey());
+				event.addProperty("alarmType", status.alarmType());
+				event.addProperty("cellIndex", status.cellIndex());
+				event.addProperty("recipient", status.recipient());
+				event.addProperty("kind", status.kind());
+				event.addProperty("attempts", status.attempts());
+				event.addProperty("nextAttemptAt", status.nextAttemptAt());
+				event.addProperty("reminderDueAt", status.reminderDueAt());
+				event.addProperty("errorCode", status.errorCode());
+				events.add(event);
+			}
+			result.add("events", events);
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), result);
+		});
 	}
 	private void authorize(JsonObject p) { if (!p.has("token") || !p.get("token").isJsonPrimitive() || !p.getAsJsonPrimitive("token").isString() || p.get("token").getAsString().isBlank()) throw new SecurityException("Session is invalid or expired"); var principal = this.authentication.authenticateToken(p.get("token").getAsString()).orElseThrow(() -> new SecurityException("Session is invalid or expired")); if (!principal.hasRole(PlatformRole.PLATFORM_ADMIN)) throw new SecurityException("Administrator permission is required"); }
 	private static EmailAlertService.Settings settings(JsonObject p) { return new EmailAlertService.Settings(requiredBoolean(p, "enabled"), requiredString(p, "host"), requiredInt(p, "port"), requiredString(p, "security"), requiredString(p, "username"), false, requiredString(p, "senderAddress"), requiredString(p, "senderName"), strings(p, "recipients"), strings(p, "categories"), requiredBoolean(p, "sendRecovery"), requiredInt(p, "reminderMinutes")); }
