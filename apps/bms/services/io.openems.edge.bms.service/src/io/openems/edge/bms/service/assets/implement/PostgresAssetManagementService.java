@@ -8,6 +8,7 @@ import java.sql.Types;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.List;
 import java.util.UUID;
 
 import org.osgi.service.component.annotations.Component;
@@ -175,6 +176,7 @@ public class PostgresAssetManagementService implements AssetManagementService {
 		var stringId = findStringId(connection, stringIndex);
 		var result = new JsonObject();
 		result.addProperty("stringId", stringId.toString());
+		result.add("reference", testReference(connection, stringId));
 		result.add("profile", JsonNull.INSTANCE);
 		result.add("updatedAt", JsonNull.INSTANCE);
 		var query = "SELECT " + String.join(",", STRING_COLUMNS)
@@ -196,6 +198,55 @@ public class PostgresAssetManagementService implements AssetManagementService {
 			}
 		}
 		return result;
+	}
+
+	private static com.google.gson.JsonElement testReference(Connection connection, UUID stringId) throws SQLException {
+		try (var query = connection.prepareStatement("""
+				SELECT e.id,e.event_type,e.baseline_approved_at,voc.battery_voltage_v,
+					floated.battery_voltage_v,abs(floated.domain_current_a),floated.average_cell_resistance_uohm,
+					floated.average_cell_temperature_c,floated.battery_soc_pct,floated.battery_soh_average_pct
+				FROM bms.calibration_event e
+				JOIN bms.calibration_report report ON report.calibration_event_id=e.id
+				LEFT JOIN LATERAL (
+					SELECT m.battery_voltage_v
+					FROM bms.calibration_report_stage rs JOIN bms.calibration_stage st ON st.id=rs.stage_id
+					JOIN bms.calibration_sample s ON s.calibration_stage_id=st.id
+					JOIN bms.calibration_process p ON p.id=s.calibration_process_id AND p.attempt_number=s.process_attempt_number
+					JOIN bms.measurement_sample m ON m.id=s.measurement_sample_id
+					WHERE rs.report_event_id=e.id AND st.stage_type='BASELINE_CAPTURE'
+						AND s.persistence_reason='FINAL_SNAPSHOT' AND s.quality='VALID'
+					ORDER BY m.measured_at DESC,s.id DESC LIMIT 1
+				) voc ON true
+				LEFT JOIN LATERAL (
+					SELECT m.battery_voltage_v,m.domain_current_a,m.average_cell_resistance_uohm,
+						m.average_cell_temperature_c,m.battery_soc_pct,m.battery_soh_average_pct
+					FROM bms.calibration_report_stage rs JOIN bms.calibration_stage st ON st.id=rs.stage_id
+					JOIN bms.calibration_sample s ON s.calibration_stage_id=st.id
+					JOIN bms.calibration_process p ON p.id=s.calibration_process_id AND p.attempt_number=s.process_attempt_number
+					JOIN bms.measurement_sample m ON m.id=s.measurement_sample_id
+					WHERE rs.report_event_id=e.id AND st.stage_type='POST_RECHARGE_FLOAT'
+						AND s.persistence_reason='FINAL_SNAPSHOT' AND s.quality='VALID'
+					ORDER BY m.measured_at DESC,s.id DESC LIMIT 1
+				) floated ON true
+				WHERE e.string_id=? AND e.status='COMPLETED' AND e.baseline_approved_at IS NOT NULL
+					AND e.event_type IN ('INITIAL_BASELINE','SIX_MONTH_INSPECTION')
+				ORDER BY e.baseline_approved_at DESC,e.id DESC LIMIT 1
+				""")) {
+			query.setObject(1, stringId);
+			try (var row = query.executeQuery()) {
+				if (!row.next()) return JsonNull.INSTANCE;
+				var result = new JsonObject();
+				result.addProperty("eventId", row.getLong(1));
+				result.addProperty("eventType", row.getString(2));
+				result.addProperty("approvedAt", row.getTimestamp(3).toInstant().toString());
+				var keys = List.of("vocV", "floatVoltageV", "floatCurrentA", "averageResistanceUohm",
+						"averageCellTemperatureC", "socPct", "sohPct");
+				for (int index = 0; index < keys.size(); index++) {
+					result.addProperty(keys.get(index), row.getBigDecimal(index + 4));
+				}
+				return result;
+			}
+		}
 	}
 
 	private static void addString(JsonObject json, String key, String value) {
