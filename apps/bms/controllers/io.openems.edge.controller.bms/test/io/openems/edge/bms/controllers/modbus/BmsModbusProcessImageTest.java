@@ -85,8 +85,8 @@ public class BmsModbusProcessImageTest {
 		assertThrows(IllegalAddressException.class, () -> image.getInputRegister(0));
 		assertThrows(IllegalAddressException.class, () -> image.getInputRegister(999));
 		assertThrows(IllegalAddressException.class, () -> image.getInputRegister(1998));
-		assertThrows(IllegalAddressException.class, () -> image.getInputRegister(1046));
-		assertThrows(IllegalAddressException.class, () -> image.getInputRegister(1300));
+		assertEquals(0x8000, image.getInputRegister(1046).getValue());
+		assertEquals(0, image.getInputRegister(1300).getValue());
 		assertThrows(IllegalAddressException.class, () -> image.getInputRegister(11_000));
 		assertThrows(IllegalAddressException.class, () -> image.getInputRegisterRange(1996, 3));
 		assertThrows(IllegalAddressException.class, () -> image.getInputRegisterRange(1999, 2));
