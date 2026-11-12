@@ -22,16 +22,21 @@ public interface BmsMaintenanceService {
 	TaskStatus addressChange(int stringIndex, String moduleType, int oldId, int newId) throws OpenemsException;
 
 	TaskStatus status();
+	TaskStatus status(int session) throws OpenemsException;
 	TaskStatus scanIr(int stringIndex, int startId, int endId, int loops) throws OpenemsException;
 	TaskStatus activateIr(int stringIndex, int startId, int endId) throws OpenemsException;
 	TaskStatus tcTask(int stringIndex, String action, Integer value) throws OpenemsException;
 	TaskStatus scanIr(String bridgeId, int startId, int endId, int loops) throws OpenemsException;
 	TaskStatus scanIr(String bridgeId, int startId, int endId, int loops, int moduleRestMs, int responseTimeoutMs) throws OpenemsException;
 	TaskStatus activateIr(String bridgeId, int startId, int endId) throws OpenemsException;
+	TaskStatus scanIr(int session, String bridgeId, int startId, int endId, int loops, int moduleRestMs,
+			int responseTimeoutMs) throws OpenemsException;
+	TaskStatus activateIr(int session, String bridgeId, int startId, int endId) throws OpenemsException;
 	TaskStatus tcTask(String bridgeId, String action, Integer value) throws OpenemsException;
 	TaskStatus addressChange(String bridgeId, String moduleType, int oldId, int newId) throws OpenemsException;
 
 	TaskStatus stop() throws OpenemsException;
+	TaskStatus stop(int session) throws OpenemsException;
 	String wifi(String action, String ssid, String bssid, String password) throws OpenemsException;
 	String gpio(String action, String settingsJson) throws OpenemsException;
 }
