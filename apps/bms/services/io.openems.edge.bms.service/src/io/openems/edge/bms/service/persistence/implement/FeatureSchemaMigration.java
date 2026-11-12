@@ -519,7 +519,7 @@ final class FeatureSchemaMigration {
 				calibration_sample_id BIGINT NOT NULL REFERENCES bms.calibration_sample(id) ON DELETE RESTRICT,
 				persistence_reason VARCHAR(48) NOT NULL CHECK (persistence_reason IN
 					('PERIODIC_SAMPLE','START_SNAPSHOT','CUTOFF_BRACKET','FINAL_SNAPSHOT','QUALITY_CHANGE','CURRENT_PEAK',
-					 'DOD_MILESTONE_5_PERCENT','DISCHARGE_10AH','TARGET_DOD','CUTOFF','SAFETY_FLOOR')),
+					 'DOD_MILESTONE_5_PERCENT','DISCHARGE_10AH','RATED_CAPACITY_MILESTONE','TARGET_DOD','CUTOFF','SAFETY_FLOOR')),
 				reason_key VARCHAR(96) NOT NULL DEFAULT '',
 				milestone_value NUMERIC,
 				created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -545,7 +545,7 @@ final class FeatureSchemaMigration {
 			END IF; END $$
 			""");
 		execute(statement,"ALTER TABLE bms.calibration_sample_reason DROP CONSTRAINT IF EXISTS calibration_sample_reason_persistence_reason_check");
-		execute(statement,"ALTER TABLE bms.calibration_sample_reason ADD CONSTRAINT calibration_sample_reason_persistence_reason_check CHECK(persistence_reason IN ('PERIODIC_SAMPLE','START_SNAPSHOT','CUTOFF_BRACKET','FINAL_SNAPSHOT','QUALITY_CHANGE','CURRENT_PEAK','DOD_MILESTONE_5_PERCENT','DISCHARGE_10AH','TARGET_DOD','CUTOFF','SAFETY_FLOOR'))");
+		execute(statement,"ALTER TABLE bms.calibration_sample_reason ADD CONSTRAINT calibration_sample_reason_persistence_reason_check CHECK(persistence_reason IN ('PERIODIC_SAMPLE','START_SNAPSHOT','CUTOFF_BRACKET','FINAL_SNAPSHOT','QUALITY_CHANGE','CURRENT_PEAK','DOD_MILESTONE_5_PERCENT','DISCHARGE_10AH','RATED_CAPACITY_MILESTONE','TARGET_DOD','CUTOFF','SAFETY_FLOOR'))");
 
 		execute(statement, """
 			CREATE TABLE IF NOT EXISTS bms.calibration_cell_cutoff_crossing (

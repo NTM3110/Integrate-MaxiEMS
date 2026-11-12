@@ -98,6 +98,10 @@ public final class CalibrationConfigurationRepository {
 					CHECK(float_stable_duration_minutes>0 AND float_voltage_tolerance_v>0),
 					CHECK(initial_float_current_limit_a>0 AND periodic_float_current_limit_a>0 AND float_overcurrent_reference_a>periodic_float_current_limit_a))
 				""");
+			sql.execute("""
+				ALTER TABLE bms.calibration_event_configuration ADD COLUMN IF NOT EXISTS string_config_version_id BIGINT
+					REFERENCES bms.battery_string_config_version(id)
+				""");
 			sql.execute("ALTER TABLE bms.calibration_event_configuration ADD COLUMN IF NOT EXISTS float_voltage_tolerance_per_cell_v NUMERIC CHECK (float_voltage_tolerance_per_cell_v >= 0)");
 			sql.execute("ALTER TABLE bms.calibration_event_configuration ADD COLUMN IF NOT EXISTS boost_voltage_tolerance_per_cell_v NUMERIC CHECK (boost_voltage_tolerance_per_cell_v >= 0)");
 			sql.execute("""
@@ -166,6 +170,11 @@ public final class CalibrationConfigurationRepository {
 				BEGIN
 					IF TG_OP='DELETE' AND COALESCE(current_setting('bms.calibration.delete_draft_event_id',true)=OLD.event_id::text,false)
 						AND EXISTS(SELECT 1 FROM bms.calibration_event e WHERE e.id=OLD.event_id AND e.status='DRAFT') THEN RETURN OLD; END IF;
+					IF TG_OP='UPDATE' AND current_setting('bms.calibration.start_draft_event_id',true)=OLD.event_id::text
+						AND EXISTS(SELECT 1 FROM bms.calibration_event e
+							JOIN bms.battery_string_config_version v ON v.string_id=e.string_id
+							WHERE e.id=OLD.event_id AND e.status='DRAFT' AND v.id=NEW.string_config_version_id)
+						THEN RETURN NEW; END IF;
 					RAISE EXCEPTION 'calibration configuration is immutable' USING ERRCODE='55000';
 				END $$ LANGUAGE plpgsql
 				""");

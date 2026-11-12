@@ -33,7 +33,7 @@ public final class CalibrationSamplePersistencePolicy {
 		for (var reason : evaluation.persistenceReasons()) {
 			boolean include = switch (reason) {
 			case PERIODIC_SAMPLE, QUALITY_CHANGE, CURRENT_PEAK, DOD_MILESTONE_5_PERCENT -> false;
-			case START_SNAPSHOT, CUTOFF_BRACKET, FINAL_SNAPSHOT, DISCHARGE_10AH, TARGET_DOD, CUTOFF, SAFETY_FLOOR -> true;
+			case START_SNAPSHOT, CUTOFF_BRACKET, FINAL_SNAPSHOT, DISCHARGE_10AH, RATED_CAPACITY_MILESTONE, TARGET_DOD, CUTOFF, SAFETY_FLOOR -> true;
 			};
 			if (include && !reasons.contains(reason)) reasons.add(reason);
 		}

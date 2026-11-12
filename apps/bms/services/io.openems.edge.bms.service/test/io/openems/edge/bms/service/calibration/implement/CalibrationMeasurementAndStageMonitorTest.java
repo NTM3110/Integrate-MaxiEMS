@@ -33,6 +33,14 @@ import io.openems.edge.bms.service.discharge.model.DischargeCurrentDirection;
 public class CalibrationMeasurementAndStageMonitorTest {
 
 	@Test
+	public void dischargeMilestonesFollowRatedCapacityAndKeepAllCrossedBoundaries() {
+		assertEquals(List.of(5.0), CalibrationDischargeSampling.ratedCapacityMilestones(100, 4.8, 5.2));
+		assertEquals(List.of(), CalibrationDischargeSampling.ratedCapacityMilestones(100, 5.2, 9.9));
+		assertEquals(List.of(10.0, 20.0), CalibrationDischargeSampling.ratedCapacityMilestones(200, 9, 20.5));
+		assertEquals(List.of(7.5, 15.0), CalibrationDischargeSampling.ratedCapacityMilestones(150, 7, 15));
+	}
+
+	@Test
 	public void workerUsesAuditedProcessFloatPolicyWithoutChangingEquipmentSnapshot() {
 		var configuration = CalibrationTestFixtures.initial(DischargeCurrentDirection.POSITIVE);
 		var properties = new JsonObject();

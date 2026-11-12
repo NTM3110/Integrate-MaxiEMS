@@ -309,6 +309,7 @@ public class CalibrationEventStore {
 				if (detail.event().currentStageId() != null) {
 					throw new IllegalArgumentException("A draft calibration event must not have a current stage");
 				}
+				freezeDraftStringConfiguration(c, detail);
 				detail = prepareStages(c, detail);
 				var first = detail.stages().get(0);
 				try (var stage = c.prepareStatement("""
@@ -955,6 +956,84 @@ public class CalibrationEventStore {
 		appendTransition(connection, detail.event().id(), stage.id(), "ACTIVE", "ACTIVE", action, reason, actor,
 				version, 0, evidence);
 		return loadDetail(connection, detail.event().id(), false);
+	}
+
+	private record DraftStringVersion(long id, int cells, double ratedCapacityAh, double cutoffVoltage,
+			double floatVoltage, double boostVoltage, Double floatTolerance, Double boostTolerance) {
+	}
+
+	private static DraftStringVersion currentStringVersion(Connection connection, UUID stringId) throws SQLException {
+		try (var query = connection.prepareStatement("""
+				SELECT v.id,v.cell_count,v.capacity_ah,v.cutoff_voltage,v.float_voltage,v.boost_voltage,
+					v.float_voltage_tolerance_v,v.boost_voltage_tolerance_v
+				FROM bms.bms_string s JOIN bms.battery_string_config_version v
+					ON v.string_id=s.id AND v.id=s.current_config_version_id
+				WHERE s.id=? AND s.config_present
+				""")) {
+			query.setObject(1, stringId);
+			try (var row = query.executeQuery()) {
+				if (!row.next()) return null;
+				return new DraftStringVersion(row.getLong(1), row.getInt(2), row.getDouble(3), row.getDouble(4),
+						row.getDouble(5), row.getDouble(6), row.getDouble(7), row.getDouble(8));
+			}
+		}
+	}
+
+	private static CalibrationEventConfiguration applyStringVersion(CalibrationEventConfiguration draft,
+			DraftStringVersion version) {
+		var values = GSON.toJsonTree(draft).getAsJsonObject();
+		values.addProperty("cellCount", version.cells());
+		values.addProperty("ratedCapacityAh", version.ratedCapacityAh());
+		if (draft.referenceBaselineAh() == null) {
+			values.addProperty("capacityReferenceAh", version.ratedCapacityAh());
+		}
+		if (draft.eventType() != CalibrationEventType.INITIAL_BASELINE) {
+			values.addProperty("cutoffVoltagePerCell", version.cutoffVoltage());
+		}
+		values.addProperty("floatVoltagePerCell", version.floatVoltage());
+		values.addProperty("boostVoltagePerCell", version.boostVoltage());
+		values.addProperty("floatVoltageTolerancePerCellV", version.floatTolerance());
+		values.addProperty("boostVoltageTolerancePerCellV", version.boostTolerance());
+		return GSON.fromJson(values, CalibrationEventConfiguration.class);
+	}
+
+	private static void freezeDraftStringConfiguration(Connection connection, EventDetail detail) throws SQLException {
+		var version = currentStringVersion(connection, detail.event().stringId());
+		if (version == null) {
+			try (var query = connection.prepareStatement("SELECT config_present FROM bms.bms_string WHERE id=?")) {
+				query.setObject(1, detail.event().stringId());
+				try (var row = query.executeQuery()) {
+					if (!row.next() || !row.getBoolean(1)) {
+						throw new IllegalArgumentException("The draft string is no longer configured.");
+					}
+				}
+			}
+			// Older persisted configurations may not have passed through string reconciliation yet.
+			return;
+		}
+		var configuration = applyStringVersion(detail.configuration(), version);
+		try (var setting = connection.prepareStatement("SELECT set_config('bms.calibration.start_draft_event_id', ?, true)")) {
+			setting.setString(1, Long.toString(detail.event().id()));
+			setting.execute();
+		}
+		try (var update = connection.prepareStatement("""
+				UPDATE bms.calibration_event_configuration SET string_config_version_id=?,cell_count=?,
+					rated_capacity_ah=?,capacity_basis_ah=?,cutoff_cell_voltage_v=?,float_cell_voltage_v=?,
+					boost_cell_voltage_v=?,float_voltage_tolerance_per_cell_v=?,boost_voltage_tolerance_per_cell_v=?
+				WHERE event_id=?
+				""")) {
+			update.setLong(1, version.id());
+			update.setInt(2, configuration.cellCount());
+			update.setDouble(3, configuration.ratedCapacityAh());
+			update.setDouble(4, configuration.capacityReferenceAh());
+			update.setDouble(5, configuration.cutoffVoltagePerCell());
+			update.setDouble(6, configuration.floatVoltagePerCell());
+			update.setDouble(7, configuration.boostVoltagePerCell());
+			update.setObject(8, configuration.floatVoltageTolerancePerCellV());
+			update.setObject(9, configuration.boostVoltageTolerancePerCellV());
+			update.setLong(10, detail.event().id());
+			update.executeUpdate();
+		}
 	}
 
 	private static EventDetail prepareStages(Connection connection, EventDetail detail) throws SQLException {
@@ -1865,8 +1944,8 @@ public class CalibrationEventStore {
 						write.evaluatedAtMillis(), lastPersistedAt, qualityChanged, samplingPolicy,
 						persistenceIntervalSeconds));
 				if(isDischargeStart(c,expected,write))persistenceReasons.add(0,CalibrationStageEvaluation.PersistenceReason.START_SNAPSHOT);
-				var dischargedMilestones=dischargeMilestones(c,expected,write);
-				if(!dischargedMilestones.isEmpty())persistenceReasons.add(CalibrationStageEvaluation.PersistenceReason.DISCHARGE_10AH);
+				var dischargedMilestones=dischargeMilestones(expected,write);
+				if (!dischargedMilestones.isEmpty()) persistenceReasons.add(CalibrationStageEvaluation.PersistenceReason.RATED_CAPACITY_MILESTONE);
 				boolean dischargeResult=expected.stageType()==CalibrationStageType.DISCHARGE
 						&& write.evaluation().recommendation()==CalibrationStageEvaluation.Recommendation.READY_TO_COMPLETE
 						&& write.evaluation().blockers().isEmpty();
@@ -1900,28 +1979,6 @@ public class CalibrationEventStore {
 				}
 				upsertProcessRuntime(c, expected, write, qualitySignature, lastPersistedAt,
 						persistenceReasons.contains(CalibrationStageEvaluation.PersistenceReason.PERIODIC_SAMPLE));
-				if(sampleId!=null && (!dischargedMilestones.isEmpty() || dischargeResult)) {
-					if(!dischargedMilestones.isEmpty()) {
-						long canonicalId=io.openems.edge.bms.service.measurement.implement.persistence.MeasurementSampleStore.findOrInsert(c,
-								CalibrationMeasurementAdapter.tenAh(expected.stringId(),write.measurement(),write.quality()));
-						for(var ah:dischargedMilestones)recordSection14Discharge(c,canonicalId,expected,ah,false,write.evaluatedAtMillis());
-					}
-					if(dischargeResult) {
-						long testResultId=io.openems.edge.bms.service.measurement.implement.persistence.MeasurementSampleStore.findOrInsert(c,
-								CalibrationMeasurementAdapter.testResultWithoutFrozenCellReference(expected.stringId(),write.measurement(),write.quality()));
-						recordSection14Discharge(c,testResultId,expected,0,true,write.evaluatedAtMillis());
-					}
-					if(!dischargedMilestones.isEmpty()) {
-						String cursorSql=expected.processId()==null
-								?"UPDATE bms.calibration_runtime SET next_10ah_milestone=? WHERE calibration_stage_id=? AND stage_attempt_number=? AND calibration_process_id IS NULL"
-								:"UPDATE bms.calibration_discharge_runtime SET next_10ah_milestone=? WHERE calibration_process_id=? AND attempt_number=?";
-						try(var update=c.prepareStatement(cursorSql)) {
-							update.setDouble(1,dischargedMilestones.get(dischargedMilestones.size()-1)+10);
-							update.setLong(2,expected.processId()==null?expected.stageId():expected.processId());
-							update.setInt(3,expected.processId()==null?integer(expected.checkpoint(),"attemptNumber",0):expected.processAttemptNumber());update.executeUpdate();
-						}
-					}
-				}
 
 				var blockers = GSON.toJsonTree(write.evaluation().blockers());
 				var state = write.evaluation().blockers().isEmpty() ? StageState.ACTIVE : StageState.BLOCKED;
@@ -2170,7 +2227,7 @@ public class CalibrationEventStore {
 		var points = new ArrayList<CurveSourcePoint>();
 		try (var query = connection.prepareStatement("""
 			WITH source AS (
-				SELECT crossing.cell_index,sample.id AS sample_id,CASE WHEN reason.persistence_reason='START_SNAPSHOT' THEN 0 WHEN reason.persistence_reason='DISCHARGE_10AH' THEN reason.milestone_value/?*100 ELSE reason.milestone_value END::double precision AS milestone,
+				SELECT crossing.cell_index,sample.id AS sample_id,CASE WHEN reason.persistence_reason='START_SNAPSHOT' THEN 0 WHEN reason.persistence_reason IN ('DISCHARGE_10AH','RATED_CAPACITY_MILESTONE') THEN reason.milestone_value/?*100 ELSE reason.milestone_value END::double precision AS milestone,
 					sample.raw_used_ah::double precision AS discharged_ah,cell.voltage_v::double precision,
 					cell.temperature_c::double precision,cell.resistance_uohm,cell.soc_pct::double precision,
 					cell.soh_pct::double precision,sample.string_voltage_v::double precision,
@@ -2180,7 +2237,7 @@ public class CalibrationEventStore {
 				JOIN bms.calibration_evidence_sample sample ON sample.calibration_process_id=crossing.calibration_process_id
 					AND sample.process_attempt_number=crossing.process_attempt_number
 				JOIN bms.calibration_sample_reason reason ON reason.calibration_sample_id=sample.id
-					AND reason.persistence_reason IN ('START_SNAPSHOT','DOD_MILESTONE_5_PERCENT','DISCHARGE_10AH')
+					AND reason.persistence_reason IN ('START_SNAPSHOT','DOD_MILESTONE_5_PERCENT','DISCHARGE_10AH','RATED_CAPACITY_MILESTONE')
 				JOIN bms.calibration_evidence_cell cell ON cell.calibration_sample_id=sample.id
 					AND cell.cell_index=crossing.cell_index
 				WHERE crossing.calibration_process_id=? AND crossing.process_attempt_number=?
@@ -2825,7 +2882,7 @@ public class CalibrationEventStore {
 			for (var reason : reasons) {
 				var matchingMilestones = milestones.stream().filter(value -> switch (reason) {
 				case DOD_MILESTONE_5_PERCENT -> value.type() == CalibrationStageEvaluation.MilestoneType.DOD_PERCENT;
-				case DISCHARGE_10AH -> value.type() == CalibrationStageEvaluation.MilestoneType.DISCHARGED_AH;
+				case DISCHARGE_10AH, RATED_CAPACITY_MILESTONE -> value.type() == CalibrationStageEvaluation.MilestoneType.DISCHARGED_AH;
 				case TARGET_DOD -> value.type() == CalibrationStageEvaluation.MilestoneType.TARGET_DOD;
 				case CUTOFF -> value.type() == CalibrationStageEvaluation.MilestoneType.CUTOFF;
 				default -> false;
@@ -2937,30 +2994,17 @@ public class CalibrationEventStore {
 		}
 	}
 
-	private static void recordSection14Discharge(Connection connection,long canonicalId,WorkerEvent owner,double milestone,boolean result,long measuredAt)throws SQLException {
-		if(owner.processId()==null)io.openems.edge.bms.service.history.implement.persistence.Section14Store.recordStageDischarge(connection,canonicalId,
-				owner.eventId(),owner.stageId(),integer(owner.checkpoint(),"attemptNumber",0),milestone,result,Instant.ofEpochMilli(measuredAt));
-		else io.openems.edge.bms.service.history.implement.persistence.Section14Store.recordDischarge(connection,canonicalId,
-				owner.processId(),owner.processAttemptNumber(),milestone,result,Instant.ofEpochMilli(measuredAt));
-	}
-
-	private static List<Double> dischargeMilestones(Connection connection,WorkerEvent owner,SampleWrite write)throws SQLException {
-		if(owner.stageType()!=CalibrationStageType.DISCHARGE
-				|| !"VALID".equals(write.quality()) || !write.evaluation().blockers().isEmpty()
+	private static List<Double> dischargeMilestones(WorkerEvent owner, SampleWrite write) {
+		if (owner.stageType() != CalibrationStageType.DISCHARGE || !"VALID".equals(write.quality())
+				|| !write.evaluation().blockers().isEmpty()
 				|| !(write.evaluation().checkpoint() instanceof DischargeStageMonitor.Checkpoint discharge)
-				|| discharge.lastDeltaAh()<=0 || write.measurement().domainCurrentA()==null
-				|| write.measurement().domainCurrentA()<=owner.configuration().currentDeadbandA())return List.of();
-		double next=10;
-		String cursorSql=owner.processId()==null
-				?"SELECT next_10ah_milestone FROM bms.calibration_runtime WHERE calibration_stage_id=? AND stage_attempt_number=? AND calibration_process_id IS NULL FOR UPDATE"
-				:"SELECT next_10ah_milestone FROM bms.calibration_discharge_runtime WHERE calibration_process_id=? AND attempt_number=? FOR UPDATE";
-		try(var query=connection.prepareStatement(cursorSql)){
-			query.setLong(1,owner.processId()==null?owner.stageId():owner.processId());query.setInt(2,owner.processId()==null?integer(owner.checkpoint(),"attemptNumber",0):owner.processAttemptNumber());try(var row=query.executeQuery()){if(row.next())next=row.getDouble(1);}
+				|| discharge.lastDeltaAh() <= 0 || write.measurement().domainCurrentA() == null
+				|| write.measurement().domainCurrentA() <= owner.configuration().currentDeadbandA()) {
+			return List.of();
 		}
-		double official=discharge.frozenUsedAh()==null?discharge.rawUsedAh():discharge.frozenUsedAh();
-		var result=new ArrayList<Double>();
-		for(double milestone=next;milestone<=official+1e-9;milestone+=10)result.add(milestone);
-		return List.copyOf(result);
+		double usedAh = discharge.frozenUsedAh() == null ? discharge.rawUsedAh() : discharge.frozenUsedAh();
+		return CalibrationDischargeSampling.ratedCapacityMilestones(owner.configuration().ratedCapacityAh(),
+				Math.max(0, usedAh - discharge.lastDeltaAh()), usedAh);
 	}
 
 	private static void upsertDischargeRuntime(Connection connection, WorkerEvent expected,
@@ -3032,6 +3076,10 @@ public class CalibrationEventStore {
 				blockers = strings(parse(result.getString(17)));
 				missing = strings(parse(result.getString(18)));
 			}
+		}
+		if (event.status() == EventStatus.DRAFT) {
+			var version = currentStringVersion(connection, event.stringId());
+			if (version != null) configuration = applyStringVersion(configuration, version);
 		}
 		var stages = new ArrayList<Stage>();
 		try (var query = connection.prepareStatement("""

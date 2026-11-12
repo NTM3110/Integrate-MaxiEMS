@@ -488,6 +488,46 @@ public class CalibrationSchemaPostgresTest {
 	}
 
 	@Test
+	public void draftFollowsCurrentStringVersionAndStartFreezesIt() throws Exception {
+		var actorId = UUID.randomUUID();
+		var stringId = UUID.randomUUID();
+		try (var connection = this.dataSource.getConnection()) {
+			seed(connection, actorId, stringId);
+		}
+		saveStringVersion(stringId, 200, 2.25);
+		var store = store();
+		var actor = operator(actorId);
+		var draft = store.create(new CreateCommand(stringId, baselineConfiguration(), null, actor));
+		assertEquals(200, draft.configuration().ratedCapacityAh(), 0);
+		saveStringVersion(stringId, 300, 2.30);
+		var refreshed = store.get(draft.event().id());
+		assertEquals(300, refreshed.configuration().ratedCapacityAh(), 0);
+		assertEquals(2.30, refreshed.configuration().floatVoltagePerCell(), 0);
+		var started = store.start(draft.event().id(), draft.event().eventVersion(), actor);
+		assertEquals(300, started.configuration().ratedCapacityAh(), 0);
+		saveStringVersion(stringId, 400, 2.35);
+		var frozen = store.get(draft.event().id()).configuration();
+		assertEquals(300, frozen.ratedCapacityAh(), 0);
+		assertEquals(2.30, frozen.floatVoltagePerCell(), 0);
+	}
+
+	private void saveStringVersion(UUID stringId, double capacity, double floatVoltage) throws SQLException {
+		try (var connection = this.dataSource.getConnection()) {
+			connection.setAutoCommit(false);
+			try (var update = connection.prepareStatement("""
+					UPDATE bms.bms_string SET capacity_ah=?, float_voltage=?, cutoff_voltage=1.8, boost_voltage=2.4 WHERE id=?
+					""")) {
+				update.setDouble(1, capacity);
+				update.setDouble(2, floatVoltage);
+				update.setObject(3, stringId);
+				update.executeUpdate();
+			}
+			StringConfigVersionStore.captureCurrent(connection, stringId);
+			connection.commit();
+		}
+	}
+
+	@Test
 	public void monthlyInspectionCreatesDraftAndStartsAllStagesAtomically() throws Exception {
 		var actorId = UUID.randomUUID();
 		var stringId = UUID.randomUUID();
