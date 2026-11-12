@@ -1229,7 +1229,7 @@ public class CalibrationEventStore {
 		try {
 			BmsStringCalculator calculator = this.componentManager.getComponent("ctrlBmsHuasuCalc-" + expected.stringKey());
 			snapshot = calculator.latestSnapshot();
-		} catch (io.openems.common.exceptions.OpenemsException unavailable) {
+		} catch (io.openems.common.exceptions.OpenemsError.OpenemsNamedException unavailable) {
 			throw new IllegalArgumentException("Wait for a new valid measurement before completing this process", unavailable);
 		}
 		if (snapshot == null || process.startedAt() == null || snapshot.capturedAt() < process.startedAt().toEpochMilli()) {
