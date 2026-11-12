@@ -106,7 +106,7 @@ public class StringJsonApiTest {
 		var viewerOperations = new Operations();
 		var viewer = api(Set.of(PlatformRole.BMS_VIEWER), viewerOperations);
 		invokeAuthorize(viewer, PlatformRole.BMS_VIEWER);
-		assertDenied(viewer, PlatformRole.BMS_OPERATOR);
+		assertDenied(viewer, PlatformRole.PLATFORM_ADMIN);
 		var viewerRoutes = new JsonApiBuilder();
 		viewer.buildJsonApiRoutes(viewerRoutes);
 		assertTrue(call(viewerRoutes, StringJsonApi.LIST, tokenParams()).has("result"));
@@ -119,9 +119,10 @@ public class StringJsonApiTest {
 		assertEquals(0, viewerOperations.updates);
 		assertEquals(0, viewerOperations.deletes);
 
-		var operator = api(Set.of(PlatformRole.BMS_VIEWER, PlatformRole.BMS_OPERATOR), new Operations());
+		var operator = api(Set.of(PlatformRole.BMS_OPERATOR), new Operations());
 		invokeAuthorize(operator, PlatformRole.BMS_VIEWER);
-		invokeAuthorize(operator, PlatformRole.BMS_OPERATOR);
+		assertDenied(operator, PlatformRole.PLATFORM_ADMIN);
+		invokeAuthorize(api(Set.of(PlatformRole.PLATFORM_ADMIN), new Operations()), PlatformRole.PLATFORM_ADMIN);
 		assertDenied(api(null, new Operations()), PlatformRole.BMS_VIEWER);
 	}
 

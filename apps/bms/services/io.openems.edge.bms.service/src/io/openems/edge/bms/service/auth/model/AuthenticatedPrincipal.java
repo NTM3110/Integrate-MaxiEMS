@@ -12,6 +12,7 @@ public record AuthenticatedPrincipal(UUID id, String username, String name, Set<
 	}
 
 	public boolean hasRole(PlatformRole role) {
-		return this.roles.contains(PlatformRole.PLATFORM_ADMIN) || this.roles.contains(role);
+		return this.roles.contains(PlatformRole.PLATFORM_ADMIN) || this.roles.contains(role)
+				|| (role == PlatformRole.BMS_VIEWER && this.roles.contains(PlatformRole.BMS_OPERATOR));
 	}
 }

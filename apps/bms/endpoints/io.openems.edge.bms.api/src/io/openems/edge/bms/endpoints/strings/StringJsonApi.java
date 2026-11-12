@@ -40,13 +40,13 @@ public class StringJsonApi implements JsonApi {
 	@Override
 	public void buildJsonApiRoutes(JsonApiBuilder builder) {
 		builder.handleRequest(CREATE, call -> {
-			var principal = this.authorize(call.getRequest().getParams(), PlatformRole.BMS_OPERATOR);
+			var principal = this.authorize(call.getRequest().getParams(), PlatformRole.PLATFORM_ADMIN);
 			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(),
 					detail(this.strings.create(createRequest(call.getRequest().getParams()), principal.id())));
 		});
 		builder.handleRequest(UPDATE, call -> {
 			var params = call.getRequest().getParams();
-			var principal = this.authorize(params, PlatformRole.BMS_OPERATOR);
+			var principal = this.authorize(params, PlatformRole.PLATFORM_ADMIN);
 			var version = expectedConfigVersion(params);
 			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(),
 					detail(this.strings.update(updateRequest(params), version, principal.id())));
@@ -71,7 +71,7 @@ public class StringJsonApi implements JsonApi {
 					detail(this.strings.getData(requiredInt(call.getRequest().getParams(), "stringIndex"))));
 		});
 		builder.handleRequest(DELETE, call -> {
-			this.authorize(call.getRequest().getParams(), PlatformRole.BMS_OPERATOR);
+			this.authorize(call.getRequest().getParams(), PlatformRole.PLATFORM_ADMIN);
 			this.strings.delete(requiredInt(call.getRequest().getParams(), "stringIndex"));
 			return new GenericJsonrpcResponseSuccess(call.getRequest().getId());
 		});

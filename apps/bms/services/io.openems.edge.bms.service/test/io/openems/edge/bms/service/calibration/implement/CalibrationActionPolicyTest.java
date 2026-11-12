@@ -311,7 +311,7 @@ public class CalibrationActionPolicyTest {
 				java.util.Set.of(PlatformRole.BMS_OPERATOR));
 		var none = new AuthenticatedPrincipal(UUID.randomUUID(), "none", "No Role", java.util.Set.of());
 		assertTrue(viewer.hasRole(PlatformRole.BMS_VIEWER));
-		assertFalse(operator.hasRole(PlatformRole.BMS_VIEWER)); // service adds this hierarchy explicitly
+		assertTrue(operator.hasRole(PlatformRole.BMS_VIEWER));
 		assertThrows(SecurityException.class, () -> invokeViewerGuard(none));
 		invokeViewerGuard(operator);
 	}
