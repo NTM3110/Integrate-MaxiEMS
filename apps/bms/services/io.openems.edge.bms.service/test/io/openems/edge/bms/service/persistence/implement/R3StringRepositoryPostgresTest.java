@@ -7,6 +7,7 @@ import static org.junit.Assert.assertTrue;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.List;
 
 import org.junit.Assume;
 import org.junit.Test;
@@ -16,6 +17,11 @@ import io.openems.edge.bms.service.alarms.implement.persistence.MonitoringAlarmS
 import io.openems.edge.bms.service.monitoring.contracts.MonitoringAlarmService.AlarmFilter;
 import io.openems.edge.bms.service.history.contracts.Section14HistoryService.Filter;
 import io.openems.edge.bms.service.history.implement.persistence.R3HistoryReader;
+import io.openems.edge.bms.service.history.implement.persistence.R3HistoryStore;
+import io.openems.edge.bms.service.history.model.Section14Selection.Code;
+import io.openems.edge.bms.service.history.model.Section14Selection.Reason;
+import io.openems.edge.bms.service.measurement.implement.persistence.MeasurementSampleStore;
+import io.openems.edge.bms.service.measurement.implement.persistence.MeasurementSampleStore.R3Context;
 import io.openems.edge.bms.service.strings.implement.persistence.repository.R3StringRepository;
 import io.openems.edge.bms.service.strings.model.BmsStringModels.Definition;
 
@@ -75,16 +81,30 @@ public class R3StringRepositoryPostgresTest {
 					FROM bms.battery_string_config_version v CROSS JOIN generate_series(1, 3) n
 					WHERE v.version_number=1;
 
-					INSERT INTO bms.measurement_use (measurement_id, selected_at, purpose)
-					SELECT id, measured_at, 'HISTORY' FROM bms.measurement WHERE source_sequence < 3;
-
-					INSERT INTO bms.measurement_reason (use_id, ordinal, reason_code)
-					SELECT id, 1, 'PERIODIC_30M' FROM bms.measurement_use;
-
-					INSERT INTO bms.measurement_reason (use_id, ordinal, reason_code, observed_value)
-					SELECT u.id, 2, 'VOLTAGE_OUTSIDE_FLOAT_BAND', 45 FROM bms.measurement_use u
-					JOIN bms.measurement m ON m.id=u.measurement_id WHERE m.source_sequence=2;
 					""");
+			connection.setAutoCommit(false);
+			var periodic = new Reason(Code.PERIODIC_30M, 1, null, null, null, null, null);
+			var voltage = new Reason(Code.VOLTAGE_OUTSIDE_FLOAT_BAND, 1, null, 45.9, 45.0, 54.0, null);
+			var first = MeasurementSampleStore.loadR3(connection, 1);
+			var second = MeasurementSampleStore.loadR3(connection, 2);
+			var context = new R3Context(1, null, null);
+			assertEquals(1, R3HistoryStore.record(connection, first, context, first.source().measuredAt(),
+					false, List.of(periodic)));
+			assertEquals(2, R3HistoryStore.record(connection, second, context, second.source().measuredAt(),
+					false, List.of(periodic, voltage)));
+			assertEquals(2, R3HistoryStore.record(connection, second, context, second.source().measuredAt(),
+					false, List.of(periodic, voltage)));
+			var inserted = R3HistoryStore.record(connection, second, new R3Context(2, null, null),
+					second.source().measuredAt(), false, List.of(periodic));
+			assertTrue(inserted > 3);
+			connection.rollback();
+
+			R3HistoryStore.record(connection, first, context, first.source().measuredAt(), false, List.of(periodic));
+			R3HistoryStore.record(connection, second, context, second.source().measuredAt(), false,
+					List.of(periodic, voltage));
+			R3HistoryStore.record(connection, second, context, second.source().measuredAt(), false,
+					List.of(periodic, voltage));
+			connection.commit();
 		}
 
 		var history = new R3HistoryReader(database);

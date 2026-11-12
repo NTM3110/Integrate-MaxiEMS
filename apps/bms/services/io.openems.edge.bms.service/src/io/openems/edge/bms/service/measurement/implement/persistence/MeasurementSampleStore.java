@@ -35,13 +35,23 @@ public final class MeasurementSampleStore {
 	private static final String INSERT = "INSERT INTO bms.measurement_sample (" + String.join(",", HEADER_COLUMNS)
 			+ ") VALUES (" + String.join(",", Collections.nCopies(HEADER_COLUMNS.size(), "?")) + ") RETURNING id";
 
+	private static final String INSERT_R3 = "INSERT INTO bms.measurement (" + String.join(",", HEADER_COLUMNS)
+			+ ", source_config_epoch, used_baseline_run_id, used_baseline_capacity_ah) VALUES ("
+			+ String.join(",", Collections.nCopies(HEADER_COLUMNS.size() + 3, "?")) + ") RETURNING id";
+
 	private MeasurementSampleStore() {
 	}
 
 	/** Acquire this before any event/stage/process/log-state locks in the same transaction. */
 	public static void lockString(Connection connection, UUID stringId) throws SQLException {
+		lockString(connection, stringId, false);
+	}
+
+	private static void lockString(Connection connection, UUID stringId, boolean r3) throws SQLException {
 		requireTransaction(connection);
-		try (var statement = connection.prepareStatement("SELECT id FROM bms.bms_string WHERE id=? FOR UPDATE")) {
+		try (var statement = connection.prepareStatement(r3
+				? "SELECT id FROM bms.battery_string WHERE id=? FOR UPDATE"
+				: "SELECT id FROM bms.bms_string WHERE id=? FOR UPDATE")) {
 			statement.setObject(1, stringId);
 			try (var rows = statement.executeQuery()) {
 				if (!rows.next()) {
@@ -56,9 +66,32 @@ public final class MeasurementSampleStore {
 	 * The returned row must receive a section-14 or calibration binding before commit.
 	 */
 	public static long findOrInsert(Connection connection, CanonicalMeasurement measurement) throws SQLException {
-		lockString(connection, measurement.stringId());
+		return findOrInsert(connection, measurement, null);
+	}
+
+	/** The R3 calculation context captured before this observation was queued for persistence. */
+	public record R3Context(long sourceConfigEpoch, Long baselineRunId, Double baselineCapacityAh) {
+	}
+
+	public static long findOrInsertR3(Connection connection, CanonicalMeasurement measurement, R3Context context)
+			throws SQLException {
+		if (measurement.context().configVersionId() == null) {
+			throw new SQLException("R3 measurement requires the configuration version used by calculation", "23502");
+		}
+		return findOrInsert(connection, measurement, java.util.Objects.requireNonNull(context));
+	}
+
+	private static long findOrInsert(Connection connection, CanonicalMeasurement measurement, R3Context context)
+			throws SQLException {
+		var r3 = context != null;
+		lockString(connection, measurement.stringId(), r3);
 		var candidates = new ArrayList<Long>();
-		try (var statement = connection.prepareStatement("""
+		try (var statement = connection.prepareStatement(r3 ? """
+				SELECT id FROM bms.measurement
+				WHERE string_id=? AND source_generation=? AND source_sequence=? AND measured_at=?
+				AND source_config_epoch=? AND used_baseline_run_id IS NOT DISTINCT FROM CAST(? AS bigint)
+				AND used_baseline_capacity_ah IS NOT DISTINCT FROM CAST(? AS numeric) ORDER BY id
+				""" : """
 				SELECT id FROM bms.measurement_sample
 				WHERE string_id=? AND source_generation=? AND source_sequence=? AND measured_at=? ORDER BY id
 				""")) {
@@ -66,6 +99,12 @@ public final class MeasurementSampleStore {
 			statement.setObject(2, measurement.source().generation());
 			statement.setLong(3, measurement.source().sequence());
 			statement.setTimestamp(4, Timestamp.from(measurement.source().measuredAt()));
+			if (r3) {
+				statement.setLong(5, context.sourceConfigEpoch());
+				statement.setObject(6, context.baselineRunId());
+				statement.setObject(7, context.baselineCapacityAh() == null
+						? null : BigDecimal.valueOf(context.baselineCapacityAh()));
+			}
 			try (var rows = statement.executeQuery()) {
 				while (rows.next()) {
 					candidates.add(rows.getLong(1));
@@ -73,13 +112,19 @@ public final class MeasurementSampleStore {
 			}
 		}
 		for (var id : candidates) {
-			if (measurement.equals(load(connection, id))) {
+			if (measurement.equals(load(connection, id, r3))) {
 				return id;
 			}
 		}
 		long id;
-		try (var statement = connection.prepareStatement(INSERT)) {
-			bind(statement, headerValues(measurement));
+		try (var statement = connection.prepareStatement(r3 ? INSERT_R3 : INSERT)) {
+			var values = new ArrayList<>(headerValues(measurement));
+			if (r3) {
+				values.add(context.sourceConfigEpoch());
+				values.add(context.baselineRunId());
+				values.add(context.baselineCapacityAh());
+			}
+			bind(statement, values);
 			try (var rows = statement.executeQuery()) {
 				if (!rows.next()) {
 					throw new SQLException("Measurement insert returned no ID");
@@ -87,7 +132,11 @@ public final class MeasurementSampleStore {
 				id = rows.getLong(1);
 			}
 		}
-		try (var statement = connection.prepareStatement("""
+		try (var statement = connection.prepareStatement(r3 ? """
+				INSERT INTO bms.measurement_cell
+				(measurement_id,cell_index,voltage_v,resistance_uohm,temperature_c,soc_pct,soh_pct,ir,quality_code,
+				 availability_warning,measured_at_epoch_ms,soc_method,soh_method) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+				""" : """
 				INSERT INTO bms.measurement_cell_sample
 				(sample_id,cell_index,voltage_v,resistance_uohm,temperature_c,soc_pct,soh_pct,ir,quality_code,
 				 availability_warning,measured_at_epoch_ms,soc_method,soh_method) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
