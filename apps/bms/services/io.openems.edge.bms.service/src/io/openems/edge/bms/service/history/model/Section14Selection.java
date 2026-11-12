@@ -15,7 +15,8 @@ public record Section14Selection(List<Reason> reasons, State nextState, boolean 
 			Double observedValue, Double referenceValue, Double milestoneAh) { }
 	public record State(UUID generation, long sequence, Instant capturedAt, Instant nextPeriodicDueAt,
 			Instant nextCurrentDueAt, long currentEpisode, long voltageEpisode, String currentPhase,
-			boolean currentAbove, boolean voltageOutside) {
-		public static State empty() { return new State(null, -1, null, null, null, 0, 0, "UNKNOWN", false, false); }
+			boolean currentAbove, boolean voltageOutside, Instant currentExcursionStartedAt,
+			Instant voltageExcursionStartedAt, Instant nextVoltageDueAt) {
+		public static State empty() { return new State(null, -1, null, null, null, 0, 0, "UNKNOWN", false, false, null, null, null); }
 	}
 }

@@ -101,6 +101,12 @@ public final class MonitoringTypedSchemaMigration {
 				)
 				""");
 			statement.execute("""
+				ALTER TABLE bms.section14_log_state
+					ADD COLUMN IF NOT EXISTS current_excursion_started_at TIMESTAMPTZ,
+					ADD COLUMN IF NOT EXISTS voltage_excursion_started_at TIMESTAMPTZ,
+					ADD COLUMN IF NOT EXISTS next_voltage_due_at TIMESTAMPTZ
+				""");
+			statement.execute("""
 				CREATE TABLE IF NOT EXISTS bms.alarm_email_cursor (
 					id INTEGER PRIMARY KEY CHECK(id=1), last_transition_id BIGINT NOT NULL DEFAULT 0
 				)

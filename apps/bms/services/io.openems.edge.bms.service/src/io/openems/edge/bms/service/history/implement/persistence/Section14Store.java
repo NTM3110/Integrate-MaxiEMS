@@ -27,6 +27,12 @@ public final class Section14Store {
 	private final BmsDatabase database;
 	public Section14Store(BmsDatabase database) {this.database=database;}
 	public void persist(BmsMonitoringSnapshot frame,double deadband,int freshness,Instant now) throws SQLException {
+		this.persist(frame, deadband, freshness, now, Section14Selector.DEFAULT_FAST_MINUTES,
+				Section14Selector.DEFAULT_FAST_LIMIT_MINUTES);
+	}
+
+	public void persist(BmsMonitoringSnapshot frame, double deadband, int freshness, Instant now,
+			int fastMinutes, int fastLimitMinutes) throws SQLException {
 		try(var connection=this.database.getConnection()) {
 			connection.setAutoCommit(false);
 			try {
@@ -42,7 +48,7 @@ public final class Section14Store {
 					insert.setObject(1,stringId);insert.executeUpdate();
 				}
 				var old=state(connection,stringId);
-				var selection=Section14Selector.select(frame,old,new Section14Selector.Context(capacity,floatVoltage,deadband,cells,freshness),now);
+				var selection=Section14Selector.select(frame,old,new Section14Selector.Context(capacity,floatVoltage,deadband,cells,freshness,fastMinutes,fastLimitMinutes),now);
 				if(selection.nextState().equals(old)) {connection.commit();return;}
 				if(!selection.reasons().isEmpty()) {
 					var sample=project(stringId,frame,cells,selection.reasons(),selection.dischargeEligible(),false,freshness,now);
@@ -91,15 +97,16 @@ public final class Section14Store {
 	private static State state(Connection connection,UUID id)throws SQLException {
 		try(var query=connection.prepareStatement("SELECT * FROM bms.section14_log_state WHERE string_id=? FOR UPDATE")){query.setObject(1,id);try(var r=query.executeQuery()){
 			r.next();return new State(r.getObject("last_source_generation",UUID.class),r.getLong("last_source_sequence"),instant(r,"last_captured_at"),instant(r,"next_periodic_due_at"),instant(r,"next_current_due_at"),
-					r.getLong("current_episode_number"),r.getLong("voltage_episode_number"),r.getString("current_phase"),r.getBoolean("current_above"),r.getBoolean("voltage_outside"));}}
+					r.getLong("current_episode_number"),r.getLong("voltage_episode_number"),r.getString("current_phase"),r.getBoolean("current_above"),r.getBoolean("voltage_outside"),
+					instant(r,"current_excursion_started_at"),instant(r,"voltage_excursion_started_at"),instant(r,"next_voltage_due_at"));}}
 	}
 	private static void saveState(Connection connection,UUID id,State s)throws SQLException {
-		try(var update=connection.prepareStatement("UPDATE bms.section14_log_state SET last_source_generation=?,last_source_sequence=?,last_captured_at=?,next_periodic_due_at=?,next_current_due_at=?,current_episode_number=?,voltage_episode_number=?,current_phase=?,current_above=?,voltage_outside=? WHERE string_id=?")) {
-			update.setObject(1,s.generation());update.setLong(2,s.sequence());update.setTimestamp(3,stamp(s.capturedAt()));update.setTimestamp(4,stamp(s.nextPeriodicDueAt()));update.setTimestamp(5,stamp(s.nextCurrentDueAt()));update.setLong(6,s.currentEpisode());update.setLong(7,s.voltageEpisode());update.setString(8,s.currentPhase());update.setBoolean(9,s.currentAbove());update.setBoolean(10,s.voltageOutside());update.setObject(11,id);update.executeUpdate();
+		try(var update=connection.prepareStatement("UPDATE bms.section14_log_state SET last_source_generation=?,last_source_sequence=?,last_captured_at=?,next_periodic_due_at=?,next_current_due_at=?,current_episode_number=?,voltage_episode_number=?,current_phase=?,current_above=?,voltage_outside=?,current_excursion_started_at=?,voltage_excursion_started_at=?,next_voltage_due_at=? WHERE string_id=?")) {
+			update.setObject(1,s.generation());update.setLong(2,s.sequence());update.setTimestamp(3,stamp(s.capturedAt()));update.setTimestamp(4,stamp(s.nextPeriodicDueAt()));update.setTimestamp(5,stamp(s.nextCurrentDueAt()));update.setLong(6,s.currentEpisode());update.setLong(7,s.voltageEpisode());update.setString(8,s.currentPhase());update.setBoolean(9,s.currentAbove());update.setBoolean(10,s.voltageOutside());update.setTimestamp(11,stamp(s.currentExcursionStartedAt()));update.setTimestamp(12,stamp(s.voltageExcursionStartedAt()));update.setTimestamp(13,stamp(s.nextVoltageDueAt()));update.setObject(14,id);update.executeUpdate();
 		}
 	}
 	public static CanonicalMeasurement project(UUID id,BmsMonitoringSnapshot f,int configured,List<Reason> reasons,boolean eligible,boolean includeCells,int freshnessSeconds,Instant now) {
-		boolean periodic=reasons.stream().anyMatch(r->r.code()==Code.PERIODIC_30M);
+		boolean periodic=reasons.stream().anyMatch(r->r.code()==Code.PERIODIC_30M || r.code()==Code.CURRENT_ABOVE_0_1C || r.code()==Code.VOLTAGE_OUTSIDE_FLOAT_BAND);
 		boolean voltage=periodic||reasons.stream().anyMatch(r->r.code()==Code.VOLTAGE_OUTSIDE_FLOAT_BAND);
 		boolean discharge=reasons.stream().anyMatch(r->r.code()==Code.DISCHARGE_10AH||r.code()==Code.DISCHARGE_TEST_RESULT);
 		var v=f.string();

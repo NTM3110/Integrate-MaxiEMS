@@ -23,7 +23,28 @@ public class Section14SelectorTest {
     @Test public void currentCadenceDoesNotInventPeriodicReason(){
         var first=Section14Selector.select(frame(1,AT,1.,CurrentQuality.FRESH),State.empty(),CONTEXT,AT);
         var next=Section14Selector.select(frame(2,AT.plusSeconds(300),1.,CurrentQuality.FRESH),first.nextState(),CONTEXT,AT.plusSeconds(300));
-        assertEquals(Set.of(Code.CURRENT_5M),codes(next));
+        assertTrue(codes(next).isEmpty());
+    }
+    @Test public void fastSamplesUseClockBoundariesAndPeriodicSamplesKeepExceededReasonAfterLimit() {
+        var start = AT.plusSeconds(13 * 60);
+        var first = Section14Selector.select(frame(1,start,20.,CurrentQuality.FRESH),State.empty(),CONTEXT,start);
+        assertEquals(Set.of(Code.CURRENT_ABOVE_0_1C),codes(first));
+        var minute14 = start.plusSeconds(60);
+        var early = Section14Selector.select(frame(2,minute14,20.,CurrentQuality.FRESH),first.nextState(),CONTEXT,minute14);
+        assertTrue(codes(early).isEmpty());
+        var minute15 = start.plusSeconds(120);
+        var fast = Section14Selector.select(frame(3,minute15,20.,CurrentQuality.FRESH),early.nextState(),CONTEXT,minute15);
+        assertEquals(Set.of(Code.CURRENT_ABOVE_0_1C),codes(fast));
+        assertEquals(minute15,fast.reasons().get(0).dueAt());
+        var periodicAt = AT.plusSeconds(30 * 60);
+        var periodic = Section14Selector.select(frame(4,periodicAt,20.,CurrentQuality.FRESH),fast.nextState(),CONTEXT,periodicAt);
+        assertEquals(Set.of(Code.CURRENT_ABOVE_0_1C,Code.DISCHARGING_30M,Code.PERIODIC_30M),codes(periodic));
+        var afterLimitAt = periodicAt.plusSeconds(24 * 60 * 60);
+        var afterLimit = Section14Selector.select(frame(5,afterLimitAt,20.,CurrentQuality.FRESH),periodic.nextState(),CONTEXT,afterLimitAt);
+        assertEquals(Set.of(Code.CURRENT_ABOVE_0_1C,Code.DISCHARGING_30M,Code.PERIODIC_30M),codes(afterLimit));
+        assertNull(afterLimit.reasons().stream().filter(r -> r.code()==Code.CURRENT_ABOVE_0_1C).findFirst().orElseThrow().dueAt());
+        var charging = Section14Selector.select(frame(1,start,-20.,CurrentQuality.FRESH),State.empty(),CONTEXT,start);
+        assertTrue(codes(charging).isEmpty());
     }
     @Test public void excursionsAreEdgesAndInvalidCurrentCannotResetThem(){
         var first=Section14Selector.select(frame(1,AT,16.,CurrentQuality.FRESH),State.empty(),CONTEXT,AT);

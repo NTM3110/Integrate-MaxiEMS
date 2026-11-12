@@ -12,6 +12,8 @@ import org.osgi.service.component.annotations.Deactivate;
 import org.osgi.service.component.annotations.Reference;
 import org.osgi.service.component.annotations.ReferenceCardinality;
 import org.osgi.service.component.annotations.ReferencePolicy;
+import org.osgi.service.metatype.annotations.Designate;
+import org.osgi.service.metatype.annotations.ObjectClassDefinition;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import io.openems.edge.bms.service.history.contracts.Section14HistoryService;
@@ -21,15 +23,29 @@ import io.openems.edge.bms.service.persistence.implement.BmsDatabase;
 
 /** Isolated worker evaluates section-14 reasons; it does not append on every poll. */
 @Component(name="Bms.Monitoring.Section14",service=Section14HistoryService.class,immediate=true)
+@Designate(ocd = Section14HistoryWriter.Config.class)
 public final class Section14HistoryWriter implements Section14HistoryService {
 	private static final Logger LOG=LoggerFactory.getLogger(Section14HistoryWriter.class);
 	@Reference private BmsDatabase database;
 	private final CopyOnWriteArrayList<BmsMonitoringSnapshotProvider> providers=new CopyOnWriteArrayList<>();
 	private ScheduledExecutorService executor;
+	private int fastMinutes;
+	private int fastLimitMinutes;
+
+	@ObjectClassDefinition(name = "BMS measurement history")
+	public @interface Config {
+		int fastMinutes() default Section14Selector.DEFAULT_FAST_MINUTES;
+		int fastLimitMinutes() default Section14Selector.DEFAULT_FAST_LIMIT_MINUTES;
+	}
 	@Reference(service=BmsMonitoringSnapshotProvider.class,cardinality=ReferenceCardinality.MULTIPLE,policy=ReferencePolicy.DYNAMIC)
 	protected void addMonitoringProvider(BmsMonitoringSnapshotProvider provider){this.providers.addIfAbsent(provider);}
 	protected void removeMonitoringProvider(BmsMonitoringSnapshotProvider provider){this.providers.remove(provider);}
-	@Activate protected void activate(){
+	@Activate protected void activate(Config config){
+		if (config.fastMinutes() < 1 || config.fastMinutes() > 60 || config.fastLimitMinutes() < 1) {
+			throw new IllegalArgumentException("Invalid BMS history fast interval or time limit");
+		}
+		this.fastMinutes = config.fastMinutes();
+		this.fastLimitMinutes = config.fastLimitMinutes();
 		this.executor=Executors.newSingleThreadScheduledExecutor(r->{var t=new Thread(r,"bms-section14-writer");t.setDaemon(true);return t;});
 		this.executor.scheduleWithFixedDelay(this::poll,0,5,TimeUnit.SECONDS);
 	}
@@ -39,7 +55,7 @@ public final class Section14HistoryWriter implements Section14HistoryService {
 		var store=new Section14Store(this.database);
 		for(var provider:this.providers)try{
 			var frame=provider.latestFrame();if(frame==null||!provider.stringKey().equals(frame.stringKey()))continue;
-			store.persist(frame,provider.currentDeadbandA(),provider.snapshotFreshnessSeconds(),Instant.now());
+			store.persist(frame,provider.currentDeadbandA(),provider.snapshotFreshnessSeconds(),Instant.now(),this.fastMinutes,this.fastLimitMinutes);
 		}catch(Exception error){LOG.warn("Section14 persistence unavailable for [{}]",provider.stringKey(),error);}
 	}
 	@Override public Page list(Filter filter)throws SQLException{return new Section14Store(this.database).list(filter);}

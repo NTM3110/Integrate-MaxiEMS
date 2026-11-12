@@ -51,9 +51,11 @@ public class Section14StorePostgresTest {
         var first=store.list(filter(null,null,500,null));assertEquals(1,first.records().size());assertTrue(first.records().get(0).reasons().size()>1);
         assertEquals("CURRENT_INFERRED",first.records().get(0).eligibilitySource());
         store.persist(frame(3,AT.plusSeconds(300),1.),.2,60,AT.plusSeconds(300));
+        assertEquals(1,store.list(filter(null,null,500,null)).records().size());
+        store.persist(frame(4,AT.plusSeconds(1800),1.),.2,60,AT.plusSeconds(1800));
         var page=store.list(filter(null,null,1,null));assertEquals(1,page.records().size());assertNotNull(page.nextCursor());
         assertEquals(1,store.list(filter(null,null,1,page.nextCursor())).records().size());
-        assertEquals(1,store.list(filter("PERIODIC_30M",null,500,null)).records().size());
+        assertEquals(2,store.list(filter("PERIODIC_30M",null,500,null)).records().size());
         var detail=store.get(first.records().get(0).id());assertTrue(detail.cells().isEmpty());assertNull(detail.record().measurements().batterySohAveragePct());
     }
     @Test public void emptyRecordOrRemovingLastReasonRollsBackAtCommit()throws Exception{
