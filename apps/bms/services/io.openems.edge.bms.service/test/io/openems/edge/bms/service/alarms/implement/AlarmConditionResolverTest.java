@@ -73,6 +73,29 @@ public class AlarmConditionResolverTest {
 	}
 
 	@Test
+	public void missingTcRaisesStringAlarmButOnlyFailedTaCellStaysActive() {
+		var original = frame(OperatingMode.UNKNOWN, ModeQuality.UNAVAILABLE, null, false, List.of());
+		var measuredAt = original.capturedAt().toEpochMilli();
+		var healthy = new BmsMonitoringSnapshot.CellMeasurements(1, 2.2, 1_800.0, 25.0, null, null, null,
+				null, null, null, measuredAt, 0L, CellMeasurementQuality.FRESH);
+		var failed = new BmsMonitoringSnapshot.CellMeasurements(2, 2.2, 1_800.0, 25.0, null, null,
+				"MODBUS_COMMUNICATION_FAILED", null, null, null, measuredAt - 1_000, 1_000L,
+				CellMeasurementQuality.RETAINED);
+		var frame = new BmsMonitoringSnapshot(original.stringKey(), original.snapshotGeneration(),
+				original.snapshotSequence(), original.capturedAt(), null, CurrentQuality.MISSING, false,
+				original.reference(), original.string(), Map.of(1, healthy, 2, failed), original.thresholds(),
+				original.activeCalibration(), original.operatingMode(), original.currentDirectionMapping(),
+				original.activeAlarms(), original.alarmMask(), original.alarmDetails(), "TC unavailable");
+		var alarm = Alarm.SENSOR_MODULE_FAILURE;
+		var rule = AlarmLifecyclePolicy.defaults().rule(alarm);
+
+		assertEquals(Observation.ACTIVE, AlarmConditionResolver.resolve(frame, alarm, null, null, false, rule).observation());
+		assertEquals(Observation.CLEAR, AlarmConditionResolver.resolve(frame, alarm, 1, null, true, rule).observation());
+		assertEquals(Observation.ACTIVE, AlarmConditionResolver.resolve(frame, alarm, 2, null, true, rule).observation());
+		assertEquals(Observation.SUSPENDED, AlarmConditionResolver.resolve(frame, alarm, 3, null, true, rule).observation());
+	}
+
+	@Test
 	public void failedCellSuspendsOnlyItsOwnAlarmWhileStringAlarmStillClears() {
 		var original = frame(OperatingMode.IDLE, ModeQuality.VALID, 0.1, false, List.of());
 		var retained = new BmsMonitoringSnapshot.CellMeasurements(1, 1.8, 1_800.0, 25.0,

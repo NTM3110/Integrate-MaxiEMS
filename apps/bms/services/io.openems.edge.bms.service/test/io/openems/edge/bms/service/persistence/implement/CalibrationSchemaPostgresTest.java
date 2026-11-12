@@ -241,7 +241,18 @@ public class CalibrationSchemaPostgresTest {
 			seed(connection,actorId,stringId);
 			existingEventId=store().create(new CreateCommand(stringId,monthlyConfiguration(),null,operator(actorId))).event().id();
 			long stageId=insertStage(connection,existingEventId);
-			insertSample(connection,existingEventId,stageId,UUID.randomUUID(),1);
+			StringConfigVersionStore.captureCurrent(connection, stringId);
+			long versionId;
+			try (var version = connection.prepareStatement(
+					"SELECT current_config_version_id FROM bms.bms_string WHERE id=?")) {
+				version.setObject(1, stringId);
+				try (var row = version.executeQuery()) {
+					assertTrue(row.next());
+					versionId = row.getLong(1);
+				}
+			}
+			insertSample(connection, existingEventId, stageId, UUID.randomUUID(), 1, 1,
+					java.time.Instant.ofEpochMilli(1_700_000_001_000L), -.05, versionId);
 			appendFixtureTransition(connection,existingEventId,stageId,null,"NOT_STARTED","TEST",actorId,0);
 			try(var evidence=connection.prepareStatement("INSERT INTO bms.calibration_manual_evidence(calibration_event_id,calibration_stage_id,evidence_type,status,actor_id,actor_name) VALUES (?,?,'LEGACY_NOTE','RECORDED',?,'Operator Name')")){
 				evidence.setLong(1,existingEventId);evidence.setLong(2,stageId);evidence.setObject(3,actorId);evidence.executeUpdate();
@@ -271,17 +282,6 @@ public class CalibrationSchemaPostgresTest {
 			var store=store();var migrated=store.get(existingEventId);
 			assertEquals("Operator Name",migrated.event().createdByName());assertEquals(1,migrated.stages().size());
 			var samples=store.samples(existingEventId);assertEquals(1,samples.size());assertEquals(1,samples.get(0).cells().size());
-			assertTrue(samples.get(0).usedConfig().isEmpty());
-			StringConfigVersionStore.captureCurrent(connection, stringId);
-			try (var link = connection.prepareStatement("""
-					UPDATE bms.measurement_sample
-					SET config_version_id=(SELECT current_config_version_id FROM bms.bms_string WHERE id=?)
-					WHERE id=(SELECT measurement_sample_id FROM bms.calibration_sample WHERE id=?)
-					""")) {
-				link.setObject(1, stringId);
-				link.setLong(2, samples.get(0).id());
-				assertEquals(1, link.executeUpdate());
-			}
 			var saved = store.samples(existingEventId).get(0).usedConfig();
 			assertFalse(saved.isEmpty());
 			try (var update = connection.prepareStatement(
@@ -2572,6 +2572,11 @@ public class CalibrationSchemaPostgresTest {
 	}
 	private static void insertSample(Connection connection,long eventId,long stageId,UUID generation,
 			long sequence,int cellCount,java.time.Instant time,double current)throws SQLException{
+		insertSample(connection,eventId,stageId,generation,sequence,cellCount,time,current,null);
+	}
+
+	private static void insertSample(Connection connection,long eventId,long stageId,UUID generation,
+			long sequence,int cellCount,java.time.Instant time,double current,Long configVersionId)throws SQLException{
 		boolean ownTransaction=connection.getAutoCommit();
 		if(ownTransaction)connection.setAutoCommit(false);
 		try {
@@ -2584,7 +2589,7 @@ public class CalibrationSchemaPostgresTest {
 					90D,95D,1000D,"VALID",null,time.toEpochMilli(),"VOLTAGE_ESTIMATE","RESISTANCE_ESTIMATE"));
 			var sample=new CanonicalMeasurement(stringId,new CanonicalMeasurement.Source(generation,sequence,time),
 					new CanonicalMeasurement.Context(2,time.toEpochMilli(),"FRESH","NEGATIVE",1,"VALID",null,null,
-							"VOLTAGE_ESTIMATE","RESISTANCE_ESTIMATE",-current,current,false),
+							"VOLTAGE_ESTIMATE","RESISTANCE_ESTIMATE",-current,current,false,configVersionId),
 					new CanonicalMeasurement.Values(4.6,2.3,current,4.6*current,null,2.31,2.31,2.31,1000D,1000D,
 							25D,25D,25D,90D,null,95D,95D,1,1,1,1,1,cellCount),cells);
 			MeasurementSampleStore.lockString(connection,stringId);

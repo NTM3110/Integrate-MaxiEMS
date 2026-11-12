@@ -31,6 +31,24 @@ public final class AlarmConditionResolver {
 			if (active != null) {
 				return new Result(Observation.ACTIVE, active.observedValue(), active.thresholdValue(), active.reason());
 			}
+			if (cellIndex != null) {
+				var subject = cell(frame, cellIndex);
+				if (frame.stale() || subject == null) {
+					return new Result(Observation.SUSPENDED, null, previousThreshold,
+							"No current TA cell observation");
+				}
+				var warning = subject.availabilityWarning();
+				var quality = subject.quality();
+				if (warning != null || quality == BmsMonitoringSnapshot.CellMeasurementQuality.STALE
+						|| quality == BmsMonitoringSnapshot.CellMeasurementQuality.UNAVAILABLE) {
+					return new Result(Observation.ACTIVE, null, previousThreshold,
+							warning == null ? "CELL_DATA_" + quality.name() : warning);
+				}
+				if (quality != BmsMonitoringSnapshot.CellMeasurementQuality.FRESH) {
+					return new Result(Observation.SUSPENDED, null, previousThreshold, "TA cell data is retained");
+				}
+				return new Result(Observation.CLEAR, null, previousThreshold, "TA cell quality recovered");
+			}
 			if (degraded(frame)) {
 				return new Result(Observation.ACTIVE, null, previousThreshold, "Frame or current quality is degraded");
 			}
