@@ -7,6 +7,7 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.List;
@@ -29,6 +30,9 @@ import io.openems.edge.bms.service.strings.contracts.BmsStringManager;
 import io.openems.edge.bms.service.auth.model.AuthenticatedPrincipal;
 import io.openems.edge.bms.service.auth.model.PlatformRole;
 import io.openems.edge.bms.service.calibration.implement.CalibrationConflictException;
+import io.openems.edge.bms.service.calculation.contracts.BmsStringCalculator;
+import io.openems.edge.bms.service.calculation.model.BmsCalculationSnapshot;
+import io.openems.edge.common.component.ComponentManager;
 import io.openems.edge.bms.service.calibration.model.CalibrationEventConfiguration;
 import io.openems.edge.bms.service.calibration.model.CalibrationEventConfiguration.DischargeEndpointMode;
 import io.openems.edge.bms.service.calibration.model.CalibrationEventConfiguration.DischargeMethod;
@@ -2003,6 +2007,44 @@ public class CalibrationSchemaPostgresTest {
 				new io.openems.edge.bms.service.calibration.model.CalibrationEventModels.CompleteProcessCommand(
 						active.event().id(), stage.id(), boost.id(), 3, "manual bypass"), actor));
 		assertEquals(3, store.get(active.event().id()).event().eventVersion());
+
+		var reading = new java.util.concurrent.atomic.AtomicReference<BmsCalculationSnapshot>();
+		var calculator = (BmsStringCalculator) Proxy.newProxyInstance(BmsStringCalculator.class.getClassLoader(),
+				new Class<?>[] { BmsStringCalculator.class },
+				(proxy, method, arguments) -> method.getName().equals("latestSnapshot") ? reading.get() : null);
+		var manager = (ComponentManager) Proxy.newProxyInstance(ComponentManager.class.getClassLoader(),
+				new Class<?>[] { ComponentManager.class },
+				(proxy, method, arguments) -> method.getName().equals("getComponent") ? calculator : null);
+		var managerField = CalibrationEventStore.class.getDeclaredField("componentManager");
+		managerField.setAccessible(true);
+		managerField.set(store, manager);
+		var confirm = new io.openems.edge.bms.service.calibration.model.CalibrationEventModels.CompleteProcessCommand(
+				active.event().id(), stage.id(), boost.id(), 3, "OPERATOR_CONFIRMED");
+		assertThrows(IllegalArgumentException.class, () -> store.completeProcess(confirm, actor));
+		assertTrue(store.samples(active.event().id()).isEmpty());
+
+		long measuredAt = System.currentTimeMillis();
+		var cells = java.util.Map.of(
+				1, new BmsCalculationSnapshot.Cell(1, 2.30, 25.0, 500, 90.0, 95.0, null, null),
+				2, new BmsCalculationSnapshot.Cell(2, 2.31, 25.0, 520, 90.0, 95.0, null, null));
+		reading.set(new BmsCalculationSnapshot(UUID.randomUUID(), 1, measuredAt, 2, 25.0, 5.0, measuredAt,
+				BmsCalculationSnapshot.CurrentQuality.FRESH, null, 90.0, 95.0, 4.61, 2.30, 2.305, 25.0, 510.0,
+				2.31, 2, 2.30, 1, 25.0, 1, 25.0, 1, 520, 2, 500, 1, cells, null));
+
+		var completed = store.completeProcess(confirm, actor);
+		assertEquals(4, completed.event().eventVersion());
+		assertEquals(ProcessState.COMPLETED, completed.processes().stream().filter(value -> value.id() == boost.id())
+				.findFirst().orElseThrow().state());
+		assertEquals(ProcessState.ACTIVE, completed.processes().stream().filter(value -> value.id() == floatProcess.id())
+				.findFirst().orElseThrow().state());
+		var evidence = store.samples(active.event().id()).getFirst();
+		assertEquals("FINAL_SNAPSHOT", evidence.persistenceReason());
+		assertEquals(4.61, evidence.stringVoltageV(), 0.001);
+		var transition = store.history(active.event().id()).transitions().stream()
+				.filter(value -> "MANUAL_COMPLETION_CONFIRMED".equals(value.action())).findFirst().orElseThrow();
+		assertEquals("Operator Name", transition.actorName());
+		assertEquals(evidence.id(), transition.evidence().getAsJsonObject().get("calibrationSampleId").getAsLong());
+
 	}
 
 	@Test

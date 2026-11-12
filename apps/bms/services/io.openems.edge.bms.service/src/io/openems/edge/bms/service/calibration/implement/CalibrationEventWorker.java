@@ -157,6 +157,17 @@ public class CalibrationEventWorker implements ActiveCalibrationContextProvider 
 
 	static CalibrationStageEvaluation<?> evaluate(WorkerEvent event, CalibrationMeasurement measurement,
 			long nowMillis) {
+		return evaluate(event, measurement, nowMillis, false);
+	}
+
+	/** Validates actual evidence without advancing the worker's sample sequence or stability timers. */
+	public static CalibrationStageEvaluation<?> evaluateManualCompletion(WorkerEvent event,
+			CalibrationMeasurement measurement, long nowMillis) {
+		return evaluate(event, measurement, nowMillis, true);
+	}
+
+	private static CalibrationStageEvaluation<?> evaluate(WorkerEvent event, CalibrationMeasurement measurement,
+			long nowMillis, boolean manual) {
 		var configuration = configurationForEvaluation(event);
 		/*
 		 * A Float target identifies the second process inside a charge stage. It is
@@ -168,15 +179,15 @@ public class CalibrationEventWorker implements ActiveCalibrationContextProvider 
 		if ("FLOAT_SETTLEMENT_TO_VFLOAT".equals(event.processType())
 				|| "RECOVERY_FLOAT_STABILIZATION".equals(event.processType())) {
 			return new FloatChargeStageMonitor().evaluate(configuration, event.stageType(), measurement,
-					checkpoint(event, FloatChargeStageMonitor.Checkpoint.class), nowMillis, event.demoTimeScaleFactor());
+					manual ? null : checkpoint(event, FloatChargeStageMonitor.Checkpoint.class), nowMillis, event.demoTimeScaleFactor());
 		}
 		return switch (event.stageType()) {
 		case INITIAL_CHARGE, RECHARGE -> new ChargeStageMonitor().evaluate(configuration, event.stageType(),
-				measurement, checkpoint(event, ChargeStageMonitor.Checkpoint.class), nowMillis);
+				measurement, manual ? null : checkpoint(event, ChargeStageMonitor.Checkpoint.class), nowMillis);
 		case PRE_DISCHARGE_FLOAT -> new CooldownStageMonitor().evaluate(configuration, event.stageType(), measurement,
-				checkpoint(event, CooldownStageMonitor.Checkpoint.class), nowMillis);
+				manual ? null : checkpoint(event, CooldownStageMonitor.Checkpoint.class), nowMillis);
 		case POST_RECHARGE_FLOAT -> new FloatChargeStageMonitor().evaluate(configuration, event.stageType(), measurement,
-				checkpoint(event, FloatChargeStageMonitor.Checkpoint.class), nowMillis, event.demoTimeScaleFactor());
+				manual ? null : checkpoint(event, FloatChargeStageMonitor.Checkpoint.class), nowMillis, event.demoTimeScaleFactor());
 		case DISCHARGE -> new DischargeStageMonitor().evaluate(configuration, event.stageType(), measurement,
 				checkpoint(event, DischargeStageMonitor.Checkpoint.class), nowMillis, event.demoTimeScaleFactor(),
 				dischargeMaxWrongCurrentDirectionSamples(event));

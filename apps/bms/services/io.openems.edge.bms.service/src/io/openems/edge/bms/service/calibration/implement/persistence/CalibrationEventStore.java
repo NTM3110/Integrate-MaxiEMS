@@ -19,6 +19,9 @@ import io.openems.edge.bms.service.calibration.model.CalibrationEventConfigurati
 import io.openems.edge.bms.service.calibration.model.CalibrationEventModels;
 import io.openems.edge.bms.service.calibration.model.CalibrationEventType;
 import io.openems.edge.bms.service.calibration.model.CalibrationMeasurement;
+import io.openems.edge.bms.service.calibration.implement.CalibrationEventWorker;
+import io.openems.edge.bms.service.calculation.contracts.BmsStringCalculator;
+import io.openems.edge.common.component.ComponentManager;
 import io.openems.edge.bms.service.calibration.model.CalibrationStageEvaluation;
 import io.openems.edge.bms.service.calibration.model.CalibrationStageType;
 
@@ -104,6 +107,8 @@ public class CalibrationEventStore {
 
 	@Reference
 	private BmsDatabase database;
+	@Reference
+	private ComponentManager componentManager;
 	private final Set<Long> warnedIncompatibleWorkerEvents = ConcurrentHashMap.newKeySet();
 
 	public EventDetail create(CreateCommand command) throws SQLException {
@@ -520,6 +525,9 @@ public class CalibrationEventStore {
 						.orElseThrow(() -> new IllegalArgumentException("Calibration process was not found"));
 				if (process.state() != ProcessState.ACTIVE) {
 					throw new IllegalArgumentException("Only an active calibration process can be completed");
+				}
+				if ("OPERATOR_CONFIRMED".equals(command.reason())) {
+					return this.completeProcessWithConfirmation(c, detail, process, actor);
 				}
 				validateManualProcessCompletion(process);
 				if ("CONTROLLED_DISCHARGE".equals(process.type())) {
@@ -1205,6 +1213,69 @@ public class CalibrationEventStore {
 		throw new IllegalArgumentException("This process is started only by the authoritative calibration flow");
 	}
 
+	private static final Set<String> CONFIRMABLE_PROCESS_TYPES = Set.of(
+			"BOOST_CHARGE_TO_VBOOST", "FLOAT_SETTLEMENT_TO_VFLOAT", "COOL_DOWN_TO_AMBIENT",
+			"RECOVERY_CHARGE_TO_VBOOST", "RECOVERY_FLOAT_STABILIZATION");
+
+	private EventDetail completeProcessWithConfirmation(Connection connection, EventDetail detail, Process process,
+			AuthenticatedPrincipal actor) throws SQLException {
+		if (!CONFIRMABLE_PROCESS_TYPES.contains(process.type())) {
+			throw new IllegalArgumentException("This process does not support manual completion");
+		}
+		var expected = activeWorkerEvents(connection, Set.of()).stream()
+				.filter(event -> event.eventId() == detail.event().id() && event.processId() != null && event.processId() == process.id())
+				.findFirst().orElseThrow(() -> new IllegalArgumentException("The active process changed"));
+		io.openems.edge.bms.service.calculation.model.BmsCalculationSnapshot snapshot;
+		try {
+			BmsStringCalculator calculator = this.componentManager.getComponent("ctrlBmsHuasuCalc-" + expected.stringKey());
+			snapshot = calculator.latestSnapshot();
+		} catch (io.openems.common.exceptions.OpenemsException unavailable) {
+			throw new IllegalArgumentException("Wait for a new valid measurement before completing this process", unavailable);
+		}
+		if (snapshot == null || process.startedAt() == null || snapshot.capturedAt() < process.startedAt().toEpochMilli()) {
+			throw new IllegalArgumentException("Wait for a new valid measurement before completing this process");
+		}
+
+		var measurement = CalibrationMeasurement.fromSnapshot(snapshot, expected.configuration());
+		long now = System.currentTimeMillis();
+		var evaluation = CalibrationEventWorker.evaluateManualCompletion(expected, measurement, now);
+		if (!evaluation.blockers().isEmpty()) {
+			throw new IllegalArgumentException("Wait for a new valid measurement before completing this process: "
+					+ evaluation.blockers().getFirst());
+		}
+
+		var write = new SampleWrite(measurement, evaluation, "VALID", null, now);
+		var reasons = List.of(CalibrationStageEvaluation.PersistenceReason.FINAL_SNAPSHOT);
+		long sample = Math.abs(insertSample(connection, expected, write, reasons));
+		insertSampleReasons(connection, sample, reasons, List.of());
+		var evidence = automaticPolicyEvidence(connection, expected, sample, write);
+
+		long version = detail.event().eventVersion() + 1;
+		try (var update = connection.prepareStatement("""
+				UPDATE bms.calibration_event SET event_version=?, measurement_revision=measurement_revision+1,
+					updated_at=now() WHERE id=?
+				""")) {
+			update.setLong(1, version);
+			update.setLong(2, detail.event().id());
+			update.executeUpdate();
+		}
+
+		if (process.type().equals("COOL_DOWN_TO_AMBIENT")) {
+			completeAutomaticProcess(connection, expected, "MANUAL_FINAL_SNAPSHOT", evidence, actor);
+		} else {
+			autoAdvanceBoostToFloat(connection, expected, evidence, actor);
+		}
+		try (var update = connection.prepareStatement(
+				"UPDATE bms.calibration_process SET completed_by=? WHERE id=? AND state='COMPLETED'")) {
+			update.setObject(1, actor.id());
+			update.setLong(2, process.id());
+			if (update.executeUpdate() != 1) {
+				throw new IllegalStateException("The process could not advance after operator confirmation");
+			}
+		}
+		return loadDetail(connection, detail.event().id(), false);
+	}
+
 	static void validateManualProcessCompletion(Process process) {
 		if (CalibrationProcessDefinition.SamplingPolicy.FINAL_SNAPSHOT.name().equals(process.samplingPolicy())) {
 			throw new IllegalArgumentException(
@@ -1732,8 +1803,15 @@ public class CalibrationEventStore {
 
 	public List<WorkerEvent> activeWorkerEvents() throws SQLException {
 		var incompatibleEventIds = incompatibleActiveWorkerEventIds();
+		try (var connection = this.database.getConnection()) {
+			return activeWorkerEvents(connection, incompatibleEventIds);
+		}
+	}
+
+	private static List<WorkerEvent> activeWorkerEvents(Connection connection, Set<Long> incompatibleEventIds)
+			throws SQLException {
 		var events = new ArrayList<WorkerEvent>();
-		try (var connection = this.database.getConnection(); var query = connection.prepareStatement("""
+		try (var query = connection.prepareStatement("""
 			SELECT e.id,st.id,e.string_id,s.string_key,bms.calibration_configuration_json(e.id),
 				COALESCE((SELECT CASE WHEN bms.calibration_stage_properties(prerequisite.id)->>'demoTimeScaleFactor' IN ('1','60')
 					THEN (bms.calibration_stage_properties(prerequisite.id)->>'demoTimeScaleFactor')::integer ELSE 1 END
@@ -2045,7 +2123,7 @@ public class CalibrationEventStore {
 				}
 				CalibrationListsRepository.writeEventBlockers(c,expected.eventId(),codes);
 				if (automaticCompletion) autoAdvanceBoostToFloat(c, expected,
-						automaticPolicyEvidence(c, expected, sampleId, write));
+						automaticPolicyEvidence(c, expected, sampleId, write), null);
 				return true;
 			});
 		}
@@ -2375,13 +2453,14 @@ public class CalibrationEventStore {
 	}
 
 	/** The worker changes only physical process/stage state; it never sends a charger command. */
-	private static void autoAdvanceBoostToFloat(Connection connection, WorkerEvent event, JsonObject completionEvidence)
+	private static void autoAdvanceBoostToFloat(Connection connection, WorkerEvent event, JsonObject completionEvidence,
+			AuthenticatedPrincipal actor)
 			throws SQLException {
 		if (event.processId() == null) return;
 		if ("FLOAT_SETTLEMENT_TO_VFLOAT".equals(event.processType())
 				|| "RECOVERY_FLOAT_STABILIZATION".equals(event.processType())) {
 			if (event.stageType() == CalibrationStageType.INITIAL_CHARGE) {
-				completeAutomaticProcess(connection, event, "AUTO_FLOAT_STABLE", completionEvidence);
+				completeAutomaticProcess(connection, event, "AUTO_FLOAT_STABLE", completionEvidence, actor);
 				return;
 			}
 			try (var complete = connection.prepareStatement("""
@@ -2390,8 +2469,7 @@ public class CalibrationEventStore {
 				""")) {
 				complete.setLong(1, event.processId());
 				if (complete.executeUpdate() == 1) {
-					appendAutomaticProcessTransition(connection, event.eventId(), event.stageId(), event.processId(),
-							"ACTIVE", "COMPLETED", "AUTO_FLOAT_STABLE", completionEvidence);
+					recordProcessCompletion(connection, event, "AUTO_FLOAT_STABLE", completionEvidence, actor);
 					appendAutomaticStageTransition(connection, event.eventId(), event.stageId(), "ACTIVE", "ACTIVE",
 							"AUTO_FLOAT_STABLE", completionEvidence);
 				}
@@ -2411,7 +2489,7 @@ public class CalibrationEventStore {
 		}
 		if (nextId == null) {
 			if (event.stageType() == CalibrationStageType.RECHARGE) {
-				autoAdvanceRecoveryBoostToFloat(connection, event, completionEvidence);
+				autoAdvanceRecoveryBoostToFloat(connection, event, completionEvidence, actor);
 			}
 			return;
 		}
@@ -2430,8 +2508,7 @@ public class CalibrationEventStore {
 			start.executeUpdate();
 		}
 		CalibrationListsRepository.writeEventBlockers(connection,event.eventId(),List.of());
-		appendAutomaticProcessTransition(connection, event.eventId(), event.stageId(), event.processId(), "ACTIVE",
-				"COMPLETED", "AUTO_REACHED_VBOOST");
+		recordProcessCompletion(connection, event, "AUTO_REACHED_VBOOST", completionEvidence, actor);
 		appendAutomaticProcessTransition(connection, event.eventId(), event.stageId(), nextId, "NOT_STARTED", "ACTIVE",
 				"AUTO_START_FLOAT", appliedPolicyEvidence(connection, nextId));
 		appendAutomaticStageTransition(connection, event.eventId(), event.stageId(), "ACTIVE", "ACTIVE",
@@ -2439,7 +2516,7 @@ public class CalibrationEventStore {
 	}
 
 	private static void completeAutomaticProcess(Connection connection, WorkerEvent event, String action,
-			JsonElement evidence)
+			JsonElement evidence, AuthenticatedPrincipal actor)
 			throws SQLException {
 		try (var complete = connection.prepareStatement("""
 			UPDATE bms.calibration_process SET state='COMPLETED',completed_at=now(),updated_at=now()
@@ -2448,10 +2525,20 @@ public class CalibrationEventStore {
 			complete.setLong(1, event.processId());
 			if (complete.executeUpdate() != 1) return;
 		}
-		appendAutomaticProcessTransition(connection, event.eventId(), event.stageId(), event.processId(), "ACTIVE",
-				"COMPLETED", action, evidence);
+		recordProcessCompletion(connection, event, action, evidence, actor);
 		appendAutomaticStageTransition(connection, event.eventId(), event.stageId(), "ACTIVE", "ACTIVE", action,
 				evidence);
+	}
+
+	private static void recordProcessCompletion(Connection connection, WorkerEvent event, String automaticAction,
+			JsonElement evidence, AuthenticatedPrincipal actor) throws SQLException {
+		if (actor == null) {
+			appendAutomaticProcessTransition(connection, event.eventId(), event.stageId(), event.processId(), "ACTIVE",
+					"COMPLETED", automaticAction, evidence);
+		} else {
+			appendProcessTransition(connection, event.eventId(), event.stageId(), event.processId(), "ACTIVE", "COMPLETED",
+					"MANUAL_COMPLETION_CONFIRMED", null, actor, eventVersion(connection, event.eventId()), evidence);
+		}
 	}
 
 	/**
@@ -2461,7 +2548,7 @@ public class CalibrationEventStore {
 	 * confirmation is implied by this state-only transition.
 	 */
 	private static void autoAdvanceRecoveryBoostToFloat(Connection connection, WorkerEvent event,
-			JsonObject completionEvidence) throws SQLException {
+			JsonObject completionEvidence, AuthenticatedPrincipal actor) throws SQLException {
 		Long floatStageId = null;
 		Long floatProcessId = null;
 		try (var query = connection.prepareStatement("""
@@ -2510,8 +2597,7 @@ public class CalibrationEventStore {
 			eventUpdate.setLong(2, event.eventId());
 			eventUpdate.executeUpdate();
 		}
-		appendAutomaticProcessTransition(connection, event.eventId(), event.stageId(), event.processId(), "ACTIVE",
-				"COMPLETED", "AUTO_REACHED_VBOOST", completionEvidence);
+		recordProcessCompletion(connection, event, "AUTO_REACHED_VBOOST", completionEvidence, actor);
 		appendAutomaticStageTransition(connection, event.eventId(), event.stageId(), "ACTIVE", "COMPLETED",
 				"AUTO_REACHED_VBOOST");
 		appendAutomaticStageTransition(connection, event.eventId(), floatStageId, "NOT_STARTED", "ACTIVE",
