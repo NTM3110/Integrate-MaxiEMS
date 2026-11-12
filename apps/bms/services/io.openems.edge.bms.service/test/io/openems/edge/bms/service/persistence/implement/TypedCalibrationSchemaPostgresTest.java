@@ -231,7 +231,7 @@ public class TypedCalibrationSchemaPostgresTest {
 		assertEquals(2,detail.stages().get(0).properties().getAsJsonObject().get("snapshotSequence").getAsLong());assertEquals(1,store.samples(this.eventId).size());
 	}
 
-	@Test public void stageOnlyPeriodicDischargeRecordsEachRealTenAhAndOneUnavailableTestResult() throws Exception {
+	@Test public void stageOnlyDischargeKeepsFivePercentMilestonesAndFinalEvidenceOutsideOperatingHistory() throws Exception {
 		this.seed("DISCHARGE",true);
 		try(var c=this.connection();var q=c.prepareStatement("UPDATE bms.calibration_stage SET state='ACTIVE',started_at=now() WHERE id=?")){q.setLong(1,this.stageId);q.executeUpdate();try(var event=c.prepareStatement("UPDATE bms.calibration_event SET status='ACTIVE',current_stage_id=?,started_at=now() WHERE id=?")){event.setLong(1,this.stageId);event.setLong(2,this.eventId);event.executeUpdate();}c.commit();}
 		var store=new io.openems.edge.bms.service.calibration.implement.persistence.CalibrationEventStore();set(store,"database",this.database());
@@ -243,9 +243,29 @@ public class TypedCalibrationSchemaPostgresTest {
 			store.persistWorkerEvaluation(owner,new io.openems.edge.bms.service.calibration.model.CalibrationEventModels.SampleWrite(measurement,evaluation,"VALID",null,measurement.capturedAt()));
 		}
 		try(var c=this.dataSource.getConnection();var sql=c.createStatement()) {
-			try(var row=sql.executeQuery("SELECT count(*),count(DISTINCT record_id) FROM bms.section14_record_reason WHERE reason_code='DISCHARGE_10AH' AND stage_id="+this.stageId)){row.next();assertEquals(6,row.getInt(1));assertEquals(2,row.getInt(2));}
-			try(var row=sql.executeQuery("SELECT m.minimum_cell_soh_pct,m.minimum_soh_cell_index,m.quality_code,m.string_warning FROM bms.section14_record_reason reason JOIN bms.measurement_sample m ON m.id=reason.record_id WHERE reason.reason_code='DISCHARGE_TEST_RESULT' AND reason.stage_id="+this.stageId)){assertTrue(row.next());assertNull(row.getObject(1));assertNull(row.getObject(2));assertEquals("PARTIAL",row.getString(3));assertTrue(row.getString(4).contains("NO_FROZEN_REFERENCE"));assertFalse(row.next());}
-			try(var row=sql.executeQuery("SELECT next_10ah_milestone FROM bms.calibration_runtime WHERE calibration_stage_id="+this.stageId)){row.next();assertEquals(70,row.getDouble(1),0);}
+			try (var row = sql.executeQuery("SELECT count(*) FROM bms.section14_record_reason WHERE stage_id=" + this.stageId)) {
+				assertTrue(row.next());
+				assertEquals(0, row.getInt(1));
+			}
+			try (var row = sql.executeQuery("""
+					SELECT count(*),count(DISTINCT s.id),min(r.milestone_value),max(r.milestone_value)
+					FROM bms.calibration_sample_reason r JOIN bms.calibration_sample s ON s.id=r.calibration_sample_id
+					WHERE r.persistence_reason='RATED_CAPACITY_MILESTONE' AND s.calibration_stage_id=
+					""" + this.stageId)) {
+				assertTrue(row.next());
+				assertEquals(12, row.getInt(1));
+				assertEquals(2, row.getInt(2));
+				assertEquals(5.0, row.getDouble(3), 0.0);
+				assertEquals(60.0, row.getDouble(4), 0.0);
+			}
+			try (var row = sql.executeQuery("""
+					SELECT count(*) FROM bms.calibration_sample_reason r
+					JOIN bms.calibration_sample s ON s.id=r.calibration_sample_id
+					WHERE r.persistence_reason='FINAL_SNAPSHOT' AND s.calibration_stage_id=
+					""" + this.stageId)) {
+				assertTrue(row.next());
+				assertEquals(1, row.getInt(1));
+			}
 		}
 	}
 
