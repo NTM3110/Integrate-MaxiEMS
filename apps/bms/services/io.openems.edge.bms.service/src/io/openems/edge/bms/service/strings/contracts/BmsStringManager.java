@@ -1,6 +1,7 @@
 package io.openems.edge.bms.service.strings.contracts;
 
 import java.util.List;
+import java.util.UUID;
 
 import io.openems.edge.bms.service.strings.model.BmsStringModels.Definition;
 
@@ -17,6 +18,14 @@ public interface BmsStringManager {
 	Definition create(Definition request) throws Exception;
 
 	Definition update(Definition request) throws Exception;
+
+	default Definition create(Definition request, UUID actor) throws Exception {
+		return this.create(request);
+	}
+
+	default Definition update(Definition request, Long expectedVersion, UUID actor) throws Exception {
+		return this.update(request);
+	}
 
 	List<Definition> list() throws Exception;
 

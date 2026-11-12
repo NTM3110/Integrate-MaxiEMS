@@ -15,13 +15,13 @@ public final class StringConfigVersionStore {
 
 	private static final String CAPTURE = """
 			WITH current_config AS (
-				SELECT * FROM bms.bms_string WHERE id = ? AND config_present FOR UPDATE
+				SELECT s.*, CAST(? AS UUID) AS actor FROM bms.bms_string s WHERE id = ? AND config_present FOR UPDATE
 			), new_version AS (
-				INSERT INTO bms.battery_string_config_version (string_id, version_number, %s)
-				SELECT s.id, COALESCE(v.version_number, 0) + 1, %s
+				INSERT INTO bms.battery_string_config_version (string_id, version_number, created_by, previous_version_id, %s)
+				SELECT s.id, COALESCE(v.version_number, 0) + 1, s.actor, v.id, %s
 				FROM current_config s
 				LEFT JOIN bms.battery_string_config_version v ON v.id = s.current_config_version_id
-				WHERE v.id IS NULL OR ROW(%s) IS DISTINCT FROM ROW(%s)
+				WHERE v.id IS NULL OR s.actor IS NOT NULL OR ROW(%s) IS DISTINCT FROM ROW(%s)
 				RETURNING string_id, id
 			)
 			UPDATE bms.bms_string s SET current_config_version_id = v.id
@@ -59,6 +59,19 @@ public final class StringConfigVersionStore {
 					)
 					""");
 			statement.execute("""
+					ALTER TABLE bms.battery_string_config_version
+					ADD COLUMN IF NOT EXISTS created_by UUID,
+					ADD COLUMN IF NOT EXISTS previous_version_id BIGINT
+					""");
+			statement.execute("""
+					DO $$ BEGIN
+						ALTER TABLE bms.battery_string_config_version ADD CONSTRAINT string_config_previous_owner_fk
+						FOREIGN KEY (string_id, previous_version_id)
+						REFERENCES bms.battery_string_config_version (string_id, id);
+					EXCEPTION WHEN duplicate_object THEN NULL;
+					END $$
+					""");
+			statement.execute("""
 					ALTER TABLE bms.bms_string ADD COLUMN IF NOT EXISTS config_present BOOLEAN NOT NULL DEFAULT true
 					""");
 			statement.execute("""
@@ -89,8 +102,13 @@ public final class StringConfigVersionStore {
 
 	/** Call in the transaction that owns the configuration update. */
 	public static void captureCurrent(Connection connection, UUID stringId) throws SQLException {
+		captureCurrent(connection, stringId, null);
+	}
+
+	public static void captureCurrent(Connection connection, UUID stringId, UUID actor) throws SQLException {
 		try (var statement = connection.prepareStatement(CAPTURE)) {
-			statement.setObject(1, stringId);
+			statement.setObject(1, actor);
+			statement.setObject(2, stringId);
 			statement.executeUpdate();
 		}
 	}

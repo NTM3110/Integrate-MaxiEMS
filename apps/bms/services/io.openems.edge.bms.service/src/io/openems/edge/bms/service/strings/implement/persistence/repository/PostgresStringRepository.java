@@ -53,11 +53,20 @@ public class PostgresStringRepository implements StringRepository {
 	@Override
 	public Definition synchronize(io.openems.edge.bms.service.strings.model.BmsStringModels.Definition source)
 			throws SQLException {
+		return this.synchronize(source, null, null);
+	}
+
+	@Override
+	public Definition synchronize(io.openems.edge.bms.service.strings.model.BmsStringModels.Definition source,
+			Long expectedVersion, UUID actor) throws SQLException {
 		var key = source.id();
 		try (var connection = this.database.getConnection()) {
 			connection.setAutoCommit(false);
 			try {
 				var id = resolveIdentity(connection, source.stringIndex(), key);
+				if (expectedVersion != null && !expectedVersion.equals(configVersion(connection, source.stringIndex()))) {
+					throw new SQLException("String configuration changed. Reload the form and try again.", "40001");
+				}
 				try (var upsert = connection.prepareStatement("""
 						INSERT INTO bms.bms_string(id, string_index, string_key, display_name, cell_count, brand, model,
 							capacity_ah, bridge_id, start_ta_unit_id, cutoff_voltage, float_voltage, boost_voltage,
@@ -83,7 +92,7 @@ public class PostgresStringRepository implements StringRepository {
 					upsert.setDouble(16, source.floatVoltageToleranceV()); upsert.setDouble(17, source.boostVoltageToleranceV());
 					upsert.executeUpdate();
 				}
-				StringConfigVersionStore.captureCurrent(connection, id);
+				StringConfigVersionStore.captureCurrent(connection, id, actor);
 				connection.commit();
 				return new Definition(id, source.stringIndex(), key, source.stringName(), source.cellQty(),
 						source.cellBrand(), source.cellModel(), source.ratedCapacity(), source.cutoffVoltage(),
@@ -93,6 +102,24 @@ public class PostgresStringRepository implements StringRepository {
 			} catch (SQLException e) {
 				connection.rollback();
 				throw e;
+			}
+		}
+	}
+
+	@Override
+	public Long currentConfigVersion(int stringIndex) throws SQLException {
+		try (var connection = this.database.getConnection()) {
+			return configVersion(connection, stringIndex);
+		}
+	}
+
+	private static Long configVersion(java.sql.Connection connection, int stringIndex) throws SQLException {
+		try (var query = connection.prepareStatement("""
+				SELECT current_config_version_id FROM bms.bms_string WHERE config_present AND string_index = ?
+				""")) {
+			query.setInt(1, stringIndex);
+			try (var row = query.executeQuery()) {
+				return row.next() ? row.getObject(1, Long.class) : null;
 			}
 		}
 	}

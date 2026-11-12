@@ -3,6 +3,7 @@ package io.openems.edge.bms.service.strings.implement.persistence;
 import io.openems.edge.bms.service.strings.contracts.StringRepository;
 
 import java.util.List;
+import java.util.UUID;
 
 import org.osgi.service.component.annotations.Activate;
 import org.osgi.service.component.annotations.Component;
@@ -37,9 +38,14 @@ public class PersistentBmsStringManager implements BmsStringManager {
 
 	@Override
 	public synchronized Definition create(Definition request) throws Exception {
+		return this.create(request, null);
+	}
+
+	@Override
+	public synchronized Definition create(Definition request, UUID actor) throws Exception {
 		var created = this.lifecycle.create(request);
 		try {
-			this.repository.synchronize(created);
+			this.repository.synchronize(created, null, actor);
 			return created;
 		} catch (Exception persistenceError) {
 			try {
@@ -53,10 +59,19 @@ public class PersistentBmsStringManager implements BmsStringManager {
 
 	@Override
 	public synchronized Definition update(Definition request) throws Exception {
+		return this.update(request, null, null);
+	}
+
+	@Override
+	public synchronized Definition update(Definition request, Long expectedVersion, UUID actor) throws Exception {
+		var currentVersion = this.repository.currentConfigVersion(request.stringIndex());
+		if (expectedVersion != null && !expectedVersion.equals(currentVersion)) {
+			throw new IllegalStateException("String configuration changed. Reload the form and try again.");
+		}
 		var previous = this.lifecycle.get(request.stringIndex());
 		var updated = this.lifecycle.update(request);
 		try {
-			this.repository.synchronize(updated);
+			this.repository.synchronize(updated, expectedVersion, actor);
 			return updated;
 		} catch (Exception persistenceError) {
 			try {

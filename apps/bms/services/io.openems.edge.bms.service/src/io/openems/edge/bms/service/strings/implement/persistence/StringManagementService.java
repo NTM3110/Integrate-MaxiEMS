@@ -3,7 +3,9 @@ package io.openems.edge.bms.service.strings.implement.persistence;
 import io.openems.edge.bms.service.strings.contracts.StringManagementOperations;
 import io.openems.edge.bms.service.strings.contracts.StringRepository;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
 import org.osgi.service.component.annotations.Component;
 import org.osgi.service.component.annotations.Reference;
@@ -29,6 +31,11 @@ public class StringManagementService implements StringManagementOperations {
 	private BmsStringReadinessDiagnostics readinessDiagnostics;
 
 	public synchronized Detail create(Definition request) throws Exception {
+		return this.create(request, null);
+	}
+
+	@Override
+	public synchronized Detail create(Definition request, UUID actor) throws Exception {
 		if (request.stringIndex() < 1) {
 			throw new IllegalArgumentException("String ID must use a positive index, for example str1");
 		}
@@ -37,22 +44,36 @@ public class StringManagementService implements StringManagementOperations {
 		}
 		var canonical = withStringName(request, "str" + request.stringIndex());
 		validate(canonical);
-		return this.dataReader.read(this.stringManager.create(canonical));
+		return this.dataReader.read(this.stringManager.create(canonical, actor));
 	}
 
 	@Override
 	public synchronized Detail update(Definition request) throws Exception {
+		return this.update(request, null, null);
+	}
+
+	@Override
+	public synchronized Detail update(Definition request, Long expectedVersion, UUID actor) throws Exception {
 		if (request.stringIndex() < 1) {
 			throw new IllegalArgumentException("String index is required for update");
 		}
 		var previous = this.stringManager.get(request.stringIndex());
 		var definition = withStringName(request, previous.stringName());
 		validate(definition);
-		return this.dataReader.read(this.stringManager.update(definition));
+		return this.dataReader.read(this.stringManager.update(definition, expectedVersion, actor));
 	}
 
 	public List<Definition> list() throws Exception {
 		return this.stringManager.list();
+	}
+
+	@Override
+	public synchronized List<VersionedDefinition> listVersioned() throws Exception {
+		var values = new ArrayList<VersionedDefinition>();
+		for (var definition : this.list()) {
+			values.add(new VersionedDefinition(definition, this.repository.currentConfigVersion(definition.stringIndex())));
+		}
+		return values;
 	}
 
 	public Detail getData(int stringIndex) throws Exception {

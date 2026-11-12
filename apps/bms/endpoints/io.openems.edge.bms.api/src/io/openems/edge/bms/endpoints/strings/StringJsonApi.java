@@ -12,6 +12,7 @@ import io.openems.edge.bms.service.auth.contracts.PlatformAuthenticationService;
 import io.openems.edge.bms.service.strings.contracts.StringManagementOperations;
 import io.openems.edge.bms.service.strings.contracts.StringManagementOperations.Readiness;
 import io.openems.edge.bms.endpoints.monitoring.BmsMonitoringJsonApi;
+import io.openems.edge.bms.service.auth.model.AuthenticatedPrincipal;
 import io.openems.edge.bms.service.auth.model.PlatformRole;
 import io.openems.edge.bms.service.strings.model.BmsStringModels.CalculationStatus;
 import io.openems.edge.bms.service.strings.model.BmsStringModels.CellData;
@@ -39,19 +40,28 @@ public class StringJsonApi implements JsonApi {
 	@Override
 	public void buildJsonApiRoutes(JsonApiBuilder builder) {
 		builder.handleRequest(CREATE, call -> {
-			this.authorize(call.getRequest().getParams(), PlatformRole.BMS_OPERATOR);
+			var principal = this.authorize(call.getRequest().getParams(), PlatformRole.BMS_OPERATOR);
 			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(),
-					detail(this.strings.create(createRequest(call.getRequest().getParams()))));
+					detail(this.strings.create(createRequest(call.getRequest().getParams()), principal.id())));
 		});
 		builder.handleRequest(UPDATE, call -> {
-			this.authorize(call.getRequest().getParams(), PlatformRole.BMS_OPERATOR);
+			var params = call.getRequest().getParams();
+			var principal = this.authorize(params, PlatformRole.BMS_OPERATOR);
+			var version = params.has("expectedConfigVersionId") && !params.get("expectedConfigVersionId").isJsonNull()
+					? params.get("expectedConfigVersionId").getAsLong() : null;
 			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(),
-					detail(this.strings.update(updateRequest(call.getRequest().getParams()))));
+					detail(this.strings.update(updateRequest(params), version, principal.id())));
 		});
 		builder.handleRequest(LIST, call -> {
 			this.authorize(call.getRequest().getParams(), PlatformRole.BMS_VIEWER);
 			var array = new JsonArray();
-			this.strings.list().forEach(value -> array.add(definition(value)));
+			for (var value : this.strings.listVersioned()) {
+				var json = definition(value.definition());
+				if (value.configVersionId() != null) {
+					json.addProperty("configVersionId", value.configVersionId().toString());
+				}
+				array.add(json);
+			}
 			var response = new JsonObject();
 			response.add("strings", array);
 			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), response);
@@ -75,10 +85,11 @@ public class StringJsonApi implements JsonApi {
 		});
 	}
 
-	private void authorize(JsonObject params, PlatformRole role) {
+	private AuthenticatedPrincipal authorize(JsonObject params, PlatformRole role) {
 		var principal = this.authentication.authenticateToken(required(params, "token"))
 				.orElseThrow(() -> new SecurityException("Session is invalid or expired"));
 		if (!principal.hasRole(role)) throw new SecurityException("Insufficient role for BMS operation");
+		return principal;
 	}
 
 	private static Definition createRequest(JsonObject params) {

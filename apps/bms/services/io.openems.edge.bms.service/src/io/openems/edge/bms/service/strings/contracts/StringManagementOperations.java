@@ -1,6 +1,7 @@
 package io.openems.edge.bms.service.strings.contracts;
 
 import java.util.List;
+import java.util.UUID;
 import java.sql.SQLException;
 
 import io.openems.edge.bms.service.strings.model.BmsStringModels.Definition;
@@ -19,7 +20,22 @@ public interface StringManagementOperations {
 
 	Detail update(Definition request) throws Exception;
 
+	record VersionedDefinition(Definition definition, Long configVersionId) {
+	}
+
+	default Detail create(Definition request, UUID actor) throws Exception {
+		return this.create(request);
+	}
+
+	default Detail update(Definition request, Long expectedVersion, UUID actor) throws Exception {
+		return this.update(request);
+	}
+
 	List<Definition> list() throws Exception;
+
+	default List<VersionedDefinition> listVersioned() throws Exception {
+		return this.list().stream().map(definition -> new VersionedDefinition(definition, null)).toList();
+	}
 
 	Detail getData(int stringIndex) throws Exception;
 
