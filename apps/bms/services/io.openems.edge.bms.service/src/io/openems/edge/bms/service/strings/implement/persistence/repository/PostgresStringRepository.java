@@ -15,6 +15,7 @@ import org.osgi.service.component.annotations.Component;
 import org.osgi.service.component.annotations.Reference;
 
 import io.openems.edge.bms.service.persistence.implement.BmsDatabase;
+import io.openems.edge.bms.service.persistence.implement.StringConfigVersionStore;
 import io.openems.edge.bms.service.strings.model.PersistentStringModels.Definition;
 
 @Component(name = "io.openems.edge.bms.platform.strings.PostgresStringRepository", service = StringRepository.class)
@@ -28,6 +29,7 @@ public class PostgresStringRepository implements StringRepository {
 		try (var connection = this.database.getConnection();
 				var statement = connection.prepareStatement("""
 					SELECT s.* FROM bms.bms_string s
+					WHERE s.config_present
 					ORDER BY s.string_index
 					""" );
 				var result = statement.executeQuery()) {
@@ -41,7 +43,7 @@ public class PostgresStringRepository implements StringRepository {
 	public Optional<Definition> findByIndex(int stringIndex) throws SQLException {
 		try (var connection = this.database.getConnection();
 				var statement = connection.prepareStatement("""
-					SELECT s.* FROM bms.bms_string s WHERE s.string_index = ?
+					SELECT s.* FROM bms.bms_string s WHERE s.config_present AND s.string_index = ?
 					""")) {
 			statement.setInt(1, stringIndex);
 			try (var result = statement.executeQuery()) { return result.next() ? Optional.of(map(result)) : Optional.empty(); }
@@ -69,7 +71,7 @@ public class PostgresStringRepository implements StringRepository {
 							float_voltage=EXCLUDED.float_voltage, boost_voltage=EXCLUDED.boost_voltage,
 							rated_resistance_uohm=EXCLUDED.rated_resistance_uohm,
 							float_voltage_tolerance_v=EXCLUDED.float_voltage_tolerance_v, boost_voltage_tolerance_v=EXCLUDED.boost_voltage_tolerance_v,
-							soc_checkpoint_policy=EXCLUDED.soc_checkpoint_policy, updated_at=now()
+							soc_checkpoint_policy=EXCLUDED.soc_checkpoint_policy, config_present=true, updated_at=now()
 						""")) {
 					upsert.setObject(1, id); upsert.setInt(2, source.stringIndex()); upsert.setString(3, key);
 					upsert.setString(4, source.stringName()); upsert.setInt(5, source.cellQty());
@@ -81,6 +83,7 @@ public class PostgresStringRepository implements StringRepository {
 					upsert.setDouble(16, source.floatVoltageToleranceV()); upsert.setDouble(17, source.boostVoltageToleranceV());
 					upsert.executeUpdate();
 				}
+				StringConfigVersionStore.captureCurrent(connection, id);
 				connection.commit();
 				return new Definition(id, source.stringIndex(), key, source.stringName(), source.cellQty(),
 						source.cellBrand(), source.cellModel(), source.ratedCapacity(), source.cutoffVoltage(),
@@ -96,7 +99,10 @@ public class PostgresStringRepository implements StringRepository {
 
 	@Override
 	public void delete(Definition definition) throws SQLException {
-		try (var connection = this.database.getConnection(); var statement = connection.prepareStatement("DELETE FROM bms.bms_string WHERE id = ?")) {
+		try (var connection = this.database.getConnection(); var statement = connection.prepareStatement("""
+				UPDATE bms.bms_string SET config_present = false, string_index = NULL, bridge_id = NULL, updated_at = now()
+				WHERE id = ?
+				""")) {
 			statement.setObject(1, definition.id()); statement.executeUpdate();
 		}
 	}
@@ -114,7 +120,7 @@ public class PostgresStringRepository implements StringRepository {
 	private static UUID resolveIdentity(java.sql.Connection connection, int stringIndex, String stringKey)
 			throws SQLException {
 		try (var query = connection.prepareStatement("""
-				SELECT id, string_index, string_key FROM bms.bms_string
+				SELECT id, string_index, string_key, config_present FROM bms.bms_string
 				WHERE string_index=? OR string_key=? FOR UPDATE
 				""")) {
 			query.setInt(1, stringIndex);
@@ -122,8 +128,8 @@ public class PostgresStringRepository implements StringRepository {
 			try (var result = query.executeQuery()) {
 				UUID id = null;
 				while (result.next()) {
-					if (id != null || result.getInt("string_index") != stringIndex
-							|| !stringKey.equals(result.getString("string_key"))) {
+					if (id != null || !stringKey.equals(result.getString("string_key"))
+							|| (result.getBoolean("config_present") && result.getInt("string_index") != stringIndex)) {
 						throw new SQLException("String identity conflicts with an existing PostgreSQL row");
 					}
 					id = result.getObject("id", UUID.class);

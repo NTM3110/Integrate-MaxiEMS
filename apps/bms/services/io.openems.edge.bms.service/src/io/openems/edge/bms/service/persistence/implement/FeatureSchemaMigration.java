@@ -43,6 +43,7 @@ final class FeatureSchemaMigration {
 			execute(statement, "ALTER TABLE bms.bms_string ADD COLUMN IF NOT EXISTS boost_voltage_tolerance_v NUMERIC NOT NULL DEFAULT 0.10 CHECK (boost_voltage_tolerance_v >= 0)");
 			execute(statement, "ALTER TABLE bms.bms_string ADD COLUMN IF NOT EXISTS rated_resistance_uohm NUMERIC");
 			execute(statement, "ALTER TABLE bms.bms_string ADD COLUMN IF NOT EXISTS soc_checkpoint_policy VARCHAR(32) NOT NULL DEFAULT 'DISABLED'");
+			StringConfigVersionStore.migrate(connection);
 		execute(statement, """
 				CREATE TABLE IF NOT EXISTS bms.asset_site_profile (
 					id SMALLINT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
