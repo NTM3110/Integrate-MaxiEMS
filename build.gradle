@@ -57,6 +57,11 @@ subprojects {
 
 	tasks.withType(Test).configureEach {
 		maxParallelForks = Runtime.runtime.availableProcessors() * 0.66 as Integer
+		if (project.name == 'io.openems.edge.bms.service'
+				&& providers.environmentVariable('BMS_TEST_POSTGRES_URL').isPresent()) {
+			// PostgreSQL fixtures recreate the shared bms schema in the test database.
+			maxParallelForks = 1
+		}
 		if (project.name == 'io.openems.edge.bridge.iec104') {
 			// This bundle provides a Python hardware simulator, but no JVM tests.
 			failOnNoDiscoveredTests = false
