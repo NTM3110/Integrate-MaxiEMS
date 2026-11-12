@@ -105,12 +105,23 @@ public final class MeasurementSampleStore {
 
 	/** Load header and children in the caller's transaction; null means absent. */
 	public static CanonicalMeasurement load(Connection connection, long id) throws SQLException {
+		return load(connection, id, false);
+	}
+
+	/** Read the canonical measurement and cells stored in the R3 schema. */
+	public static CanonicalMeasurement loadR3(Connection connection, long id) throws SQLException {
+		return load(connection, id, true);
+	}
+
+	private static CanonicalMeasurement load(Connection connection, long id, boolean r3) throws SQLException {
 		requireTransaction(connection);
 		UUID stringId;
 		Source source;
 		Context context;
 		Values values;
-		try (var statement = connection.prepareStatement("SELECT * FROM bms.measurement_sample WHERE id=?")) {
+		try (var statement = connection.prepareStatement(r3
+				? "SELECT * FROM bms.measurement WHERE id=?"
+				: "SELECT * FROM bms.measurement_sample WHERE id=?")) {
 			statement.setLong(1, id);
 			try (var row = statement.executeQuery()) {
 				if (!row.next()) {
@@ -139,8 +150,9 @@ public final class MeasurementSampleStore {
 			}
 		}
 		var cells = new ArrayList<Cell>();
-		try (var statement = connection.prepareStatement(
-				"SELECT * FROM bms.measurement_cell_sample WHERE sample_id=? ORDER BY cell_index")) {
+		try (var statement = connection.prepareStatement(r3
+				? "SELECT * FROM bms.measurement_cell WHERE measurement_id=? ORDER BY cell_index"
+				: "SELECT * FROM bms.measurement_cell_sample WHERE sample_id=? ORDER BY cell_index")) {
 			statement.setLong(1, id);
 			try (var row = statement.executeQuery()) {
 				while (row.next()) {

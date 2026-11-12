@@ -92,6 +92,17 @@ public final class MonitoringAlarmStore {
     }
     public MonitoringAlarmService.AlarmListResult listWithCheckpoint(String stringKey, boolean includeCleared,
             int offset, int limit, MonitoringAlarmService.AlarmFilter filter) throws SQLException {
+		return listWithCheckpoint(stringKey, includeCleared, offset, limit, filter, false);
+	}
+
+	/** Read the Alarm history and the checkpoint from the R3 schema. */
+	public MonitoringAlarmService.AlarmListResult listR3(String stringKey, boolean includeCleared,
+			int offset, int limit, MonitoringAlarmService.AlarmFilter filter) throws SQLException {
+		return listWithCheckpoint(stringKey, includeCleared, offset, limit, filter, true);
+	}
+
+	private MonitoringAlarmService.AlarmListResult listWithCheckpoint(String stringKey, boolean includeCleared,
+			int offset, int limit, MonitoringAlarmService.AlarmFilter filter, boolean r3) throws SQLException {
 		if (offset < 0) throw new IllegalArgumentException("Alarm offset must not be negative");
         if(filter.cursorAt()!=null&&offset!=0)throw new IllegalArgumentException("Use cursor or offset, not both");
 		if (limit < 1 || limit > 200) throw new IllegalArgumentException("Alarm limit must be between 1 and 200");
@@ -101,8 +112,8 @@ public final class MonitoringAlarmStore {
 			connection.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
 			connection.setAutoCommit(false);
 			try {
-				var checkpoint = readProcessorCheckpoint(connection, stringKey);
-				var alarms = readOccurrences(connection, stringKey, includeCleared, offset, limit, filter);
+				var checkpoint = readProcessorCheckpoint(connection, stringKey, r3);
+				var alarms = readOccurrences(connection, stringKey, includeCleared, offset, limit, filter, r3);
 				connection.commit();
 				return new MonitoringAlarmService.AlarmListResult(alarms, checkpoint);
 			} catch (SQLException | RuntimeException e) {
@@ -113,9 +124,13 @@ public final class MonitoringAlarmStore {
 	}
 
 	private static MonitoringAlarmService.ProcessorCheckpoint readProcessorCheckpoint(Connection connection,
-			String stringKey) throws SQLException {
+			String stringKey, boolean r3) throws SQLException {
 		if (stringKey == null) return MonitoringAlarmService.ProcessorCheckpoint.unavailable();
-		try (var statement = connection.prepareStatement("""
+		try (var statement = connection.prepareStatement(r3 ? """
+			SELECT p.alarm_last_publication_generation,p.alarm_last_publication_revision,p.alarm_updated_at
+			FROM bms.string_runtime p JOIN bms.battery_string s ON s.id=p.string_id
+			WHERE p.alarm_initialized AND s.string_key=?
+			""" : """
 			SELECT p.last_publication_generation,p.last_publication_revision,p.updated_at
 			FROM bms.monitoring_alarm_processor_state p
 			JOIN bms.bms_string s ON s.id=p.string_id WHERE s.string_key=?
@@ -134,8 +149,28 @@ public final class MonitoringAlarmStore {
 	}
 
 	private static List<MonitoringAlarmService.AlarmOccurrence> readOccurrences(Connection connection,
-			String stringKey, boolean includeCleared, int offset, int limit, MonitoringAlarmService.AlarmFilter filter) throws SQLException {
-		try (var statement = connection.prepareStatement("""
+			String stringKey, boolean includeCleared, int offset, int limit, MonitoringAlarmService.AlarmFilter filter,
+			boolean r3) throws SQLException {
+		var source = r3 ? """
+			SELECT o.id,s.string_key,o.alarm_type,o.subject_key,o.cell_index,o.status,o.condition_active,
+				o.raised_at,o.condition_cleared_at,o.cleared_at,ack.occurred_at,a.actor_name_at_action,
+				o.trigger_observed_value::float8,o.trigger_threshold_value::float8,o.trigger_reason,
+				o.trigger_source_generation,o.trigger_source_sequence,o.trigger_captured_at,
+				e.id,stage.id,CASE WHEN step.step_kind='PROCESS' THEN step.id END,
+				e.event_type,stage.step_type,CASE WHEN step.step_kind='PROCESS' THEN step.step_type END,
+				o.trigger_charge_current_limit_a::float8,o.trigger_lifecycle_rule_version,
+				o.trigger_raise_samples,o.trigger_clear_samples,o.trigger_hysteresis_value,o.trigger_hysteresis_unit,
+				o.trigger_latching,o.trigger_policy_epoch,o.trigger_reference_kind,
+				o.trigger_reference_value::float8,o.trigger_unit
+			FROM bms.alarm_occurrence o
+			JOIN bms.battery_string s ON s.id=o.string_id
+			LEFT JOIN bms.alarm_transition ack ON (ack.id,ack.occurrence_id)=(o.ack_transition_id,o.id)
+			LEFT JOIN bms.audit_action a ON a.id=ack.action_id
+			LEFT JOIN bms.calibration_run run ON run.id=o.trigger_run_id
+			LEFT JOIN bms.calibration_step step ON step.id=run.step_id
+			LEFT JOIN bms.calibration_step stage ON stage.id=COALESCE(step.parent_stage_id,step.id)
+			LEFT JOIN bms.calibration_event e ON e.id=COALESCE(stage.event_id,o.trigger_draft_event_id)
+			""" : """
 			SELECT o.id,s.string_key,o.alarm_type,o.subject_key,o.cell_index,o.status,o.condition_active,
 				o.raised_at,o.condition_cleared_at,o.cleared_at,o.acknowledged_at,o.acknowledged_by,
 				o.trigger_observed_value,o.trigger_threshold_value,o.trigger_reason,o.trigger_generation,
@@ -145,6 +180,8 @@ public final class MonitoringAlarmStore {
 				o.raise_samples,o.clear_samples,o.hysteresis_value,o.hysteresis_unit,o.latching,o.trigger_policy_version,o.trigger_reference_kind,o.trigger_reference_value,o.trigger_unit
 			FROM bms.monitoring_alarm_occurrence o
 			JOIN bms.bms_string s ON s.id=o.string_id
+			""";
+		try (var statement = connection.prepareStatement(source + """
 			WHERE (?::text IS NULL OR s.string_key=?) AND (? OR o.cleared_at IS NULL)
                 AND (?::text IS NULL OR o.alarm_type=?) AND (?::text IS NULL OR o.status=?)
                 AND (?::integer IS NULL OR o.cell_index=?) AND (?::timestamptz IS NULL OR o.raised_at>=?)
@@ -179,16 +216,22 @@ public final class MonitoringAlarmStore {
 							(Double) rows.getObject(14), rows.getString(15), rows.getObject(16, UUID.class),
 							rows.getLong(17), instant(rows, 18), null, active, rows.getInt(26), rows.getInt(27),
 							rows.getInt(28), rows.getDouble(29), rows.getString(30), rows.getBoolean(31),
-							transitions(connection, occurrenceId),rows.getLong(32),new MonitoringAlarmService.TriggerFacts(rows.getString(33),(Double)rows.getObject(34),rows.getString(35))));
+							transitions(connection, occurrenceId, r3),rows.getLong(32),new MonitoringAlarmService.TriggerFacts(rows.getString(33),(Double)rows.getObject(34),rows.getString(35))));
 				}
 			}
 			return List.copyOf(values);
 		}
 	}
 
-	private static List<MonitoringAlarmService.AlarmTransition> transitions(Connection connection, long occurrenceId)
-			throws SQLException {
-		try (var statement = connection.prepareStatement("""
+	private static List<MonitoringAlarmService.AlarmTransition> transitions(Connection connection, long occurrenceId,
+			boolean r3) throws SQLException {
+		try (var statement = connection.prepareStatement(r3 ? """
+			SELECT t.id,t.transition_type,t.occurred_at,a.actor_name_at_action,t.observed_value::float8,
+				t.threshold_value::float8,t.reason,t.source_generation,t.source_sequence,t.captured_at,
+				t.lifecycle_rule_version
+			FROM bms.alarm_transition t JOIN bms.audit_action a ON a.id=t.action_id
+			WHERE t.occurrence_id=? ORDER BY t.id
+			""" : """
 			SELECT id,transition_type,transitioned_at,actor,observed_value,threshold_value,reason,
 				source_generation,source_sequence,source_captured_at,policy_version
 			FROM bms.monitoring_alarm_transition WHERE occurrence_id=? ORDER BY id

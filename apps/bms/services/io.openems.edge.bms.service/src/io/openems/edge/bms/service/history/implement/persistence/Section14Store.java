@@ -209,7 +209,7 @@ public final class Section14Store {
 		return new Row(id,key,sample.source().measuredAt(),sample.values(),sample.context().qualityCode(),sample.values().validCellCount()==null?0:sample.values().validCellCount(),sample.context().configuredCellCount(),eligibility,reasons,
 				availabilityWarning(sample.context()),sample.context().socMethod(),sample.context().sohMethod());
 	}
-	private static String availabilityWarning(CanonicalMeasurement.Context context){
+	static String availabilityWarning(CanonicalMeasurement.Context context){
 		var value=java.util.stream.Stream.of(context.currentWarning(),context.stringWarning())
 				.filter(warning->warning!=null&&!warning.isBlank()).distinct().collect(java.util.stream.Collectors.joining("; "));
 		return value.isEmpty()?null:value;

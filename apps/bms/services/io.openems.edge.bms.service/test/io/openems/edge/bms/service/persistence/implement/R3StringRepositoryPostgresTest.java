@@ -12,6 +12,10 @@ import org.junit.Assume;
 import org.junit.Test;
 import org.postgresql.ds.PGSimpleDataSource;
 
+import io.openems.edge.bms.service.alarms.implement.persistence.MonitoringAlarmStore;
+import io.openems.edge.bms.service.monitoring.contracts.MonitoringAlarmService.AlarmFilter;
+import io.openems.edge.bms.service.history.contracts.Section14HistoryService.Filter;
+import io.openems.edge.bms.service.history.implement.persistence.R3HistoryReader;
 import io.openems.edge.bms.service.strings.implement.persistence.repository.R3StringRepository;
 import io.openems.edge.bms.service.strings.model.BmsStringModels.Definition;
 
@@ -60,6 +64,74 @@ public class R3StringRepositoryPostgresTest {
 			assertEquals(500, ((Number) StringConfigVersionStore.settingsUsed(connection, initial.id(), oldVersion)
 					.get("rated_resistance_uohm")).doubleValue(), 0);
 		}
+
+		try (var connection = source.getConnection(); var statement = connection.createStatement()) {
+			statement.execute("""
+					INSERT INTO bms.measurement (string_id, source_generation, source_sequence, measured_at,
+					    configured_cell_count, mapping_version, quality_code, stale, source_config_epoch,
+					    config_version_id, battery_voltage_v)
+					SELECT v.string_id, v.string_id, n, TIMESTAMPTZ '2026-11-13 09:00:00+07' + n * INTERVAL '1 minute',
+					    24, 1, 'FRESH', false, 1, v.id, 45
+					FROM bms.battery_string_config_version v CROSS JOIN generate_series(1, 3) n
+					WHERE v.version_number=1;
+
+					INSERT INTO bms.measurement_use (measurement_id, selected_at, purpose)
+					SELECT id, measured_at, 'HISTORY' FROM bms.measurement WHERE source_sequence < 3;
+
+					INSERT INTO bms.measurement_reason (use_id, ordinal, reason_code)
+					SELECT id, 1, 'PERIODIC_30M' FROM bms.measurement_use;
+
+					INSERT INTO bms.measurement_reason (use_id, ordinal, reason_code, observed_value)
+					SELECT u.id, 2, 'VOLTAGE_OUTSIDE_FLOAT_BAND', 45 FROM bms.measurement_use u
+					JOIN bms.measurement m ON m.id=u.measurement_id WHERE m.source_sequence=2;
+					""");
+		}
+
+		var history = new R3HistoryReader(database);
+		var page = history.list(new Filter("str1", null, null, null, "FRESH", null, 1, null));
+		assertEquals(1, page.records().size());
+		assertEquals(2, page.records().getFirst().reasons().size());
+		assertTrue(page.nextCursor() != null);
+		var next = history.list(new Filter("str1", null, null, null, "FRESH", null, 1, page.nextCursor()));
+		assertEquals(1, next.records().getFirst().reasons().size());
+		var voltage = history.list(new Filter("str1", null, null, "VOLTAGE_OUTSIDE_FLOAT_BAND", null, null, 10, null));
+		assertEquals(page.records(), voltage.records());
+		var detail = history.get(voltage.records().getFirst().id());
+		assertEquals(500, ((Number) detail.usedConfig().get("rated_resistance_uohm")).doubleValue(), 0);
+		assertTrue(detail.cells().isEmpty());
+
+		try (var connection = source.getConnection(); var statement = connection.createStatement()) {
+			statement.execute("""
+					INSERT INTO bms.alarm_occurrence (string_id, alarm_type, subject_key, status, condition_active,
+					    raised_at, condition_cleared_at, cleared_at, trigger_source_generation,
+					    trigger_source_sequence, trigger_captured_at, trigger_lifecycle_rule_version,
+					    trigger_raise_samples, trigger_clear_samples, trigger_hysteresis_value,
+					    trigger_hysteresis_unit, trigger_latching, trigger_policy_epoch,
+					    trigger_observed_value, trigger_threshold_value, trigger_unit)
+					SELECT id, 'BATTERY_VOLTAGE_LOW', 'STRING', 'CLEARED', false, now(), now(), now(),
+					    id, 1, now(), 1, 2, 2, 1, 'V', false, 1, 190, 200, 'V'
+					FROM bms.battery_string;
+
+					INSERT INTO bms.alarm_transition (occurrence_id, action_id, transition_type, occurred_at,
+					    to_status, observed_value, threshold_value, lifecycle_rule_version)
+					SELECT o.id, a.id, t.kind, now(), t.status, t.observed, 200, 1
+					FROM bms.alarm_occurrence o CROSS JOIN (SELECT min(id) AS id FROM bms.audit_action) a
+					CROSS JOIN (VALUES ('RAISED', 'ACTIVE', 190), ('CLEARED', 'CLEARED', 210))
+					    AS t(kind,status,observed)
+					ORDER BY t.observed;
+					""");
+		}
+		var alarms = new MonitoringAlarmStore(database);
+		assertTrue(alarms.listR3("str1", false, 0, 10, AlarmFilter.none()).alarms().isEmpty());
+		var alarmPage = alarms.listR3("str1", true, 0, 10,
+				new AlarmFilter("BATTERY_VOLTAGE_LOW", "CLEARED", null, null, null, null, null));
+		assertEquals(1, alarmPage.alarms().size());
+		var alarm = alarmPage.alarms().getFirst();
+		assertEquals(190, alarm.triggerObservedValue(), 0);
+		assertEquals(200, alarm.triggerThresholdValue(), 0);
+		assertEquals(2, alarm.transitions().size());
+		assertEquals("RAISED", alarm.transitions().getFirst().type());
+		assertEquals("CLEARED", alarm.transitions().getLast().type());
 
 		store.delete(updated);
 		assertFalse(store.findByIndex(1).isPresent());
