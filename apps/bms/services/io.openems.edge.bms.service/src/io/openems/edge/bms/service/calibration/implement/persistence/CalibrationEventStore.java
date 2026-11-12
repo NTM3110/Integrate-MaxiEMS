@@ -1265,12 +1265,12 @@ public class CalibrationEventStore {
 		} else {
 			autoAdvanceBoostToFloat(connection, expected, evidence, actor);
 		}
-		try (var update = connection.prepareStatement(
-				"UPDATE bms.calibration_process SET completed_by=? WHERE id=? AND state='COMPLETED'")) {
-			update.setObject(1, actor.id());
-			update.setLong(2, process.id());
-			if (update.executeUpdate() != 1) {
-				throw new IllegalStateException("The process could not advance after operator confirmation");
+		try (var query = connection.prepareStatement(
+				"SELECT 1 FROM bms.calibration_process WHERE id=? AND state='COMPLETED' AND completed_by=?")) {
+			query.setLong(1, process.id());
+			query.setObject(2, actor.id());
+			try (var result = query.executeQuery()) {
+				if (!result.next()) throw new IllegalStateException("The process could not advance after operator confirmation");
 			}
 		}
 		return loadDetail(connection, detail.event().id(), false);
@@ -2463,16 +2463,10 @@ public class CalibrationEventStore {
 				completeAutomaticProcess(connection, event, "AUTO_FLOAT_STABLE", completionEvidence, actor);
 				return;
 			}
-			try (var complete = connection.prepareStatement("""
-				UPDATE bms.calibration_process SET state='COMPLETED',completed_at=now(),updated_at=now()
-				WHERE id=? AND state='ACTIVE'
-				""")) {
-				complete.setLong(1, event.processId());
-				if (complete.executeUpdate() == 1) {
-					recordProcessCompletion(connection, event, "AUTO_FLOAT_STABLE", completionEvidence, actor);
-					appendAutomaticStageTransition(connection, event.eventId(), event.stageId(), "ACTIVE", "ACTIVE",
-							"AUTO_FLOAT_STABLE", completionEvidence);
-				}
+			if (finishActiveProcess(connection, event.processId(), actor)) {
+				recordProcessCompletion(connection, event, "AUTO_FLOAT_STABLE", completionEvidence, actor);
+				appendAutomaticStageTransition(connection, event.eventId(), event.stageId(), "ACTIVE", "ACTIVE",
+						"AUTO_FLOAT_STABLE", completionEvidence);
 			}
 			return;
 		}
@@ -2493,13 +2487,7 @@ public class CalibrationEventStore {
 			}
 			return;
 		}
-		try (var complete = connection.prepareStatement("""
-			UPDATE bms.calibration_process SET state='COMPLETED',completed_at=now(),updated_at=now()
-			WHERE id=? AND state='ACTIVE'
-			""")) {
-			complete.setLong(1, event.processId());
-			if (complete.executeUpdate() != 1) return;
-		}
+		if (!finishActiveProcess(connection, event.processId(), actor)) return;
 		try (var start = connection.prepareStatement("""
 			UPDATE bms.calibration_process SET state='ACTIVE',started_at=now(),updated_at=now()
 			WHERE id=? AND state='NOT_STARTED'
@@ -2518,16 +2506,22 @@ public class CalibrationEventStore {
 	private static void completeAutomaticProcess(Connection connection, WorkerEvent event, String action,
 			JsonElement evidence, AuthenticatedPrincipal actor)
 			throws SQLException {
-		try (var complete = connection.prepareStatement("""
-			UPDATE bms.calibration_process SET state='COMPLETED',completed_at=now(),updated_at=now()
-			WHERE id=? AND state='ACTIVE'
-			""")) {
-			complete.setLong(1, event.processId());
-			if (complete.executeUpdate() != 1) return;
-		}
+		if (!finishActiveProcess(connection, event.processId(), actor)) return;
 		recordProcessCompletion(connection, event, action, evidence, actor);
 		appendAutomaticStageTransition(connection, event.eventId(), event.stageId(), "ACTIVE", "ACTIVE", action,
 				evidence);
+	}
+
+	private static boolean finishActiveProcess(Connection connection, long processId, AuthenticatedPrincipal actor)
+			throws SQLException {
+		try (var complete = connection.prepareStatement("""
+				UPDATE bms.calibration_process SET state='COMPLETED',completed_at=now(),completed_by=?,updated_at=now()
+				WHERE id=? AND state='ACTIVE'
+				""")) {
+			complete.setObject(1, actor == null ? null : actor.id());
+			complete.setLong(2, processId);
+			return complete.executeUpdate() == 1;
+		}
 	}
 
 	private static void recordProcessCompletion(Connection connection, WorkerEvent event, String automaticAction,
@@ -2566,13 +2560,7 @@ public class CalibrationEventStore {
 			}
 		}
 		if (floatStageId == null || floatProcessId == null) return;
-		try (var complete = connection.prepareStatement("""
-			UPDATE bms.calibration_process SET state='COMPLETED',completed_at=now(),updated_at=now()
-			WHERE id=? AND state='ACTIVE'
-			""")) {
-			complete.setLong(1, event.processId());
-			if (complete.executeUpdate() != 1) return;
-		}
+		if (!finishActiveProcess(connection, event.processId(), actor)) return;
 		updateStageState(connection, event.stageId(), "COMPLETED", "PASS", null, "AUTO_REACHED_VBOOST", null,
 				new JsonObject());
 		try (var activate = connection.prepareStatement("""
