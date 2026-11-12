@@ -14,7 +14,7 @@ BEGIN
     END IF;
 
     SELECT installed_schema_version INTO installed_version FROM bms.site WHERE id = 1;
-    IF installed_version = 2 THEN
+    IF installed_version IN (2, 3) THEN
         RETURN;
     END IF;
     IF installed_version IS NOT NULL THEN

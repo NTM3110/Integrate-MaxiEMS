@@ -243,10 +243,11 @@ public final class R3StringRepository implements StringRepository {
 			BmsStringModels.Definition source) throws SQLException {
 		try (var insert = connection.prepareStatement("""
 				INSERT INTO bms.battery_string_config_version (string_id, version_number, created_at, action_id,
-				    display_name, cell_count, brand, model, capacity_ah, string_index, bridge_id, start_ta_unit_id,
+				    source_config_epoch, display_name, cell_count, brand, model, capacity_ah, string_index, bridge_id, start_ta_unit_id,
 				    soc_checkpoint_policy, cutoff_voltage, float_voltage, boost_voltage, float_voltage_tolerance_v,
 				    boost_voltage_tolerance_v, rated_resistance_uohm)
-				VALUES (?, ?, now(), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
+				SELECT ?, ?, now(), ?, config_epoch+1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+				FROM bms.battery_string WHERE id=? RETURNING id
 				""")) {
 			insert.setObject(1, id);
 			insert.setLong(2, previous == null ? 1 : previous.versionNumber() + 1);
@@ -266,6 +267,7 @@ public final class R3StringRepository implements StringRepository {
 			insert.setDouble(16, source.floatVoltageToleranceV());
 			insert.setDouble(17, source.boostVoltageToleranceV());
 			insert.setDouble(18, source.rNew());
+			insert.setObject(19, id);
 			try (var rows = insert.executeQuery()) {
 				rows.next();
 				return rows.getLong(1);

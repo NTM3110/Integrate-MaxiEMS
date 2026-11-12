@@ -7,7 +7,13 @@ import static org.junit.Assert.assertTrue;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.time.Instant;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import org.junit.Assume;
 import org.junit.Test;
@@ -17,6 +23,12 @@ import io.openems.edge.bms.service.alarms.implement.persistence.MonitoringAlarmS
 import io.openems.edge.bms.service.monitoring.contracts.MonitoringAlarmService.AlarmFilter;
 import io.openems.edge.bms.service.history.contracts.Section14HistoryService.Filter;
 import io.openems.edge.bms.service.history.implement.persistence.R3HistoryReader;
+import io.openems.edge.bms.service.history.implement.persistence.R3HistoryCheckpointStore;
+import io.openems.edge.bms.service.calculation.model.BmsCalculationSnapshot;
+import io.openems.edge.bms.service.calculation.model.BmsCalculationSnapshot.CurrentQuality;
+import io.openems.edge.bms.service.monitoring.model.ActiveCalibrationContext;
+import io.openems.edge.bms.service.monitoring.model.BmsCurrentDirectionMapping;
+import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot;
 import io.openems.edge.bms.service.history.implement.persistence.R3HistoryStore;
 import io.openems.edge.bms.service.history.model.Section14Selection.Code;
 import io.openems.edge.bms.service.history.model.Section14Selection.Reason;
@@ -153,6 +165,20 @@ public class R3StringRepositoryPostgresTest {
 		assertEquals("RAISED", alarm.transitions().getFirst().type());
 		assertEquals("CLEARED", alarm.transitions().getLast().type());
 
+		var started = Instant.parse("2026-11-13T10:13:00Z");
+		var generation = UUID.randomUUID();
+		var firstFrame = frame(generation, 1, started, oldVersion);
+		new R3HistoryCheckpointStore(database).persist(firstFrame, .2, 60, started, 5, 1440);
+		new R3HistoryCheckpointStore(database).persist(firstFrame, .2, 60, started, 5, 1440);
+		var at14 = started.plusSeconds(60);
+		new R3HistoryCheckpointStore(database).persist(frame(generation, 2, at14, oldVersion), .2, 60, at14, 5, 1440);
+		var at15 = started.plusSeconds(120);
+		new R3HistoryCheckpointStore(database).persist(frame(generation, 3, at15, oldVersion), .2, 60, at15, 5, 1440);
+		var checkpointRows = history.list(new Filter("str1", started, null, "VOLTAGE_OUTSIDE_FLOAT_BAND", null,
+				null, 10, null)).records();
+		assertEquals(List.of(at15, started), checkpointRows.stream().map(row -> row.measuredAt()).toList());
+		assertEquals(at15, checkpointRows.getFirst().reasons().getFirst().dueAt());
+
 		store.delete(updated);
 		assertFalse(store.findByIndex(1).isPresent());
 		assertTrue(store.list().isEmpty());
@@ -169,6 +195,22 @@ public class R3StringRepositoryPostgresTest {
 			assertEquals(3, rows.getInt(3));
 			assertEquals(29, rows.getInt(4));
 		}
+	}
+
+	private static BmsMonitoringSnapshot frame(UUID generation, long sequence, Instant at, long configVersion) {
+		var calculation = new BmsCalculationSnapshot(generation, sequence, at.toEpochMilli(), 24,
+				25., 0., at.toEpochMilli(), CurrentQuality.FRESH, null, null, null, 45., 22.5, null, null, null,
+				null, null, null, null, null, null, null, null, null, null, null, null,
+				Map.of(), null, null, null, configVersion);
+		var cells = IntStream.rangeClosed(1, 24).boxed().collect(Collectors.toMap(cell -> cell,
+				cell -> new BmsMonitoringSnapshot.CellMeasurements(cell, 1.875, 1000., 25., 70., 60., null)));
+		var measurements = new BmsMonitoringSnapshot.StringMeasurements(45., 22.5, 0., 0., null,
+				1.875, 1.875, 1.875, 1000, 1000., 25., 25., 25., null, null, null, null);
+		return new BmsMonitoringSnapshot("str1", generation, sequence, at, at.toEpochMilli(), CurrentQuality.FRESH,
+				false, null, measurements, cells, null, ActiveCalibrationContext.none(),
+				BmsMonitoringSnapshot.ModeEvidence.unknown(generation, sequence, at, "test"),
+				BmsCurrentDirectionMapping.POSITIVE, Set.of(), 0, List.of(), null, calculation, generation,
+				sequence, Map.of());
 	}
 
 	private static Definition definition(double resistance) {
