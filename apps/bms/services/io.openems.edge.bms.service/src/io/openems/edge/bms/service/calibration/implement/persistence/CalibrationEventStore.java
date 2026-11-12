@@ -4,6 +4,9 @@ import io.openems.edge.bms.service.calibration.implement.CalibrationCalculations
 import io.openems.edge.bms.service.calibration.implement.CalibrationCommandValidator;
 import io.openems.edge.bms.service.calibration.implement.CalibrationDemoTimeScale;
 import io.openems.edge.bms.service.calibration.implement.CalibrationDischargeSampling;
+import io.openems.edge.bms.service.calibration.model.CalibrationEventConfiguration.DischargeEndpointMode;
+import io.openems.edge.bms.service.calibration.model.CalibrationEventConfiguration.DischargeMethod;
+import io.openems.edge.bms.service.discharge.model.DischargeCurrentDirection;
 import io.openems.edge.bms.service.calibration.implement.CalibrationManualEvidencePolicy;
 import io.openems.edge.bms.service.calibration.implement.CalibrationProcessDefinition;
 import io.openems.edge.bms.service.calibration.implement.CalibrationRetainedCurrentPolicy;
@@ -114,6 +117,9 @@ public class CalibrationEventStore {
 	public EventDetail create(CreateCommand command) throws SQLException {
 		try (var connection = this.database.getConnection()) {
 			return transaction(connection, c -> {
+				if (this.database.usesR3Schema()) {
+					return createR3Draft(c, command);
+				}
 				var referenceBaselineAh = validateReference(c, command.stringId(),
 						command.referenceCalibrationEventId());
 				var configuration = withReference(command.configuration(), referenceBaselineAh);
@@ -140,9 +146,87 @@ public class CalibrationEventStore {
 		}
 	}
 
+	private static EventDetail createR3Draft(Connection connection, CreateCommand command) throws SQLException {
+		var config = command.configuration();
+		if (config.eventType() != CalibrationEventType.INITIAL_BASELINE || command.referenceCalibrationEventId() != null) {
+			throw new IllegalArgumentException("R3 draft creation currently supports Initial Baseline");
+		}
+		long id;
+		Instant createdAt;
+		try (var insert = connection.prepareStatement("""
+				INSERT INTO bms.calibration_event (
+				    string_id,event_type,status,event_version,measurement_revision,created_at,string_key_at_create,
+				    cell_count,rated_capacity_ah,capacity_reference_ah,reference_baseline_ah,cutoff_cell_v,float_cell_v,boost_cell_v,
+				    float_temp_coefficient_mv,boost_temp_coefficient_mv,float_tolerance_per_cell_v,
+				    boost_tolerance_per_cell_v,current_direction,mapping_version,deadband_a,initial_float_limit_a,
+				    periodic_float_limit_a,float_overcurrent_reference_a,charge_current_limit_a,sample_interval_s,
+				    freshness_s,discharge_method,endpoint_mode,target_dod_pct,voltage_floor_policy,float_stable_minutes,
+				    float_tolerance_string_v,float_current_min_a,float_current_max_a,safety_floor_cell_v)
+				VALUES (?,?,'DRAFT',1,0,now(),?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+				RETURNING id,created_at
+				""")) {
+			Object[] values = { command.stringId(), config.eventType().name(), config.stringKey(), config.cellCount(),
+					config.ratedCapacityAh(), config.capacityReferenceAh(), config.referenceBaselineAh(), config.cutoffVoltagePerCell(),
+					config.floatVoltagePerCell(), config.boostVoltagePerCell(), config.floatTemperatureCoefficientMvPerCellC(),
+					config.boostTemperatureCoefficientMvPerCellC(), config.floatVoltageTolerancePerCellV(),
+					config.boostVoltageTolerancePerCellV(), config.currentDirection().name(), config.mappingVersion(),
+					config.currentDeadbandA(), config.initialFloatCurrentLimitA(), config.periodicFloatCurrentLimitA(),
+					config.floatOvercurrentReferenceA(), config.chargeCurrentLimitA(), config.sampleIntervalSeconds(),
+					config.snapshotFreshnessSeconds(), config.dischargeMethod().name(), config.dischargeEndpointMode().name(),
+					config.targetDodPercent(), config.dischargeVoltageFloorPolicy(), config.floatStableDurationMinutes(),
+					config.floatVoltageToleranceV(), config.floatCurrentMinA(), config.floatCurrentMaxA(),
+					config.safetyFloorVoltagePerCell() };
+			for (int i = 0; i < values.length; i++) insert.setObject(i + 1, values[i]);
+			try (var row = insert.executeQuery()) {
+				row.next();
+				id = row.getLong(1);
+				createdAt = row.getTimestamp(2).toInstant();
+			}
+		}
+		var actor = command.actor();
+		try (var audit = connection.prepareStatement("""
+				WITH action AS (
+				    INSERT INTO bms.audit_action (recorded_at,actor_kind,actor_account_id,actor_name_at_action,
+				        actor_role_at_action,command_code,outcome)
+				    SELECT now(),'ACCOUNT',id,display_name,bms_role,'CREATE_EVENT','SUCCESS'
+				    FROM bms.account WHERE id=? AND enabled RETURNING id
+				)
+				INSERT INTO bms.calibration_action (action_id,event_id,event_action_order,resulting_event_version,
+				    event_state_after,scope_order,scope_kind,effect_kind)
+				SELECT id,?,0,1,'DRAFT',0,'EVENT','LIFECYCLE' FROM action
+				""")) {
+			audit.setObject(1, actor.id());
+			audit.setLong(2, id);
+			if (audit.executeUpdate() != 1) throw new SQLException("Unable to record R3 draft creator");
+		}
+		var summary = new EventSummary(id, command.stringId(), config.eventType(), EventStatus.DRAFT, null, 1, 0,
+				actor.id(), actor.name(), createdAt, null, null, null, null);
+		return new EventDetail(summary, config, null, List.of(), initialMissingEvidence(config.eventType()), List.of(),
+				List.of(), List.of());
+	}
+
 	public List<EventSummary> list(UUID stringId) throws SQLException {
 		var events = new ArrayList<EventSummary>();
-		var sql = """
+		var sql = this.database.usesR3Schema() ? """
+			SELECT e.id,e.string_id,e.event_type,e.status,current_run.step_id,e.event_version,e.measurement_revision,
+			    created.actor_account_id,created.actor_name_at_action,e.created_at,e.closed_at,
+			    approved.recorded_at,approved.actor_account_id,approved.actor_name_at_action
+			FROM bms.calibration_event e
+			LEFT JOIN bms.calibration_run current_run ON current_run.id=e.current_stage_run_id
+			LEFT JOIN LATERAL (
+			    SELECT a.actor_account_id,a.actor_name_at_action FROM bms.calibration_action c
+			    JOIN bms.audit_action a ON a.id=c.action_id
+			    WHERE c.event_id=e.id AND c.scope_kind='EVENT' AND a.command_code='CREATE_EVENT'
+			    ORDER BY c.event_action_order LIMIT 1
+			) created ON true
+			LEFT JOIN LATERAL (
+			    SELECT a.recorded_at,a.actor_account_id,a.actor_name_at_action FROM bms.calibration_action c
+			    JOIN bms.audit_action a ON a.id=c.action_id
+			    WHERE c.event_id=e.id AND c.effect_kind='BASELINE_APPROVAL'
+			    ORDER BY c.event_action_order DESC LIMIT 1
+			) approved ON true
+			WHERE (?::uuid IS NULL OR e.string_id=?) ORDER BY e.created_at DESC,e.id DESC
+			""" : """
 			SELECT id,string_id,event_type,status,current_stage_id,event_version,measurement_revision,
 				created_by,created_by_name,created_at,closed_at,baseline_approved_at,baseline_approved_by,
 				baseline_approved_by_name
@@ -160,9 +244,54 @@ public class CalibrationEventStore {
 		return List.copyOf(events);
 	}
 
+	private static EventDetail readR3Draft(Connection connection, long id) throws SQLException {
+		try (var query = connection.prepareStatement("""
+				SELECT e.*,created.actor_account_id,created.actor_name_at_action
+				FROM bms.calibration_event e
+				LEFT JOIN LATERAL (
+				    SELECT a.actor_account_id,a.actor_name_at_action FROM bms.calibration_action c
+				    JOIN bms.audit_action a ON a.id=c.action_id
+				    WHERE c.event_id=e.id AND c.scope_kind='EVENT' AND a.command_code='CREATE_EVENT'
+				    ORDER BY c.event_action_order LIMIT 1
+				) created ON true WHERE e.id=?
+				""")) {
+			query.setLong(1, id);
+			try (var row = query.executeQuery()) {
+				if (!row.next()) throw new IllegalArgumentException("Calibration event was not found");
+				var type = CalibrationEventType.valueOf(row.getString("event_type"));
+				var state = EventStatus.valueOf(row.getString("status"));
+				if (state != EventStatus.DRAFT || type != CalibrationEventType.INITIAL_BASELINE) {
+					throw new IllegalArgumentException("R3 detail currently supports Initial Baseline drafts");
+				}
+				var config = new CalibrationEventConfiguration(type, row.getString("string_key_at_create"),
+						row.getInt("cell_count"), row.getDouble("rated_capacity_ah"), row.getDouble("capacity_reference_ah"),
+						number(row, row.findColumn("reference_baseline_ah")), row.getDouble("cutoff_cell_v"),
+						row.getDouble("float_cell_v"), row.getDouble("boost_cell_v"),
+						DischargeCurrentDirection.parse(row.getString("current_direction")), row.getLong("mapping_version"),
+						row.getDouble("float_temp_coefficient_mv"), row.getDouble("boost_temp_coefficient_mv"),
+						row.getDouble("deadband_a"), row.getInt("sample_interval_s"), row.getInt("freshness_s"),
+						DischargeMethod.valueOf(row.getString("discharge_method")),
+						DischargeEndpointMode.valueOf(row.getString("endpoint_mode")),
+						number(row, row.findColumn("target_dod_pct")), row.getDouble("initial_float_limit_a"),
+						row.getDouble("periodic_float_limit_a"), row.getDouble("float_overcurrent_reference_a"),
+						row.getString("voltage_floor_policy"), row.getInt("float_stable_minutes"),
+						row.getDouble("float_tolerance_string_v"), row.getDouble("float_current_min_a"),
+						row.getDouble("float_current_max_a"), row.getDouble("charge_current_limit_a"),
+						row.getDouble("safety_floor_cell_v"), number(row, row.findColumn("float_tolerance_per_cell_v")),
+						number(row, row.findColumn("boost_tolerance_per_cell_v")));
+				var summary = new EventSummary(id, row.getObject("string_id", UUID.class), type, state, null,
+						row.getLong("event_version"), row.getLong("measurement_revision"),
+						row.getObject("actor_account_id", UUID.class), row.getString("actor_name_at_action"),
+						row.getTimestamp("created_at").toInstant(), null, null, null, null);
+				return new EventDetail(summary, config, null, List.of(), initialMissingEvidence(type), List.of(),
+						List.of(), List.of());
+			}
+		}
+	}
+
 	public EventDetail get(long eventId) throws SQLException {
 		try (var connection = this.database.getConnection()) {
-			return loadDetail(connection, eventId, false);
+			return this.database.usesR3Schema() ? readR3Draft(connection, eventId) : loadDetail(connection, eventId, false);
 		}
 	}
 

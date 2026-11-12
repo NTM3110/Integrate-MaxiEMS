@@ -46,7 +46,14 @@ public final class MonitoringAlarmStore {
 
 	public SensorOutputState sensorOutputState(String stringKey) throws SQLException {
 		try (var connection = this.database.getConnection();
-				var statement = connection.prepareStatement("""
+				var statement = connection.prepareStatement(this.database.usesR3Schema() ? """
+					SELECT p.alarm_last_publication_generation,a.lifecycle_status
+					FROM bms.battery_string s
+					LEFT JOIN bms.string_runtime p ON p.string_id=s.id AND p.alarm_initialized
+					LEFT JOIN bms.alarm_condition a ON a.string_id=s.id
+					    AND a.alarm_type='SENSOR_MODULE_FAILURE' AND a.subject_key='STRING'
+					WHERE s.config_present AND s.string_key=?
+					""" : """
 					SELECT p.last_publication_generation,a.lifecycle_status
 					FROM bms.bms_string s
 					LEFT JOIN bms.monitoring_alarm_processor_state p ON p.string_id=s.id
@@ -66,7 +73,11 @@ public final class MonitoringAlarmStore {
 	public boolean sensorOutputCheckpointMatches(String stringKey, UUID generation, long revision)
 			throws SQLException {
 		try (var connection = this.database.getConnection();
-				var statement = connection.prepareStatement("""
+				var statement = connection.prepareStatement(this.database.usesR3Schema() ? """
+					SELECT 1 FROM bms.string_runtime p JOIN bms.battery_string s ON s.id=p.string_id
+					WHERE s.config_present AND p.alarm_initialized AND s.string_key=?
+					    AND p.alarm_last_publication_generation=? AND p.alarm_last_publication_revision=?
+					""" : """
 					SELECT 1 FROM bms.monitoring_alarm_processor_state p
 					JOIN bms.bms_string s ON s.id=p.string_id
 					WHERE s.string_key=? AND p.last_publication_generation=?
@@ -255,20 +266,21 @@ public final class MonitoringAlarmStore {
 			throws SQLException {
 		try (var connection = this.database.getConnection()) {
 			connection.setAutoCommit(false);
+			var r3 = this.database.usesR3Schema();
 			try {
-				var stringId = findStringId(connection, frame.stringKey());
+				var stringId = findStringId(connection, frame.stringKey(), r3);
 				if (stringId == null) {
 					connection.rollback();
 					return ProcessResult.STRING_NOT_FOUND;
 				}
-				ensureProcessorState(connection, stringId);
-				var checkpoint = lockProcessorState(connection, stringId);
+				ensureProcessorState(connection, stringId, r3);
+				var checkpoint = lockProcessorState(connection, stringId, r3);
 				var replay = replayResult(checkpoint, frame);
 				if (replay != null) {
 					connection.commit();
 					return replay;
 				}
-				var states = loadStates(connection, stringId);
+				var states = loadStates(connection, stringId, r3);
 				var keys = subjects(frame, states);
 				for (var key : keys) {
 					var stored = states.getOrDefault(key, StoredState.inactive(key));
@@ -284,12 +296,12 @@ public final class MonitoringAlarmStore {
 							? AlarmLifecycleStateMachine.apply(stored.state(), observation.observation(), rule)
 							: new AlarmLifecycleStateMachine.Result(stored.state(), List.of());
 					var applied = applyTransitions(connection, stringId, stored.occurrenceId(), key, result,
-							observation, frame, rule, processedAt);
+							observation, frame, rule, processedAt, r3);
 					upsertState(connection, stringId, key,
 							applied.forceInactive() ? State.inactive() : result.state(), applied.occurrenceId(),
-							observation, frame);
+							observation, frame, r3);
 				}
-				updateProcessorState(connection, stringId, frame);
+				updateProcessorState(connection, stringId, frame, r3);
 				connection.commit();
 				return ProcessResult.PROCESSED;
 			} catch (SQLException | RuntimeException e) {
@@ -372,39 +384,46 @@ public final class MonitoringAlarmStore {
 
 	private static AppliedTransitions applyTransitions(Connection connection, UUID stringId, Long previousOccurrenceId,
 			SubjectKey key, AlarmLifecycleStateMachine.Result result, AlarmConditionResolver.Result observation,
-			BmsMonitoringSnapshot frame, AlarmLifecyclePolicy.Rule rule, Instant at) throws SQLException {
+			BmsMonitoringSnapshot frame, AlarmLifecyclePolicy.Rule rule, Instant at, boolean r3) throws SQLException {
 		Long occurrenceId = previousOccurrenceId;
 		boolean forceInactive = false;
 		for (var transition : result.transitions()) {
 			if (transition == Transition.RAISED) {
-				occurrenceId = insertOccurrence(connection, stringId, key, observation, frame, rule, at);
+				occurrenceId = r3 ? insertR3Occurrence(connection, stringId, key, observation, frame, rule, at)
+						: insertOccurrence(connection, stringId, key, observation, frame, rule, at);
 			}
 			if (occurrenceId == null) throw new SQLException("Alarm transition has no open occurrence");
-			insertTransition(connection, occurrenceId, transition.name(), observation.observed(),
-					observation.threshold(), observation.reason(), FrameIdentity.of(frame), rule,
-					at, null);
+			writeLifecycleTransition(connection, occurrenceId, transition, result.state().status(), observation,
+					frame, rule, at, r3);
 			if (transition == Transition.CONDITION_CLEARED) {
-				markConditionCleared(connection, occurrenceId, result.state().status(), at);
-				if (rule.latching() && occurrenceAcknowledged(connection, occurrenceId)) {
-					clearOccurrence(connection, occurrenceId, at);
-					insertTransition(connection, occurrenceId, Transition.CLEARED.name(), observation.observed(),
-							observation.threshold(), "Condition cleared after prior acknowledgement",
-							FrameIdentity.of(frame), rule, at, null);
+				markConditionCleared(connection, occurrenceId, result.state().status(), at, r3);
+				if (rule.latching() && occurrenceAcknowledged(connection, occurrenceId, r3)) {
+					clearOccurrence(connection, occurrenceId, at, r3);
+					if (r3) {
+						writeLifecycleTransition(connection, occurrenceId, Transition.CLEARED, Status.INACTIVE,
+								observation, frame, rule, at, true);
+					} else {
+						insertTransition(connection, occurrenceId, Transition.CLEARED.name(), observation.observed(),
+								observation.threshold(), "Condition cleared after prior acknowledgement",
+								FrameIdentity.of(frame), rule, at, null);
+					}
 					occurrenceId = null;
 					forceInactive = true;
 				}
 			}
-			if (transition == Transition.CONDITION_REACTIVATED) reactivateOccurrence(connection, occurrenceId);
+			if (transition == Transition.CONDITION_REACTIVATED) reactivateOccurrence(connection, occurrenceId, r3);
 			if (transition == Transition.CLEARED) {
-				clearOccurrence(connection, occurrenceId, at);
+				clearOccurrence(connection, occurrenceId, at, r3);
 				occurrenceId = null;
 			}
 		}
 		return new AppliedTransitions(occurrenceId == null ? 0 : occurrenceId, forceInactive);
 	}
 
-	private static UUID findStringId(Connection connection, String stringKey) throws SQLException {
-		try (var statement = connection.prepareStatement("SELECT id FROM bms.bms_string WHERE string_key=?")) {
+	private static UUID findStringId(Connection connection, String stringKey, boolean r3) throws SQLException {
+		try (var statement = connection.prepareStatement(r3
+				? "SELECT id FROM bms.battery_string WHERE config_present AND string_key=? FOR UPDATE"
+				: "SELECT id FROM bms.bms_string WHERE string_key=?")) {
 			statement.setString(1, stringKey);
 			try (var result = statement.executeQuery()) {
 				return result.next() ? result.getObject(1, UUID.class) : null;
@@ -412,8 +431,11 @@ public final class MonitoringAlarmStore {
 		}
 	}
 
-	private static void ensureProcessorState(Connection connection, UUID stringId) throws SQLException {
-		try (var statement = connection.prepareStatement("""
+	private static void ensureProcessorState(Connection connection, UUID stringId, boolean r3) throws SQLException {
+		try (var statement = connection.prepareStatement(r3 ? """
+			INSERT INTO bms.string_runtime (string_id,soc_initialized,history_initialized,alarm_initialized)
+			VALUES (?,false,false,false) ON CONFLICT DO NOTHING
+			""" : """
 			INSERT INTO bms.monitoring_alarm_processor_state(string_id) VALUES (?) ON CONFLICT DO NOTHING
 			""")) {
 			statement.setObject(1, stringId);
@@ -421,8 +443,12 @@ public final class MonitoringAlarmStore {
 		}
 	}
 
-	private static Checkpoint lockProcessorState(Connection connection, UUID stringId) throws SQLException {
-		try (var statement = connection.prepareStatement("""
+	private static Checkpoint lockProcessorState(Connection connection, UUID stringId, boolean r3) throws SQLException {
+		try (var statement = connection.prepareStatement(r3 ? """
+			SELECT alarm_last_generation,alarm_last_sequence,alarm_last_captured_at,
+			    alarm_last_publication_generation,alarm_last_publication_revision
+			FROM bms.string_runtime WHERE string_id=? FOR UPDATE
+			""" : """
 			SELECT last_generation,last_sequence,last_captured_at,last_publication_generation,last_publication_revision
 			FROM bms.monitoring_alarm_processor_state WHERE string_id=? FOR UPDATE
 			""")) {
@@ -435,15 +461,15 @@ public final class MonitoringAlarmStore {
 		}
 	}
 
-	private static Map<SubjectKey, StoredState> loadStates(Connection connection, UUID stringId)
+	private static Map<SubjectKey, StoredState> loadStates(Connection connection, UUID stringId, boolean r3)
 			throws SQLException {
 		var result = new LinkedHashMap<SubjectKey, StoredState>();
 		try (var statement = connection.prepareStatement("""
 			SELECT alarm_type,cell_index,lifecycle_status,raise_count,clear_count,condition_active,
-				occurrence_id,last_observed_value,last_threshold_value,last_reason,last_generation,
+				occurrence_id,last_observed_value::float8,last_threshold_value::float8,last_reason,last_generation,
 				last_sequence,last_captured_at
-			FROM bms.monitoring_alarm_state WHERE string_id=? FOR UPDATE
-			""")) {
+			FROM %s WHERE string_id=? FOR UPDATE
+			""".formatted(conditionTable(r3)))) {
 			statement.setObject(1, stringId);
 			try (var rows = statement.executeQuery()) {
 				while (rows.next()) {
@@ -459,9 +485,13 @@ public final class MonitoringAlarmStore {
 		return result;
 	}
 
-	private static void updateProcessorState(Connection connection, UUID stringId, BmsMonitoringSnapshot frame)
-			throws SQLException {
-		try (var statement = connection.prepareStatement("""
+	private static void updateProcessorState(Connection connection, UUID stringId, BmsMonitoringSnapshot frame,
+			boolean r3) throws SQLException {
+		try (var statement = connection.prepareStatement(r3 ? """
+			UPDATE bms.string_runtime SET alarm_initialized=true,
+			    alarm_last_generation=?,alarm_last_sequence=?,alarm_last_captured_at=?,alarm_last_publication_generation=?,
+			    alarm_last_publication_revision=?,alarm_updated_at=now() WHERE string_id=?
+			""" : """
 			UPDATE bms.monitoring_alarm_processor_state
 			SET last_generation=?,last_sequence=?,last_captured_at=?,last_publication_generation=?,
 				last_publication_revision=?,updated_at=now() WHERE string_id=?
@@ -477,23 +507,23 @@ public final class MonitoringAlarmStore {
 	}
 
 	private static void upsertState(Connection connection, UUID stringId, SubjectKey key, State state,
-			long occurrenceId, AlarmConditionResolver.Result observation, BmsMonitoringSnapshot frame) throws SQLException {
+			long occurrenceId, AlarmConditionResolver.Result observation, BmsMonitoringSnapshot frame, boolean r3) throws SQLException {
 		try (var statement = connection.prepareStatement("""
-			INSERT INTO bms.monitoring_alarm_state (
+			INSERT INTO %s AS prior (
 				string_id,alarm_type,subject_key,cell_index,lifecycle_status,raise_count,clear_count,
 				condition_active,occurrence_id,last_observed_value,last_threshold_value,last_reason,
-				last_generation,last_sequence,last_captured_at)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+				last_generation,last_sequence,last_captured_at,updated_at)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,now())
 			ON CONFLICT (string_id,alarm_type,subject_key) DO UPDATE SET
 				lifecycle_status=EXCLUDED.lifecycle_status,raise_count=EXCLUDED.raise_count,
 				clear_count=EXCLUDED.clear_count,condition_active=EXCLUDED.condition_active,
 				occurrence_id=EXCLUDED.occurrence_id,last_observed_value=COALESCE(EXCLUDED.last_observed_value,
-					bms.monitoring_alarm_state.last_observed_value),
+					prior.last_observed_value),
 				last_threshold_value=COALESCE(EXCLUDED.last_threshold_value,
-					bms.monitoring_alarm_state.last_threshold_value),last_reason=EXCLUDED.last_reason,
+					prior.last_threshold_value),last_reason=EXCLUDED.last_reason,
 				last_generation=EXCLUDED.last_generation,last_sequence=EXCLUDED.last_sequence,
 				last_captured_at=EXCLUDED.last_captured_at,updated_at=now()
-			""")) {
+			""".formatted(conditionTable(r3)))) {
 			int index = 1;
 			statement.setObject(index++, stringId);
 			statement.setString(index++, key.alarm().name());
@@ -511,6 +541,97 @@ public final class MonitoringAlarmStore {
 			statement.setLong(index++, frame.snapshotSequence());
 			statement.setTimestamp(index, Timestamp.from(frame.capturedAt()));
 			statement.executeUpdate();
+		}
+	}
+
+	private static String conditionTable(boolean r3) {
+		return r3 ? "bms.alarm_condition" : "bms.monitoring_alarm_state";
+	}
+
+	private static String occurrenceTable(boolean r3) {
+		return r3 ? "bms.alarm_occurrence" : "bms.monitoring_alarm_occurrence";
+	}
+
+	private static long insertR3Occurrence(Connection connection, UUID stringId, SubjectKey key,
+			AlarmConditionResolver.Result observation, BmsMonitoringSnapshot frame, AlarmLifecyclePolicy.Rule rule,
+			Instant at) throws SQLException {
+		try (var insert = connection.prepareStatement("""
+				INSERT INTO bms.alarm_occurrence (
+				    string_id,alarm_type,subject_key,cell_index,status,condition_active,raised_at,
+				    trigger_observed_value,trigger_threshold_value,trigger_reason,trigger_source_generation,
+				    trigger_source_sequence,trigger_captured_at,trigger_lifecycle_rule_version,trigger_raise_samples,
+				    trigger_clear_samples,trigger_hysteresis_value,trigger_hysteresis_unit,trigger_latching,
+				    trigger_policy_epoch,trigger_reference_kind,trigger_reference_value,trigger_unit)
+				VALUES (?,?,?,?,'ACTIVE',true,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id
+				""")) {
+			int i = 1;
+			insert.setObject(i++, stringId);
+			insert.setString(i++, key.alarm().name());
+			insert.setString(i++, key.subjectKey());
+			setInteger(insert, i++, key.cellIndex());
+			insert.setTimestamp(i++, Timestamp.from(at));
+			setDouble(insert, i++, observation.observed());
+			setDouble(insert, i++, observation.threshold());
+			insert.setString(i++, observation.reason());
+			insert.setObject(i++, frame.snapshotGeneration());
+			insert.setLong(i++, frame.snapshotSequence());
+			insert.setTimestamp(i++, Timestamp.from(frame.capturedAt()));
+			i = setRule(insert, i, rule);
+			insert.setLong(i++, frame.thresholds() == null ? 0 : frame.thresholds().policyVersion());
+			var facts = triggerFacts(frame, key.alarm(), observation);
+			insert.setString(i++, facts.referenceKind());
+			setDouble(insert, i++, facts.referenceValue());
+			insert.setString(i, facts.unit());
+			try (var row = insert.executeQuery()) {
+				row.next();
+				return row.getLong(1);
+			}
+		}
+	}
+
+	private static void writeLifecycleTransition(Connection connection, long occurrenceId, Transition transition,
+			Status nextStatus, AlarmConditionResolver.Result observation, BmsMonitoringSnapshot frame,
+			AlarmLifecyclePolicy.Rule rule, Instant at, boolean r3) throws SQLException {
+		if (!r3) {
+			insertTransition(connection, occurrenceId, transition.name(), observation.observed(),
+					observation.threshold(), observation.reason(), FrameIdentity.of(frame), rule, at, null);
+			return;
+		}
+		var toStatus = switch (transition) {
+		case CLEARED -> "CLEARED";
+		case CONDITION_CLEARED -> nextStatus == Status.LATCHED ? "LATCHED" : "ACTIVE";
+		default -> "ACTIVE";
+		};
+		try (var insert = connection.prepareStatement("""
+				WITH action AS (
+				    INSERT INTO bms.audit_action (recorded_at,actor_kind,actor_name_at_action,command_code,outcome)
+				    VALUES (?,'SYSTEM','BMS',?,'SUCCESS') RETURNING id
+				)
+				INSERT INTO bms.alarm_transition (occurrence_id,action_id,transition_type,occurred_at,
+				    from_status,to_status,source_generation,source_sequence,captured_at,observed_value,
+				    threshold_value,reason,unit,lifecycle_rule_version,raise_samples,clear_samples,
+				    hysteresis_value,hysteresis_unit,latching)
+				SELECT o.id,a.id,?,?,CASE WHEN ? THEN NULL ELSE o.status END,?,?,?,?,?,?,?,o.trigger_unit,?,?,?,?,?,?
+				FROM bms.alarm_occurrence o CROSS JOIN action a WHERE o.id=?
+				""")) {
+			int i = 1;
+			insert.setTimestamp(i++, Timestamp.from(at));
+			insert.setString(i++, "ALARM_" + transition.name());
+			insert.setString(i++, transition.name());
+			insert.setTimestamp(i++, Timestamp.from(at));
+			insert.setBoolean(i++, transition == Transition.RAISED);
+			insert.setString(i++, toStatus);
+			insert.setObject(i++, frame.snapshotGeneration());
+			insert.setLong(i++, frame.snapshotSequence());
+			insert.setTimestamp(i++, Timestamp.from(frame.capturedAt()));
+			setDouble(insert, i++, observation.observed());
+			setDouble(insert, i++, observation.threshold());
+			insert.setString(i++, observation.reason());
+			i = setRule(insert, i, rule);
+			insert.setLong(i, occurrenceId);
+			if (insert.executeUpdate() != 1) {
+				throw new SQLException("Missing R3 alarm occurrence for transition");
+			}
 		}
 	}
 
@@ -617,11 +738,11 @@ public final class MonitoringAlarmStore {
 		}
 	}
 
-	private static void markConditionCleared(Connection connection, long occurrenceId, Status status, Instant at)
+	private static void markConditionCleared(Connection connection, long occurrenceId, Status status, Instant at, boolean r3)
 			throws SQLException {
 		try (var statement = connection.prepareStatement("""
-			UPDATE bms.monitoring_alarm_occurrence SET condition_active=FALSE,condition_cleared_at=?,status=? WHERE id=?
-			""")) {
+			UPDATE %s SET condition_active=FALSE,condition_cleared_at=?,status=? WHERE id=?
+			""".formatted(occurrenceTable(r3)))) {
 			statement.setTimestamp(1, Timestamp.from(at));
 			statement.setString(2, status == Status.LATCHED ? "LATCHED" : "ACTIVE");
 			statement.setLong(3, occurrenceId);
@@ -629,29 +750,34 @@ public final class MonitoringAlarmStore {
 		}
 	}
 
-	private static void reactivateOccurrence(Connection connection, long occurrenceId) throws SQLException {
+	private static void reactivateOccurrence(Connection connection, long occurrenceId, boolean r3) throws SQLException {
 		try (var statement = connection.prepareStatement("""
-			UPDATE bms.monitoring_alarm_occurrence
+			UPDATE %s
 			SET condition_active=TRUE,condition_cleared_at=NULL,status='ACTIVE' WHERE id=?
-			""")) {
+			""".formatted(occurrenceTable(r3)))) {
 			statement.setLong(1, occurrenceId);
 			statement.executeUpdate();
 		}
 	}
 
 	private static void clearOccurrence(Connection connection, long occurrenceId, Instant at) throws SQLException {
+		clearOccurrence(connection, occurrenceId, at, false);
+	}
+
+	private static void clearOccurrence(Connection connection, long occurrenceId, Instant at, boolean r3) throws SQLException {
 		try (var statement = connection.prepareStatement("""
-			UPDATE bms.monitoring_alarm_occurrence SET condition_active=FALSE,status='CLEARED',cleared_at=? WHERE id=?
-			""")) {
+			UPDATE %s SET condition_active=FALSE,status='CLEARED',cleared_at=? WHERE id=?
+			""".formatted(occurrenceTable(r3)))) {
 			statement.setTimestamp(1, Timestamp.from(at));
 			statement.setLong(2, occurrenceId);
 			statement.executeUpdate();
 		}
 	}
 
-	private static boolean occurrenceAcknowledged(Connection connection, long occurrenceId) throws SQLException {
+	private static boolean occurrenceAcknowledged(Connection connection, long occurrenceId, boolean r3) throws SQLException {
 		try (var statement = connection.prepareStatement(
-				"SELECT acknowledged_at IS NOT NULL FROM bms.monitoring_alarm_occurrence WHERE id=?")) {
+				r3 ? "SELECT ack_transition_id IS NOT NULL FROM bms.alarm_occurrence WHERE id=?"
+						: "SELECT acknowledged_at IS NOT NULL FROM bms.monitoring_alarm_occurrence WHERE id=?")) {
 			statement.setLong(1, occurrenceId);
 			try (var result = statement.executeQuery()) {
 				result.next();

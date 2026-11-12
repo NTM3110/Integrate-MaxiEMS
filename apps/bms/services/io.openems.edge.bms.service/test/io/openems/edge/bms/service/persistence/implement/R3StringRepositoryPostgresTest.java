@@ -22,8 +22,14 @@ import org.postgresql.ds.PGSimpleDataSource;
 import io.openems.edge.bms.bridge.modbus.api.BmsModbusBatchBridge.CompletedBatch;
 import io.openems.edge.bms.bridge.modbus.api.BmsModbusBatchBridge.Outcome;
 import io.openems.edge.bms.service.alarms.implement.persistence.MonitoringAlarmStore;
+import io.openems.edge.bms.service.alarms.implement.AlarmLifecyclePolicy;
 import io.openems.edge.bms.service.auth.implement.platform.PlatformAuthenticationServiceImpl;
 import io.openems.edge.bms.service.auth.model.PlatformRole;
+import io.openems.edge.bms.service.calibration.implement.CalibrationTestFixtures;
+import io.openems.edge.bms.service.calibration.implement.persistence.CalibrationEventStore;
+import io.openems.edge.bms.service.calibration.model.CalibrationEventModels.CreateCommand;
+import io.openems.edge.bms.service.calibration.model.CalibrationEventModels.EventStatus;
+import io.openems.edge.bms.service.discharge.model.DischargeCurrentDirection;
 import io.openems.edge.bms.service.monitoring.contracts.MonitoringAlarmService.AlarmFilter;
 import io.openems.edge.bms.service.history.contracts.Section14HistoryService.Filter;
 import io.openems.edge.bms.service.history.implement.persistence.R3HistoryReader;
@@ -242,6 +248,26 @@ public class R3StringRepositoryPostgresTest {
 			assertEquals(25, row.getInt(2));
 		}
 
+		var at = started.plusSeconds(180);
+		var missing = frame(generation, 4, at, oldVersion);
+		missing = new BmsMonitoringSnapshot(missing.stringKey(), BmsMonitoringSnapshot.NO_SOURCE_GENERATION, 0,
+				at, null, CurrentQuality.COMMUNICATION_FAILED, true, null, missing.string(), Map.of(), null,
+				ActiveCalibrationContext.none(), missing.operatingMode(), missing.currentDirectionMapping(),
+				Set.of(), 0, List.of(), "NO_MEASUREMENT");
+		var lifecycle = AlarmLifecyclePolicy.defaults();
+		alarms.process(missing, lifecycle, at);
+		var sensorFilter = new AlarmFilter("SENSOR_MODULE_FAILURE", null, null, null, null, null, null);
+		assertEquals(1, alarms.listR3("str1", false, 0, 10, sensorFilter).alarms().size());
+		for (int index = 1; index <= 3; index++) {
+			var recoveredAt = at.plusSeconds(index);
+			alarms.process(frame(generation, 4 + index, recoveredAt, oldVersion), lifecycle, recoveredAt);
+		}
+		var recovered = alarms.listR3("str1", true, 0, 10, sensorFilter).alarms().stream()
+				.filter(row -> row.cellIndex() == null).findFirst().orElseThrow();
+		assertEquals("CLEARED", recovered.status());
+		assertEquals(List.of("RAISED", "CONDITION_CLEARED", "CLEARED"),
+				recovered.transitions().stream().map(row -> row.type()).toList());
+
 		store.delete(updated);
 		assertFalse(store.findByIndex(1).isPresent());
 		assertTrue(store.list().isEmpty());
@@ -249,7 +275,7 @@ public class R3StringRepositoryPostgresTest {
 				var rows = query.executeQuery("""
 						SELECT (SELECT count(*) FROM bms.battery_string_config_version),
 						       (SELECT count(*) FROM bms.string_change),
-						       (SELECT count(*) FROM bms.audit_action),
+						       (SELECT count(*) FROM bms.audit_action WHERE command_code IN ('SAVE_STRING_CONFIG','DELETE_STRING_CONFIG')),
 						       (SELECT count(*) FROM pg_tables WHERE schemaname='bms')
 						""")) {
 			assertTrue(rows.next());
@@ -272,6 +298,18 @@ public class R3StringRepositoryPostgresTest {
 		assertTrue(auth.authenticate("r3-test-admin", "invalid".toCharArray()).isEmpty());
 		var login = auth.authenticate("r3-test-admin", fixturePassword.toCharArray()).orElseThrow();
 		assertTrue(auth.authenticateToken(login.token()).orElseThrow().hasRole(PlatformRole.PLATFORM_ADMIN));
+		var events = new CalibrationEventStore();
+		var eventDatabase = CalibrationEventStore.class.getDeclaredField("database");
+		eventDatabase.setAccessible(true);
+		eventDatabase.set(events, database);
+		var principal = auth.authenticateToken(login.token()).orElseThrow();
+		var config = CalibrationTestFixtures.initial(DischargeCurrentDirection.NEGATIVE);
+		var draft = events.create(new CreateCommand(initial.id(), config, null, principal));
+		assertEquals(EventStatus.DRAFT, draft.event().status());
+		assertEquals(config, events.get(draft.event().id()).configuration());
+		assertEquals(principal.id(), events.get(draft.event().id()).event().createdBy());
+		assertTrue(events.list(initial.id()).stream().anyMatch(event -> event.id() == draft.event().id()));
+
 		assertTrue(auth.logout(login.token()));
 		assertTrue(auth.authenticateToken(login.token()).isEmpty());
 		var secondLogin = auth.authenticate("r3-test-admin", fixturePassword.toCharArray()).orElseThrow();

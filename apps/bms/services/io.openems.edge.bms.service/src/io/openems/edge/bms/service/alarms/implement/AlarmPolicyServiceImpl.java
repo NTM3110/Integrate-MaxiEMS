@@ -45,7 +45,7 @@ public final class AlarmPolicyServiceImpl implements AlarmPolicyService {
 	@Override public synchronized AlarmPolicy get(String key) throws SQLException {
 		validateKey(key);
 		try (var connection = this.database.getConnection()) {
-			var result = read(connection, key);
+			var result = this.database.usesR3Schema() ? readR3(connection, key) : read(connection, key);
 			remember(result);
 			return result;
 		}
@@ -108,16 +108,46 @@ public final class AlarmPolicyServiceImpl implements AlarmPolicyService {
 			}
 		}
 	}
+	private static AlarmPolicy readR3(Connection connection, String key) throws SQLException {
+		var fields = java.util.Arrays.stream(COLUMNS.split(",")).map(column -> "s.alarm_" + column)
+				.collect(java.util.stream.Collectors.joining(","));
+		try (var statement = connection.prepareStatement("""
+				SELECT s.alarm_policy_epoch,s.alarm_mode,a.recorded_at,a.actor_name_at_action,%s
+				FROM bms.battery_string s
+				LEFT JOIN LATERAL (
+				    SELECT action.recorded_at,action.actor_name_at_action FROM bms.string_change change
+				    JOIN bms.audit_action action ON action.id=change.action_id
+				    WHERE change.string_id=s.id AND change.change_kind='ALARM_POLICY'
+				    ORDER BY action.id DESC LIMIT 1
+				) a ON true WHERE s.config_present AND s.string_key=?
+				""".formatted(fields))) {
+			statement.setString(1, key);
+			try (var row = statement.executeQuery()) {
+				if (!row.next()) throw new IllegalArgumentException("BMS string not found");
+				var updated = row.getTimestamp(3);
+				return new AlarmPolicy(key, row.getLong(1), AlarmPolicy.Mode.valueOf(row.getString(2)),
+						new AlarmPolicy.Thresholds(row.getDouble(5), row.getDouble(6), row.getDouble(7),
+								row.getDouble(8), row.getDouble(9), row.getDouble(10), row.getDouble(11),
+								row.getDouble(12), row.getDouble(13), row.getDouble(14), row.getDouble(15),
+								row.getDouble(16)), updated == null ? null : updated.toInstant(), row.getString(4));
+			}
+		}
+	}
+
 	private synchronized void remember(AlarmPolicy value) {
 		var next = new java.util.HashMap<>(this.cache.policies()); next.put(value.stringKey(), value); this.cache = new Cache(Map.copyOf(next),this.cache.capacities());
 	}
 	private synchronized void refresh() {
 		if (!this.database.isAvailable()) return;
 		try (var connection = this.database.getConnection();
-				var query = connection.prepareStatement("SELECT string_key,capacity_ah FROM bms.bms_string"); var rows = query.executeQuery()) {
+				var query = connection.prepareStatement(this.database.usesR3Schema() ? """
+					SELECT s.string_key,v.capacity_ah FROM bms.battery_string s
+					JOIN bms.battery_string_config_version v ON (v.string_id,v.id)=(s.id,s.current_config_version_id)
+					WHERE s.config_present
+					""" : "SELECT string_key,capacity_ah FROM bms.bms_string"); var rows = query.executeQuery()) {
 			var next = new java.util.HashMap<String, AlarmPolicy>();
 			var capacity = new java.util.HashMap<String,Double>();
-			while (rows.next()) { var key = rows.getString(1); next.put(key, read(connection, key));var value=rows.getBigDecimal(2);if(value!=null)capacity.put(key,value.doubleValue()); }
+			while (rows.next()) { var key = rows.getString(1); next.put(key, this.database.usesR3Schema() ? readR3(connection, key) : read(connection, key));var value=rows.getBigDecimal(2);if(value!=null)capacity.put(key,value.doubleValue()); }
 			synchronized (this) { this.cache = new Cache(Map.copyOf(next),Map.copyOf(capacity)); }
 		} catch (Exception error) { LOG.warn("Unable to refresh alarm policy; retaining last-known-good cache", error); }
 	}
