@@ -1,11 +1,32 @@
 package io.openems.edge.bms.service.maintenance.contracts;
 
+import java.io.IOException;
+import java.nio.file.Path;
+import java.time.Instant;
 import java.util.List;
 
+import io.openems.common.OpenemsConstants;
 import io.openems.common.exceptions.OpenemsException;
 
 /** Exclusive, temporary diagnostic access to a configured BMS Modbus bridge. */
 public interface BmsMaintenanceService {
+	static Path exportDirectory() {
+		return Path.of(OpenemsConstants.getOpenemsDataDir(), "bms", "measurement-exports");
+	}
+
+	record ExportFile(String filename, int stringIndex, String format, Instant createdAt, long bytes, boolean expired) {
+	}
+
+	record ExportRetention(boolean enabled, int days, Instant nextRunAt, List<ExportFile> files,
+			long expiredCount, Instant lastRunAt, int deleted, int skipped, int failed) {
+	}
+
+	ExportRetention exportRetention() throws IOException;
+
+	ExportRetention saveExportRetention(boolean enabled, int days) throws IOException;
+
+	ExportRetention deleteExpiredExports() throws IOException;
+
 	record IdleReturnSettings(boolean enabled, int minutes) {
 		public IdleReturnSettings {
 			if (minutes < 1 || minutes > 1440) {
@@ -14,9 +35,9 @@ public interface BmsMaintenanceService {
 		}
 	}
 
-	IdleReturnSettings idleReturnSettings() throws java.io.IOException;
+	IdleReturnSettings idleReturnSettings() throws IOException;
 
-	IdleReturnSettings saveIdleReturnSettings(IdleReturnSettings settings) throws java.io.IOException;
+	IdleReturnSettings saveIdleReturnSettings(IdleReturnSettings settings) throws IOException;
 
 	public record IrScanLoop(int loop, List<Integer> activeIds, List<Integer> missingIds) {}
 

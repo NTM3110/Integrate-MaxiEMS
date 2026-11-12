@@ -27,6 +27,25 @@ public class BmsMaintenanceJsonApi implements JsonApi {
 	@Reference private PlatformAuthenticationService authentication;
 	@Reference private BmsMaintenanceService maintenance;
 	@Override public void buildJsonApiRoutes(JsonApiBuilder builder) {
+		builder.handleRequest("bms.tools.maintenance.exports.get", call -> {
+			this.authorize(call.getRequest().getParams());
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), exportsJson(this.maintenance.exportRetention()));
+		});
+		builder.handleRequest("bms.tools.maintenance.exports.save", call -> {
+			var params = call.getRequest().getParams();
+			this.authorize(params);
+			if (!params.has("enabled") || params.get("enabled").isJsonNull()) {
+				throw new IllegalArgumentException("enabled is required");
+			}
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(),
+					exportsJson(this.maintenance.saveExportRetention(optionalBoolean(params, "enabled"), integer(params, "days"))));
+		});
+		builder.handleRequest("bms.tools.maintenance.exports.deleteExpired", call -> {
+			var params = call.getRequest().getParams();
+			this.authorize(params);
+			if (!optionalBoolean(params, "confirmed")) throw new IllegalArgumentException("Confirm deletion first");
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), exportsJson(this.maintenance.deleteExpiredExports()));
+		});
 		builder.handleRequest("bms.tools.maintenance.idleReturn.get", call -> {
 			authenticate(call.getRequest().getParams());
 			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(),
@@ -70,6 +89,31 @@ public class BmsMaintenanceJsonApi implements JsonApi {
 		if (!authenticate(params).hasRole(PlatformRole.PLATFORM_ADMIN)) {
 			throw new SecurityException("Administrator permission is required");
 		}
+	}
+
+	private static JsonObject exportsJson(BmsMaintenanceService.ExportRetention settings) {
+		var result = new JsonObject();
+		result.addProperty("enabled", settings.enabled());
+		result.addProperty("days", settings.days());
+		result.addProperty("expiredCount", settings.expiredCount());
+		add(result, "nextRunAt", settings.nextRunAt() == null ? null : settings.nextRunAt().toString());
+		add(result, "lastRunAt", settings.lastRunAt() == null ? null : settings.lastRunAt().toString());
+		result.addProperty("deleted", settings.deleted());
+		result.addProperty("skipped", settings.skipped());
+		result.addProperty("failed", settings.failed());
+		var files = new JsonArray();
+		for (var file : settings.files()) {
+			var entry = new JsonObject();
+			entry.addProperty("filename", file.filename());
+			entry.addProperty("stringIndex", file.stringIndex());
+			entry.addProperty("format", file.format());
+			entry.addProperty("createdAt", file.createdAt().toString());
+			entry.addProperty("bytes", file.bytes());
+			entry.addProperty("expired", file.expired());
+			files.add(entry);
+		}
+		result.add("files", files);
+		return result;
 	}
 
 	private static JsonObject idleReturnJson(BmsMaintenanceService.IdleReturnSettings settings) {

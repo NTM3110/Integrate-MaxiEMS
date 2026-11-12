@@ -5,7 +5,6 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.file.Files;
-import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -18,7 +17,7 @@ import java.util.UUID;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
-import io.openems.common.OpenemsConstants;
+import io.openems.edge.bms.service.maintenance.contracts.BmsMaintenanceService;
 import io.openems.edge.bms.service.strings.model.BmsStringModels.CellData;
 import io.openems.edge.bms.service.strings.model.BmsStringModels.Detail;
 
@@ -57,7 +56,7 @@ final class LiveMeasurementExport {
 		byte[] content = format == Format.XLSX ? spreadsheet(tables) : pdf(tables);
 		var filename = "str" + detail.definition().stringIndex() + "-" + FILE_DATE.format(Instant.now()) + "-"
 				+ UUID.randomUUID() + "." + format.extension;
-		var directory = Path.of(OpenemsConstants.getOpenemsDataDir(), "bms", "measurement-exports");
+		var directory = BmsMaintenanceService.exportDirectory();
 		Files.createDirectories(directory);
 		var temporary = Files.createTempFile(directory, "export-", ".tmp");
 		try {

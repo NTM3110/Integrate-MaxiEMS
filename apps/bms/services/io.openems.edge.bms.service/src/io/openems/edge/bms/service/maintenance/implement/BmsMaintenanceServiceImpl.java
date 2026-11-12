@@ -6,14 +6,23 @@ import io.openems.edge.bms.service.modbus.contracts.BmsModbusServerService;
 
 import java.io.IOException;
 import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.util.Comparator;
+import java.util.regex.Pattern;
 import java.util.Hashtable;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import org.osgi.service.cm.ConfigurationAdmin;
+import org.osgi.service.component.annotations.Activate;
 import org.osgi.service.component.annotations.Component;
 import org.osgi.service.component.annotations.Deactivate;
 import org.osgi.service.component.annotations.Reference;
@@ -68,6 +77,142 @@ public class BmsMaintenanceServiceImpl implements BmsMaintenanceService {
 
 	private static final String IDLE_RETURN_PID = "Bms.Maintenance.IdleReturn";
 	private static final int DEFAULT_IDLE_MINUTES = 5;
+	private static final String EXPORT_RETENTION_PID = "Bms.Maintenance.ExportRetention";
+	private static final int DEFAULT_EXPORT_RETENTION_DAYS = 30;
+	private static final Pattern EXPORT_NAME = Pattern.compile(
+			"str([1-9][0-9]*)-([0-9]{8}T[0-9]{6}Z)-[0-9a-f-]{36}\\.(xlsx|pdf)");
+	private static final DateTimeFormatter EXPORT_DATE = DateTimeFormatter.ofPattern("uuuuMMdd'T'HHmmss'Z'")
+			.withZone(ZoneOffset.UTC);
+	private final java.util.concurrent.ScheduledExecutorService exportCleanup = Executors.newSingleThreadScheduledExecutor(task -> {
+		var thread = new Thread(task, "bms-export-cleanup");
+		thread.setDaemon(true);
+		return thread;
+	});
+
+	@Activate
+	private void activate() {
+		this.exportCleanup.scheduleWithFixedDelay(this::cleanExportsIfDue, 1, 1, TimeUnit.MINUTES);
+	}
+
+	@Override
+	public synchronized ExportRetention exportRetention() throws IOException {
+		return exportRetention(this.exportConfiguration(), Instant.now());
+	}
+
+	@Override
+	public synchronized ExportRetention saveExportRetention(boolean enabled, int days) throws IOException {
+		if (days < 1 || days > 3650) throw new IllegalArgumentException("Retention must be between 1 and 3650 days");
+		var configuration = this.exportConfiguration();
+		var properties = exportProperties(configuration);
+		properties.put("enabled", enabled);
+		properties.put("days", days);
+		configuration.updateIfDifferent(properties);
+		return exportRetention(configuration, Instant.now());
+	}
+
+	@Override
+	public synchronized ExportRetention deleteExpiredExports() throws IOException {
+		return deleteExpiredExports(this.exportConfiguration(), Instant.now());
+	}
+
+	private synchronized void cleanExportsIfDue() {
+		try {
+			var configuration = this.exportConfiguration();
+			var now = Instant.now();
+			var properties = exportProperties(configuration);
+			var next = nextExportCleanup(properties, now);
+			if (next != null && !next.isAfter(now)) deleteExpiredExports(configuration, now);
+		} catch (IOException | RuntimeException error) {
+			LOG.warn("Unable to complete scheduled export cleanup", error);
+		}
+	}
+
+	private org.osgi.service.cm.Configuration exportConfiguration() throws IOException {
+		return this.configurationAdmin.getConfiguration(EXPORT_RETENTION_PID, "?");
+	}
+
+	private static Hashtable<String, Object> exportProperties(org.osgi.service.cm.Configuration configuration) {
+		var source = configuration.getProperties();
+		var properties = new Hashtable<String, Object>();
+		if (source != null) {
+			for (var key : List.of("enabled", "days", "lastRun", "deleted", "skipped", "failed")) {
+				var value = source.get(key);
+				if (value != null) properties.put(key, value);
+			}
+		}
+		return properties;
+	}
+
+	private static Instant nextExportCleanup(Hashtable<String, Object> properties, Instant now) {
+		if (!Boolean.TRUE.equals(properties.get("enabled"))) return null;
+		return properties.get("lastRun") instanceof Long value
+				? Instant.ofEpochMilli(value).plus(1, ChronoUnit.DAYS) : now;
+	}
+
+	private static ExportRetention exportRetention(org.osgi.service.cm.Configuration configuration, Instant now)
+			throws IOException {
+		var settings = exportProperties(configuration);
+		int days = (int) settings.getOrDefault("days", DEFAULT_EXPORT_RETENTION_DAYS);
+		var cutoff = now.minus(days, ChronoUnit.DAYS);
+		var files = new ArrayList<ExportFile>();
+		var directory = BmsMaintenanceService.exportDirectory();
+		if (Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) {
+			try (var entries = Files.list(directory)) {
+				for (var entry : entries.toList()) {
+					var file = exportFile(entry, cutoff);
+					if (file != null) files.add(file);
+				}
+			}
+		}
+		return new ExportRetention(Boolean.TRUE.equals(settings.get("enabled")), days, nextExportCleanup(settings, now),
+				files.stream().sorted(Comparator.comparing(ExportFile::createdAt).reversed()).limit(200).toList(),
+				files.stream().filter(ExportFile::expired).count(),
+				settings.get("lastRun") instanceof Long time ? Instant.ofEpochMilli(time) : null,
+				(int) settings.getOrDefault("deleted", 0), (int) settings.getOrDefault("skipped", 0),
+				(int) settings.getOrDefault("failed", 0));
+	}
+
+	private static ExportFile exportFile(java.nio.file.Path entry, Instant cutoff) throws IOException {
+		var filename = entry.getFileName().toString();
+		var matcher = EXPORT_NAME.matcher(filename);
+		if (!matcher.matches() || !Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS)) return null;
+		try {
+			var createdAt = Instant.from(EXPORT_DATE.parse(matcher.group(2)));
+			return new ExportFile(filename, Integer.parseInt(matcher.group(1)), matcher.group(3), createdAt,
+					Files.size(entry), createdAt.isBefore(cutoff));
+		} catch (java.time.DateTimeException | NumberFormatException invalidName) {
+			return null;
+		}
+	}
+
+	private static ExportRetention deleteExpiredExports(org.osgi.service.cm.Configuration configuration, Instant now)
+			throws IOException {
+		var settings = exportProperties(configuration);
+		int days = (int) settings.getOrDefault("days", DEFAULT_EXPORT_RETENTION_DAYS);
+		var cutoff = now.minus(days, ChronoUnit.DAYS);
+		var directory = BmsMaintenanceService.exportDirectory();
+		int deleted = 0, skipped = 0, failed = 0;
+		if (Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) {
+			try (var entries = Files.list(directory)) {
+				for (var entry : entries.toList()) {
+					try {
+						var file = exportFile(entry, cutoff);
+						if (file != null && file.expired() && Files.deleteIfExists(entry)) deleted++;
+						else skipped++;
+					} catch (IOException error) {
+						failed++;
+					}
+				}
+			}
+		}
+		settings.put("lastRun", now.toEpochMilli());
+		settings.put("deleted", deleted);
+		settings.put("skipped", skipped);
+		settings.put("failed", failed);
+		configuration.updateIfDifferent(settings);
+		return exportRetention(configuration, now);
+	}
+
 
 	@Override
 	public synchronized IdleReturnSettings idleReturnSettings() throws IOException {
@@ -101,6 +246,7 @@ public class BmsMaintenanceServiceImpl implements BmsMaintenanceService {
 
 	@Deactivate
 	private void deactivate() {
+		this.exportCleanup.shutdownNow();
 		synchronized (this.lock) {
 			this.deactivating = true;
 			this.sessions.forEach(Task::requestStop);
