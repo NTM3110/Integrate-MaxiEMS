@@ -46,6 +46,26 @@ public class BmsMaintenanceJsonApi implements JsonApi {
 			if (!optionalBoolean(params, "confirmed")) throw new IllegalArgumentException("Confirm deletion first");
 			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), exportsJson(this.maintenance.deleteExpiredExports()));
 		});
+		builder.handleRequest("bms.tools.maintenance.historyRetention.get", call -> {
+			this.authorize(call.getRequest().getParams());
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), historyJson(this.maintenance.historyRetention()));
+		});
+		builder.handleRequest("bms.tools.maintenance.historyRetention.save", call -> {
+			var params = call.getRequest().getParams();
+			this.authorize(params);
+			if (!params.has("enabled") || params.get("enabled").isJsonNull()) {
+				throw new IllegalArgumentException("enabled is required");
+			}
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), historyJson(
+					this.maintenance.saveHistoryRetention(optionalBoolean(params, "enabled"), integer(params, "days"))));
+		});
+		builder.handleRequest("bms.tools.maintenance.historyRetention.deleteExpired", call -> {
+			var params = call.getRequest().getParams();
+			this.authorize(params);
+			if (!optionalBoolean(params, "confirmed")) throw new IllegalArgumentException("Confirm deletion first");
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(),
+					historyJson(this.maintenance.deleteExpiredHistory()));
+		});
 		builder.handleRequest("bms.tools.maintenance.idleReturn.get", call -> {
 			authenticate(call.getRequest().getParams());
 			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(),
@@ -89,6 +109,17 @@ public class BmsMaintenanceJsonApi implements JsonApi {
 		if (!authenticate(params).hasRole(PlatformRole.PLATFORM_ADMIN)) {
 			throw new SecurityException("Administrator permission is required");
 		}
+	}
+
+	private static JsonObject historyJson(BmsMaintenanceService.HistoryRetention settings) {
+		var result = new JsonObject();
+		result.addProperty("enabled", settings.enabled());
+		result.addProperty("days", settings.days());
+		result.addProperty("expiredCount", settings.expiredCount());
+		result.addProperty("deleted", settings.deleted());
+		add(result, "nextRunAt", settings.nextRunAt() == null ? null : settings.nextRunAt().toString());
+		add(result, "lastRunAt", settings.lastRunAt() == null ? null : settings.lastRunAt().toString());
+		return result;
 	}
 
 	private static JsonObject exportsJson(BmsMaintenanceService.ExportRetention settings) {

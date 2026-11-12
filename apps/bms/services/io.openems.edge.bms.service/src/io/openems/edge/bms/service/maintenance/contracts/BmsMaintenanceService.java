@@ -27,6 +27,17 @@ public interface BmsMaintenanceService {
 
 	ExportRetention deleteExpiredExports() throws IOException;
 
+	record HistoryRetention(boolean enabled, int days, Instant nextRunAt, long expiredCount,
+			Instant lastRunAt, long deleted) {
+	}
+
+	HistoryRetention historyRetention() throws IOException, java.sql.SQLException;
+
+	HistoryRetention saveHistoryRetention(boolean enabled, int days) throws IOException, java.sql.SQLException;
+
+	HistoryRetention deleteExpiredHistory() throws IOException, java.sql.SQLException;
+
+
 	record IdleReturnSettings(boolean enabled, int minutes) {
 		public IdleReturnSettings {
 			if (minutes < 1 || minutes > 1440) {

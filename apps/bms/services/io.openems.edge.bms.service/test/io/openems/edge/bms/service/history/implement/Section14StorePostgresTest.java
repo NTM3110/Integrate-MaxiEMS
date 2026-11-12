@@ -58,6 +58,31 @@ public class Section14StorePostgresTest {
         assertEquals(2,store.list(filter("PERIODIC_30M",null,500,null)).records().size());
         var detail=store.get(first.records().get(0).id());assertTrue(detail.cells().isEmpty());assertNull(detail.record().measurements().batterySohAveragePct());
     }
+    @Test
+    public void retentionDeletesOnlyExpiredPeriodicRecordsAndPreservesCalibrationEvidence() throws Exception {
+        var store = new Section14Store(database);
+        store.persist(frame(1, AT, 0.0), .2, 60, AT);
+        var mixedAt = AT.plusSeconds(1800);
+        store.persist(frame(2, mixedAt, 16.0), .2, 60, mixedAt);
+        var sharedAt = AT.plusSeconds(3600);
+        store.persist(frame(3, sharedAt, 0.0), .2, 60, sharedAt);
+        var retention = new OperatingHistoryRetentionStore(database);
+        var cutoff = mixedAt.plusSeconds(1);
+        assertEquals(1, retention.countExpired(cutoff));
+        assertEquals(1, retention.deleteExpired(cutoff));
+        var remaining = store.list(filter(null, null, 500, null)).records();
+        assertEquals(2, remaining.size());
+        assertTrue(remaining.stream().anyMatch(row -> row.measuredAt().equals(mixedAt) && row.reasons().size() > 1));
+        long sharedId = remaining.stream().filter(row -> row.measuredAt().equals(sharedAt)).findFirst().orElseThrow().id();
+        try (var connection = source.getConnection(); var insert = connection.prepareStatement(
+                "INSERT INTO bms.calibration_sample(measurement_sample_id) VALUES (?)")) {
+            insert.setLong(1, sharedId);
+            insert.executeUpdate();
+        }
+        assertEquals(0, retention.deleteExpired(sharedAt.plusSeconds(1)));
+        assertNotNull(store.get(sharedId));
+    }
+
     @Test public void emptyRecordOrRemovingLastReasonRollsBackAtCommit()throws Exception{
         var store=new Section14Store(database);store.persist(frame(1,AT,1.),.2,60,AT);long id=store.list(filter(null,null,500,null)).records().get(0).id();
         try(var c=source.getConnection();var s=c.createStatement()){c.setAutoCommit(false);s.execute("DELETE FROM bms.section14_record_reason WHERE record_id="+id);assertThrows(SQLException.class,c::commit);c.rollback();}

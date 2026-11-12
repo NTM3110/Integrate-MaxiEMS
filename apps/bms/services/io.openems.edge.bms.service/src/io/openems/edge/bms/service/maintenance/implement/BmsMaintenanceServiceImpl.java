@@ -5,6 +5,7 @@ import io.openems.edge.bms.service.maintenance.contracts.BmsMaintenanceService.I
 import io.openems.edge.bms.service.modbus.contracts.BmsModbusServerService;
 
 import java.io.IOException;
+import java.sql.SQLException;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
@@ -41,6 +42,7 @@ import com.ghgande.j2mod.modbus.util.SerialParameters;
 import io.openems.common.exceptions.OpenemsException;
 import io.openems.edge.bms.service.strings.implement.lifecycle.BmsStringLifecycle;
 import io.openems.edge.bms.service.persistence.implement.BmsDatabase;
+import io.openems.edge.bms.service.history.implement.persistence.OperatingHistoryRetentionStore;
 import io.openems.edge.bms.service.alarms.implement.persistence.MonitoringAlarmStore;
 import io.openems.edge.bms.service.monitoring.contracts.BmsMonitoringSnapshotProvider;
 import org.osgi.service.component.annotations.ReferenceCardinality;
@@ -79,6 +81,8 @@ public class BmsMaintenanceServiceImpl implements BmsMaintenanceService {
 	private static final int DEFAULT_IDLE_MINUTES = 5;
 	private static final String EXPORT_RETENTION_PID = "Bms.Maintenance.ExportRetention";
 	private static final int DEFAULT_EXPORT_RETENTION_DAYS = 30;
+	private static final String HISTORY_RETENTION_PID = "Bms.Maintenance.HistoryRetention";
+	private static final int DEFAULT_HISTORY_RETENTION_DAYS = 180;
 	private static final Pattern EXPORT_NAME = Pattern.compile(
 			"str([1-9][0-9]*)-([0-9]{8}T[0-9]{6}Z)-[0-9a-f-]{36}\\.(xlsx|pdf)");
 	private static final DateTimeFormatter EXPORT_DATE = DateTimeFormatter.ofPattern("uuuuMMdd'T'HHmmss'Z'")
@@ -91,7 +95,7 @@ public class BmsMaintenanceServiceImpl implements BmsMaintenanceService {
 
 	@Activate
 	private void activate() {
-		this.exportCleanup.scheduleWithFixedDelay(this::cleanExportsIfDue, 1, 1, TimeUnit.MINUTES);
+		this.exportCleanup.scheduleWithFixedDelay(this::runScheduledCleanup, 1, 1, TimeUnit.MINUTES);
 	}
 
 	@Override
@@ -103,7 +107,7 @@ public class BmsMaintenanceServiceImpl implements BmsMaintenanceService {
 	public synchronized ExportRetention saveExportRetention(boolean enabled, int days) throws IOException {
 		if (days < 1 || days > 3650) throw new IllegalArgumentException("Retention must be between 1 and 3650 days");
 		var configuration = this.exportConfiguration();
-		var properties = exportProperties(configuration);
+		var properties = retentionProperties(configuration);
 		properties.put("enabled", enabled);
 		properties.put("days", days);
 		configuration.updateIfDifferent(properties);
@@ -115,12 +119,70 @@ public class BmsMaintenanceServiceImpl implements BmsMaintenanceService {
 		return deleteExpiredExports(this.exportConfiguration(), Instant.now());
 	}
 
+	private void runScheduledCleanup() {
+		cleanExportsIfDue();
+		try {
+			cleanHistoryIfDue();
+		} catch (IOException | SQLException | RuntimeException error) {
+			LOG.warn("Unable to complete scheduled operating history cleanup", error);
+		}
+	}
+
+	@Override
+	public synchronized HistoryRetention historyRetention() throws IOException, SQLException {
+		return historyRetention(this.configurationAdmin.getConfiguration(HISTORY_RETENTION_PID, "?"), Instant.now());
+	}
+
+	@Override
+	public synchronized HistoryRetention saveHistoryRetention(boolean enabled, int days) throws IOException, SQLException {
+		if (days < 1 || days > 3650) throw new IllegalArgumentException("Retention must be between 1 and 3650 days");
+		var configuration = this.configurationAdmin.getConfiguration(HISTORY_RETENTION_PID, "?");
+		var settings = retentionProperties(configuration);
+		settings.put("enabled", enabled);
+		settings.put("days", days);
+		configuration.updateIfDifferent(settings);
+		return historyRetention(configuration, Instant.now());
+	}
+
+	@Override
+	public synchronized HistoryRetention deleteExpiredHistory() throws IOException, SQLException {
+		return deleteExpiredHistory(this.configurationAdmin.getConfiguration(HISTORY_RETENTION_PID, "?"), Instant.now());
+	}
+
+	private synchronized void cleanHistoryIfDue() throws IOException, SQLException {
+		var configuration = this.configurationAdmin.getConfiguration(HISTORY_RETENTION_PID, "?");
+		var now = Instant.now();
+		var next = nextCleanup(retentionProperties(configuration), now);
+		if (next != null && !next.isAfter(now)) deleteExpiredHistory(configuration, now);
+	}
+
+	private HistoryRetention historyRetention(org.osgi.service.cm.Configuration configuration, Instant now)
+			throws SQLException {
+		var settings = retentionProperties(configuration);
+		int days = (int) settings.getOrDefault("days", DEFAULT_HISTORY_RETENTION_DAYS);
+		long expired = new OperatingHistoryRetentionStore(this.database).countExpired(now.minus(days, ChronoUnit.DAYS));
+		return new HistoryRetention(Boolean.TRUE.equals(settings.get("enabled")), days, nextCleanup(settings, now),
+				expired, settings.get("lastRun") instanceof Long time ? Instant.ofEpochMilli(time) : null,
+				((Number) settings.getOrDefault("deleted", 0L)).longValue());
+	}
+
+	private HistoryRetention deleteExpiredHistory(org.osgi.service.cm.Configuration configuration, Instant now)
+			throws IOException, SQLException {
+		var settings = retentionProperties(configuration);
+		int days = (int) settings.getOrDefault("days", DEFAULT_HISTORY_RETENTION_DAYS);
+		long deleted = new OperatingHistoryRetentionStore(this.database).deleteExpired(now.minus(days, ChronoUnit.DAYS));
+		settings.put("lastRun", now.toEpochMilli());
+		settings.put("deleted", deleted);
+		configuration.updateIfDifferent(settings);
+		return historyRetention(configuration, now);
+	}
+
 	private synchronized void cleanExportsIfDue() {
 		try {
 			var configuration = this.exportConfiguration();
 			var now = Instant.now();
-			var properties = exportProperties(configuration);
-			var next = nextExportCleanup(properties, now);
+			var properties = retentionProperties(configuration);
+			var next = nextCleanup(properties, now);
 			if (next != null && !next.isAfter(now)) deleteExpiredExports(configuration, now);
 		} catch (IOException | RuntimeException error) {
 			LOG.warn("Unable to complete scheduled export cleanup", error);
@@ -131,7 +193,7 @@ public class BmsMaintenanceServiceImpl implements BmsMaintenanceService {
 		return this.configurationAdmin.getConfiguration(EXPORT_RETENTION_PID, "?");
 	}
 
-	private static Hashtable<String, Object> exportProperties(org.osgi.service.cm.Configuration configuration) {
+	private static Hashtable<String, Object> retentionProperties(org.osgi.service.cm.Configuration configuration) {
 		var source = configuration.getProperties();
 		var properties = new Hashtable<String, Object>();
 		if (source != null) {
@@ -143,7 +205,7 @@ public class BmsMaintenanceServiceImpl implements BmsMaintenanceService {
 		return properties;
 	}
 
-	private static Instant nextExportCleanup(Hashtable<String, Object> properties, Instant now) {
+	private static Instant nextCleanup(Hashtable<String, Object> properties, Instant now) {
 		if (!Boolean.TRUE.equals(properties.get("enabled"))) return null;
 		return properties.get("lastRun") instanceof Long value
 				? Instant.ofEpochMilli(value).plus(1, ChronoUnit.DAYS) : now;
@@ -151,7 +213,7 @@ public class BmsMaintenanceServiceImpl implements BmsMaintenanceService {
 
 	private static ExportRetention exportRetention(org.osgi.service.cm.Configuration configuration, Instant now)
 			throws IOException {
-		var settings = exportProperties(configuration);
+		var settings = retentionProperties(configuration);
 		int days = (int) settings.getOrDefault("days", DEFAULT_EXPORT_RETENTION_DAYS);
 		var cutoff = now.minus(days, ChronoUnit.DAYS);
 		var files = new ArrayList<ExportFile>();
@@ -164,7 +226,7 @@ public class BmsMaintenanceServiceImpl implements BmsMaintenanceService {
 				}
 			}
 		}
-		return new ExportRetention(Boolean.TRUE.equals(settings.get("enabled")), days, nextExportCleanup(settings, now),
+		return new ExportRetention(Boolean.TRUE.equals(settings.get("enabled")), days, nextCleanup(settings, now),
 				files.stream().sorted(Comparator.comparing(ExportFile::createdAt).reversed()).limit(200).toList(),
 				files.stream().filter(ExportFile::expired).count(),
 				settings.get("lastRun") instanceof Long time ? Instant.ofEpochMilli(time) : null,
@@ -187,7 +249,7 @@ public class BmsMaintenanceServiceImpl implements BmsMaintenanceService {
 
 	private static ExportRetention deleteExpiredExports(org.osgi.service.cm.Configuration configuration, Instant now)
 			throws IOException {
-		var settings = exportProperties(configuration);
+		var settings = retentionProperties(configuration);
 		int days = (int) settings.getOrDefault("days", DEFAULT_EXPORT_RETENTION_DAYS);
 		var cutoff = now.minus(days, ChronoUnit.DAYS);
 		var directory = BmsMaintenanceService.exportDirectory();
