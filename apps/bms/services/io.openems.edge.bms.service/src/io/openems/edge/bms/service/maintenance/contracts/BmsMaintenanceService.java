@@ -6,6 +6,18 @@ import io.openems.common.exceptions.OpenemsException;
 
 /** Exclusive, temporary diagnostic access to a configured BMS Modbus bridge. */
 public interface BmsMaintenanceService {
+	record IdleReturnSettings(boolean enabled, int minutes) {
+		public IdleReturnSettings {
+			if (minutes < 1 || minutes > 1440) {
+				throw new IllegalArgumentException("Idle time must be between 1 and 1440 minutes");
+			}
+		}
+	}
+
+	IdleReturnSettings idleReturnSettings() throws java.io.IOException;
+
+	IdleReturnSettings saveIdleReturnSettings(IdleReturnSettings settings) throws java.io.IOException;
+
 	public record IrScanLoop(int loop, List<Integer> activeIds, List<Integer> missingIds) {}
 
 	public record TaskStatus(String type, String state, Integer stringIndex, String bridgeId, String serialPort,

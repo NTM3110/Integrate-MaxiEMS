@@ -27,6 +27,22 @@ public class BmsMaintenanceJsonApi implements JsonApi {
 	@Reference private PlatformAuthenticationService authentication;
 	@Reference private BmsMaintenanceService maintenance;
 	@Override public void buildJsonApiRoutes(JsonApiBuilder builder) {
+		builder.handleRequest("bms.tools.maintenance.idleReturn.get", call -> {
+			authenticate(call.getRequest().getParams());
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(),
+					idleReturnJson(this.maintenance.idleReturnSettings()));
+		});
+		builder.handleRequest("bms.tools.maintenance.idleReturn.save", call -> {
+			var params = call.getRequest().getParams();
+			this.authorize(params);
+			if (!params.has("enabled") || params.get("enabled").isJsonNull()) {
+				throw new IllegalArgumentException("enabled is required");
+			}
+			int minutes = integer(params, "minutes");
+			var settings = new BmsMaintenanceService.IdleReturnSettings(optionalBoolean(params, "enabled"), minutes);
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(),
+					idleReturnJson(this.maintenance.saveIdleReturnSettings(settings)));
+		});
 		builder.handleRequest(STATUS, c -> { var p=c.getRequest().getParams(); this.authorize(p); return new GenericJsonrpcResponseSuccess(c.getRequest().getId(), json(p.has("session") ? this.maintenance.status(integer(p, "session")) : this.maintenance.status())); });
 		builder.handleRequest(IR_SCAN, c -> { var p=c.getRequest().getParams(); this.authorize(p); return new GenericJsonrpcResponseSuccess(c.getRequest().getId(), json(this.maintenance.scanIr(p.has("session") ? integer(p, "session") : 1, required(p, "bridgeId"), integer(p, "startId"), integer(p, "endId"), p.has("loops") ? integer(p, "loops") : 1, p.has("moduleRestMs") ? integer(p, "moduleRestMs") : 0, p.has("responseTimeoutMs") ? integer(p, "responseTimeoutMs") : 200))); });
 		builder.handleRequest(IR_ACTIVATE, c -> { var p=c.getRequest().getParams(); this.authorize(p); return new GenericJsonrpcResponseSuccess(c.getRequest().getId(), json(this.maintenance.activateIr(p.has("session") ? integer(p, "session") : 1, required(p, "bridgeId"), integer(p, "startId"), integer(p, "endId")))); });
@@ -45,7 +61,23 @@ public class BmsMaintenanceJsonApi implements JsonApi {
 					parse(this.maintenance.gpio(required(p, "action"), settings.toString())));
 		});
 	}
-	private void authorize(JsonObject p) { var principal=this.authentication.authenticateToken(required(p,"token")).orElseThrow(()->new SecurityException("BMS session is invalid or expired")); if(!principal.hasRole(PlatformRole.PLATFORM_ADMIN))throw new SecurityException("Administrator permission is required"); }
+	private io.openems.edge.bms.service.auth.model.AuthenticatedPrincipal authenticate(JsonObject params) {
+		return this.authentication.authenticateToken(required(params, "token"))
+				.orElseThrow(() -> new SecurityException("BMS session is invalid or expired"));
+	}
+
+	private void authorize(JsonObject params) {
+		if (!authenticate(params).hasRole(PlatformRole.PLATFORM_ADMIN)) {
+			throw new SecurityException("Administrator permission is required");
+		}
+	}
+
+	private static JsonObject idleReturnJson(BmsMaintenanceService.IdleReturnSettings settings) {
+		var result = new JsonObject();
+		result.addProperty("enabled", settings.enabled());
+		result.addProperty("minutes", settings.minutes());
+		return result;
+	}
 	private static int integer(JsonObject p,String n){
 		try {
 			if (!p.has(n) || p.get(n).isJsonNull()) throw new IllegalArgumentException("Missing " + n);

@@ -4,13 +4,16 @@ import io.openems.edge.bms.service.maintenance.contracts.BmsMaintenanceService;
 import io.openems.edge.bms.service.maintenance.contracts.BmsMaintenanceService.IrScanLoop;
 import io.openems.edge.bms.service.modbus.contracts.BmsModbusServerService;
 
+import java.io.IOException;
 import java.time.Instant;
+import java.util.Hashtable;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
+import org.osgi.service.cm.ConfigurationAdmin;
 import org.osgi.service.component.annotations.Component;
 import org.osgi.service.component.annotations.Deactivate;
 import org.osgi.service.component.annotations.Reference;
@@ -61,6 +64,29 @@ public class BmsMaintenanceServiceImpl implements BmsMaintenanceService {
 	@Reference private ComponentManager componentManager;
 	@Reference private BmsModbusServerService modbusServer;
 	@Reference private BmsDatabase database;
+	@Reference private ConfigurationAdmin configurationAdmin;
+
+	private static final String IDLE_RETURN_PID = "Bms.Maintenance.IdleReturn";
+	private static final int DEFAULT_IDLE_MINUTES = 5;
+
+	@Override
+	public synchronized IdleReturnSettings idleReturnSettings() throws IOException {
+		var properties = this.configurationAdmin.getConfiguration(IDLE_RETURN_PID, "?").getProperties();
+		if (properties == null) return new IdleReturnSettings(false, DEFAULT_IDLE_MINUTES);
+		boolean enabled = Boolean.TRUE.equals(properties.get("enabled"));
+		int minutes = properties.get("minutes") instanceof Integer value ? value : DEFAULT_IDLE_MINUTES;
+		return new IdleReturnSettings(enabled, minutes);
+	}
+
+	@Override
+	public synchronized IdleReturnSettings saveIdleReturnSettings(IdleReturnSettings settings) throws IOException {
+		var properties = new Hashtable<String, Object>();
+		properties.put("enabled", settings.enabled());
+		properties.put("minutes", settings.minutes());
+		this.configurationAdmin.getConfiguration(IDLE_RETURN_PID, "?").updateIfDifferent(properties);
+		return settings;
+	}
+
 	private final CopyOnWriteArrayList<BmsMonitoringSnapshotProvider> monitoringProviders = new CopyOnWriteArrayList<>();
 
 	@Reference(service = BmsMonitoringSnapshotProvider.class, cardinality = ReferenceCardinality.MULTIPLE,
