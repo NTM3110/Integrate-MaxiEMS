@@ -669,13 +669,30 @@ public class CalibrationEventStore {
 			data.add("configuration", R3_REPORT_GSON.toJsonTree(detail.configuration()));
 			data.add("stages", R3_REPORT_GSON.toJsonTree(detail.stages()));
 			var samples = samplesR3(connection, eventId);
-			var endpoint = samples.stream().filter(sample -> "CUTOFF".equals(sample.persistenceReason())
-					&& sample.correctedUsedAh() != null).reduce((earlier, later) -> later).orElseThrow();
+			var endpoint = approvedR3DischargeSample(connection, eventId, samples);
 			data.add("dischargeResult", R3_REPORT_GSON.toJsonTree(endpoint));
 			data.add("samples", R3_REPORT_GSON.toJsonTree(samples));
 			report = new Report(2, data, detail.event().baselineApprovedAt(), detail.event().baselineApprovedBy(), null);
 		}
 		return new EventHistory(transitions, evidence, report);
+	}
+
+	private static Sample approvedR3DischargeSample(Connection connection, long eventId, List<Sample> samples)
+			throws SQLException {
+		try (var query = connection.prepareStatement("""
+				SELECT r.report_selected_sample_id FROM bms.calibration_action a
+				JOIN bms.calibration_run r ON r.id=a.run_id
+				WHERE a.event_id=? AND a.effect_kind='BASELINE_APPROVAL'
+				ORDER BY a.event_action_order DESC LIMIT 1
+				""")) {
+			query.setLong(1, eventId);
+			try (var row = query.executeQuery()) {
+				if (!row.next()) throw new SQLException("Approved discharge run was not found");
+				long sampleId = row.getLong(1);
+				return samples.stream().filter(sample -> sample.id() == sampleId).findFirst()
+						.orElseThrow(() -> new SQLException("Approved discharge sample was not found"));
+			}
+		}
 	}
 
 	public EventHistory history(long eventId) throws SQLException {
@@ -2939,7 +2956,7 @@ public class CalibrationEventStore {
 		if (detail.processes().stream().anyMatch(process -> process.state() != ProcessState.COMPLETED)
 				|| detail.stages().stream().anyMatch(stage -> stage.type() != CalibrationStageType.COMPLETION
 						&& stage.state() != StageState.COMPLETED)) {
-			throw new IllegalArgumentException("All Initial Baseline stages and processes must be completed");
+			throw new IllegalArgumentException("All required calibration stages and processes must be completed");
 		}
 		try (var q = connection.prepareStatement("""
 				WITH result AS (
@@ -2948,7 +2965,9 @@ public class CalibrationEventStore {
 				    JOIN bms.calibration_run r ON r.id=p.current_run_id AND r.parent_stage_run_id=s.current_run_id
 				    JOIN bms.calibration_runtime rt ON rt.run_id=r.id AND rt.endpoint_sample_id=r.report_selected_sample_id
 				    WHERE s.event_id=? AND s.step_type='DISCHARGE' AND r.state='COMPLETED'
-				        AND rt.endpoint_endpoint_type='CUTOFF' AND rt.endpoint_corrected_ah>0
+				        AND (CASE WHEN ? THEN rt.endpoint_endpoint_type='CUTOFF' AND rt.endpoint_corrected_ah>0
+				                  ELSE rt.endpoint_endpoint_type='TARGET_DOD' AND rt.endpoint_result_method='PARTIAL_DOD_COMPARISON'
+				             END)
 				        AND rt.safety_frozen_used_ah IS NULL
 				), finish AS (
 				    UPDATE bms.calibration_run r SET state='COMPLETED',finished_at=now(),result='PASS',
@@ -2978,12 +2997,17 @@ public class CalibrationEventStore {
 				RETURNING run_id,action_id
 				""")) {
 			q.setLong(1, detail.event().id());
-			q.setLong(2, detail.event().id());
+			boolean initialBaseline = detail.event().eventType() == CalibrationEventType.INITIAL_BASELINE;
+			q.setBoolean(2, initialBaseline);
 			q.setLong(3, detail.event().id());
-			q.setObject(4, actor.id());
+			q.setLong(4, detail.event().id());
+			q.setObject(5, actor.id());
 			try (var result = q.executeQuery()) {
-				if (!result.next()) throw new IllegalArgumentException("A valid full-cutoff result is required for approval");
-				publishR3Baseline(connection, detail.event().stringId(), result.getLong("run_id"), result.getLong("action_id"));
+				if (!result.next()) throw new IllegalArgumentException("A valid discharge result is required for approval");
+				if (initialBaseline) {
+					publishR3Baseline(connection, detail.event().stringId(), result.getLong("run_id"),
+							result.getLong("action_id"));
+				}
 			}
 		}
 		return readR3Detail(connection, detail.event().id());
