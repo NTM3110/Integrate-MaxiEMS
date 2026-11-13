@@ -768,6 +768,9 @@ public class CalibrationEventStore {
 	public EventDetail startProcess(StartProcessCommand command, AuthenticatedPrincipal actor) throws SQLException {
 		try (var connection = this.database.getConnection()) {
 			return transaction(connection, c -> {
+				if (this.database.usesR3Schema()) {
+					return startR3Process(c, command, actor);
+				}
 				var detail = loadDetail(c, command.calibrationEventId(), true);
 				CalibrationCommandValidator.requireVersion(detail, command.expectedEventVersion());
 				var stage = requireCurrentStage(detail, command.calibrationStageId());
@@ -808,6 +811,71 @@ public class CalibrationEventStore {
 				return loadDetail(c, detail.event().id(), false);
 			});
 		}
+	}
+
+	private static EventDetail startR3Process(Connection connection, StartProcessCommand command,
+			AuthenticatedPrincipal actor) throws SQLException {
+		long parentRun;
+		try (var lock = connection.prepareStatement("""
+				SELECT current_stage_run_id FROM bms.calibration_event WHERE id=? FOR UPDATE
+				""")) {
+			lock.setLong(1, command.calibrationEventId());
+			try (var row = lock.executeQuery()) {
+				if (!row.next()) throw new IllegalArgumentException("Calibration event was not found");
+				parentRun = row.getLong(1);
+			}
+		}
+		var detail = readR3Detail(connection, command.calibrationEventId());
+		CalibrationCommandValidator.requireVersion(detail, command.expectedEventVersion());
+		var stage = requireCurrentStage(detail, command.calibrationStageId());
+		if (detail.event().status() != EventStatus.ACTIVE || stage.state() != StageState.ACTIVE || parentRun == 0) {
+			throw new IllegalArgumentException("Only the active stage of an open event can start a process");
+		}
+		var process = detail.processes().stream().filter(value -> value.id() == command.calibrationProcessId()
+				&& value.calibrationStageId() == stage.id()).findFirst()
+				.orElseThrow(() -> new IllegalArgumentException("Calibration process was not found"));
+		if (process.state() != ProcessState.NOT_STARTED) {
+			throw new IllegalArgumentException("Calibration process has already started");
+		}
+		validateProcessStartPolicy(stage, process);
+		try (var statement = connection.prepareStatement("""
+				WITH run AS (
+				    INSERT INTO bms.calibration_run (step_id,parent_stage_run_id,attempt_number,state,
+				        execution_epoch,started_at,included_in_report,policy_boost_target_v,policy_float_target_v,
+				        policy_float_tolerance_string_v,policy_float_min_a,policy_float_max_a,policy_charge_limit_a)
+				    VALUES (?,?,1,'ACTIVE',1,now(),false,?,?,?,?,?,?) RETURNING id
+				), step AS (
+				    UPDATE bms.calibration_step SET current_run_id=(SELECT id FROM run) WHERE id=?
+				), event AS (
+				    UPDATE bms.calibration_event SET event_version=event_version+1 WHERE id=? RETURNING id,event_version
+				), action AS (
+				    INSERT INTO bms.audit_action (recorded_at,actor_kind,actor_account_id,actor_name_at_action,
+				        actor_role_at_action,command_code,outcome)
+				    SELECT now(),'ACCOUNT',id,display_name,bms_role,'START_PROCESS','SUCCESS'
+				    FROM bms.account WHERE id=? AND enabled RETURNING id
+				)
+				INSERT INTO bms.calibration_action (action_id,event_id,step_id,run_id,event_action_order,
+				    resulting_event_version,run_state_before,run_state_after,scope_order,scope_kind,effect_kind)
+				SELECT action.id,event.id,?,run.id,(SELECT COALESCE(max(event_action_order),-1)+1
+				    FROM bms.calibration_action WHERE event_id=event.id),event.event_version,
+				    'NOT_STARTED','ACTIVE',0,'RUN','LIFECYCLE' FROM action CROSS JOIN event CROSS JOIN run
+				""")) {
+			var config = detail.configuration();
+			statement.setLong(1, process.id());
+			statement.setLong(2, parentRun);
+			statement.setDouble(3, config.boostVoltagePerCell() * config.cellCount());
+			statement.setDouble(4, config.floatVoltagePerCell() * config.cellCount());
+			statement.setDouble(5, config.floatVoltageToleranceV());
+			statement.setDouble(6, config.floatCurrentMinA());
+			statement.setDouble(7, config.floatCurrentMaxA());
+			statement.setDouble(8, config.chargeCurrentLimitA());
+			statement.setLong(9, process.id());
+			statement.setLong(10, command.calibrationEventId());
+			statement.setObject(11, actor.id());
+			statement.setLong(12, process.id());
+			if (statement.executeUpdate() != 1) throw new SQLException("Unable to commit R3 process start");
+		}
+		return readR3Detail(connection, command.calibrationEventId());
 	}
 
 	/** Completes an active process and appends its final snapshot when required. */
@@ -1674,7 +1742,7 @@ public class CalibrationEventStore {
 		try (var connection = this.database.getConnection()) {
 			return transaction(connection, c -> {
 				if (this.database.usesR3Schema()) {
-					return appendR3PrerequisiteEvidence(c, command, actor);
+					return appendR3ManualEvidence(c, command, actor);
 				}
 				var detail = loadDetail(c, command.calibrationEventId(), true);
 				var current = requireCurrentStage(detail, command.calibrationStageId());
@@ -1741,7 +1809,7 @@ public class CalibrationEventStore {
 		}
 	}
 
-	private static EventDetail appendR3PrerequisiteEvidence(Connection connection, ManualEvidenceCommand command,
+	private static EventDetail appendR3ManualEvidence(Connection connection, ManualEvidenceCommand command,
 			AuthenticatedPrincipal actor) throws SQLException {
 		long run;
 		try (var lock = connection.prepareStatement("""
@@ -1756,9 +1824,11 @@ public class CalibrationEventStore {
 		var detail = readR3Detail(connection, command.calibrationEventId());
 		var stage = requireCurrentStage(detail, command.calibrationStageId());
 		CalibrationCommandValidator.requireVersion(detail, command.expectedEventVersion());
-		if (detail.event().status() != EventStatus.ACTIVE || stage.type() != CalibrationStageType.PREREQUISITES
-				|| stage.state() != StageState.ACTIVE || run == 0) {
-			throw new IllegalArgumentException("R3 evidence requires an active prerequisites stage");
+		if (detail.event().status() != EventStatus.ACTIVE || stage.state() != StageState.ACTIVE || run == 0
+				|| !(stage.type() == CalibrationStageType.PREREQUISITES
+						|| stage.type() == CalibrationStageType.INITIAL_CHARGE
+								&& "CHARGE_SETPOINTS_REVIEWED".equals(command.evidenceType()))) {
+			throw new IllegalArgumentException("R3 evidence is unavailable for this stage and evidence type");
 		}
 		CalibrationManualEvidencePolicy.validate(stage.type(), command);
 		if (command.calibrationSampleId() != null) {

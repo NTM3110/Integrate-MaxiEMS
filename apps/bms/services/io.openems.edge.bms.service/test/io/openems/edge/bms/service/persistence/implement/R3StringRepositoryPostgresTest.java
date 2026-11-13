@@ -29,6 +29,8 @@ import io.openems.edge.bms.service.calibration.implement.CalibrationTestFixtures
 import io.openems.edge.bms.service.calibration.implement.CalibrationActionPolicy;
 import io.openems.edge.bms.service.calibration.model.CalibrationEventModels.ExecuteActionCommand;
 import io.openems.edge.bms.service.calibration.model.CalibrationEventModels.ActionCode;
+import io.openems.edge.bms.service.calibration.model.CalibrationEventModels.StartProcessCommand;
+import io.openems.edge.bms.service.calibration.model.CalibrationEventModels.ProcessState;
 import io.openems.edge.bms.service.calibration.implement.persistence.CalibrationEventStore;
 import io.openems.edge.bms.service.calibration.model.CalibrationEventModels.CreateCommand;
 import io.openems.edge.bms.service.calibration.model.CalibrationEventModels.EventStatus;
@@ -347,6 +349,19 @@ public class R3StringRepositoryPostgresTest {
 				principal, CalibrationActionPolicy::derive);
 		assertEquals("INITIAL_CHARGE", charged.stages().get(1).type().name());
 		assertEquals(charged.stages().get(1).id(), charged.event().currentStageId().longValue());
+
+		var chargeStage = charged.event().currentStageId();
+		var boost = charged.processes().stream().filter(item -> item.calibrationStageId() == chargeStage)
+				.findFirst().orElseThrow();
+		assertThrows(IllegalArgumentException.class, () -> events.startProcess(new StartProcessCommand(
+				active.event().id(), chargeStage, boost.id(), charged.event().eventVersion()), principal));
+		var setup = events.appendEvidence(new ManualEvidenceCommand(active.event().id(), chargeStage,
+				charged.event().eventVersion(), "CHARGE_SETPOINTS_REVIEWED", "PASS", null, null, null,
+				null, null, null, null, "Checked", null), principal);
+		var running = events.startProcess(new StartProcessCommand(active.event().id(), chargeStage,
+				boost.id(), setup.event().eventVersion()), principal);
+		assertEquals(ProcessState.ACTIVE, running.processes().stream().filter(item -> item.id() == boost.id())
+				.findFirst().orElseThrow().state());
 
 		assertTrue(auth.logout(login.token()));
 		assertTrue(auth.authenticateToken(login.token()).isEmpty());
