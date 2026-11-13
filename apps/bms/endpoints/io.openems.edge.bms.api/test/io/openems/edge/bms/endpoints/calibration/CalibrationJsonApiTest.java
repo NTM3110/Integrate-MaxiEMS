@@ -240,6 +240,33 @@ public class CalibrationJsonApiTest {
 	}
 
 	@Test
+	public void sixMonthCreateRequiresAnExplicitPartialDischargeTarget() throws Exception {
+		var service = new CaptureService();
+		var api = api(service, Set.of(PlatformRole.BMS_OPERATOR));
+		var params = token("valid-token");
+		params.addProperty("stringIndex", 4);
+		params.addProperty("eventType", "SIX_MONTH_INSPECTION");
+		params.addProperty("currentDirection", "NEGATIVE");
+		assertRouteFailure(api, params, "between 35 and 65");
+		for (double invalid : new double[] { 34.99, 65.01 }) {
+			params.addProperty("targetDodPercent", invalid);
+			assertRouteFailure(api, params, "between 35 and 65");
+		}
+		params.addProperty("targetDodPercent", 50);
+		params.addProperty("dischargeEndpointMode", "FULL_CUTOFF");
+		assertRouteFailure(api, params, "requires PERIODIC and PARTIAL_DOD");
+		params.remove("dischargeEndpointMode");
+		for (double target : new double[] { 35, 65 }) {
+			params.addProperty("targetDodPercent", target);
+			invoke(api, CalibrationJsonApi.CREATE, params);
+			assertEquals(CalibrationEventType.SIX_MONTH_INSPECTION, service.createArgs[1]);
+			assertEquals(DischargeMethod.PERIODIC, service.createArgs[5]);
+			assertEquals(DischargeEndpointMode.PARTIAL_DOD, service.createArgs[6]);
+			assertEquals(target, (Double) service.createArgs[7], 0);
+		}
+	}
+
+	@Test
 	public void actionAndEvidencePayloadsAreVersionedAndDefensivelyParsed() {
 		var action = new JsonObject();
 		action.addProperty("calibrationEventId", 42);

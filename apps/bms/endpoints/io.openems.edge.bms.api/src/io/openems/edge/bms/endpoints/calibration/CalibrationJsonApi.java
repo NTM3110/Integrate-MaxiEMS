@@ -404,7 +404,9 @@ public class CalibrationJsonApi implements JsonApi {
 	static JsonObject detail(EventDetail value) {
 		var json = summary(value.event());
 		json.add("configuration", configuration(value.configuration()));
-		add(json, "referenceCalibrationEventId", value.referenceCalibrationEventId());
+		if (value.referenceCalibrationEventId() != null) {
+			json.addProperty("referenceCalibrationEventId", value.referenceCalibrationEventId());
+		}
 		json.add("blockers", strings(value.blockers()));
 		json.add("missingEvidence", strings(value.missingEvidence()));
 		var stages = new JsonArray();
