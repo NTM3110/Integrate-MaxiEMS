@@ -274,6 +274,27 @@ public class R3StringRepositoryPostgresTest {
 		assertEquals(List.of("RAISED", "CONDITION_CLEARED", "CLEARED"),
 				recovered.transitions().stream().map(row -> row.type()).toList());
 
+		var mail = new io.openems.edge.bms.service.email.implement.persistence.AlarmEmailStore(database);
+		var mailSettings = new io.openems.edge.bms.service.email.contracts.EmailAlertService.Settings(
+				true, "localhost", 2525, "NONE", "", false, "bms@example.test", "R3",
+				List.of("operator@example.test"), List.of("SENSOR_MODULE_FAILURE"), true, 30);
+		var mailAt = at.plusSeconds(5);
+		mail.enqueue(mailSettings, mailAt);
+		mail.enqueue(mailSettings, mailAt);
+		assertEquals(2, mail.statuses().size());
+		var raised = mail.claim(mailAt);
+		assertEquals("RAISED", raised.kind());
+		mail.complete(raised, false, mailAt);
+		var cleared = mail.claim(mailAt);
+		assertEquals("CLEARED", cleared.kind());
+		mail.complete(cleared, true, mailAt);
+		assertEquals(null, mail.claim(mailAt.plusSeconds(59)));
+		var retry = mail.claim(mailAt.plusSeconds(60));
+		assertEquals(raised.id(), retry.id());
+		assertEquals(2, retry.attempts());
+		mail.complete(retry, true, mailAt.plusSeconds(60));
+		assertTrue(mail.statuses().stream().allMatch(status -> "SENT".equals(status.lastDeliveryStatus())));
+
 		store.delete(updated);
 		assertFalse(store.findByIndex(1).isPresent());
 		assertTrue(store.list().isEmpty());
