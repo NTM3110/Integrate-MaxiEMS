@@ -6,14 +6,19 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Proxy;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.TimeUnit;
 
+import org.junit.Assume;
 import org.junit.Test;
 
 import io.openems.common.exceptions.OpenemsException;
@@ -22,6 +27,8 @@ import io.openems.edge.bms.service.modbus.model.BmsModbusServerModels.RuntimeSta
 import io.openems.edge.bms.service.modbus.model.BmsModbusServerModels.ServerState;
 import io.openems.edge.bms.service.modbus.model.BmsModbusServerModels.Transport;
 import io.openems.edge.bridge.modbus.api.BridgeModbusSerial;
+import io.openems.edge.bridge.modbus.api.Parity;
+import io.openems.edge.bridge.modbus.api.Stopbit;
 import io.openems.edge.common.component.ComponentManager;
 import io.openems.edge.common.startstop.StartStop;
 
@@ -171,5 +178,144 @@ public class IrScanResultsTest {
 			return 1;
 		}, 100);
 		assertTrue(TimeUnit.NANOSECONDS.toMillis(secondStarted.get() - firstStarted.get()) >= 135);
+	}
+
+	@Test
+	public void reopensEachSerialPortAfterStoppingItsIrSession() throws Exception {
+		try {
+			assertEquals(0, new ProcessBuilder("socat", "-V").redirectOutput(ProcessBuilder.Redirect.DISCARD)
+					.redirectError(ProcessBuilder.Redirect.DISCARD).start().waitFor());
+		} catch (IOException e) {
+			Assume.assumeNoException("The serial integration fixture uses socat", e);
+		}
+
+		var service = new BmsMaintenanceServiceImpl();
+		var directory = Files.createTempDirectory("bms-ir-sessions");
+		try (var first = new SerialFixture(directory, "first"); var second = new SerialFixture(directory, "second")) {
+			var manager = proxy(ComponentManager.class, (self, method, args) ->
+					"modbus1".equals(args[0]) ? second.bridge : first.bridge);
+			var server = proxy(BmsModbusServerService.class, (self, method, args) ->
+					new ServerState(false, Transport.TCP, 1, "0.0.0.0", 1502, null,
+							RuntimeState.DISABLED, null, List.of()));
+			setReference(service, "componentManager", manager);
+			setReference(service, "modbusServer", server);
+			try {
+				service.scanIr(1, "modbus0", 11, 20, 1, 500, 800);
+				service.activateIr(2, "modbus1", 21, 30);
+				try {
+					first.readRequest(11);
+				} catch (AssertionError e) {
+					throw new AssertionError(service.status(1).toString(), e);
+				}
+				second.readRequest(21);
+				assertEquals("stopping", service.stop(1).state());
+				await(() -> !taskRunning(service, 1));
+				assertEquals("stopped", service.status(1).state());
+				assertEquals(StartStop.START, first.bridge.getStartStop());
+				assertTrue(service.status(2).running());
+				assertEquals(StartStop.STOP, second.bridge.getStartStop());
+
+				service.scanIr(1, "modbus0", 31, 40, 1, 500, 800);
+				first.readRequest(31);
+				service.stop(2);
+				await(() -> !taskRunning(service, 2));
+				assertEquals("stopped", service.status(2).state());
+				assertEquals(StartStop.START, second.bridge.getStartStop());
+				assertTrue(service.status(1).running());
+
+				service.scanIr(2, "modbus1", 41, 50, 1, 500, 800);
+				second.readRequest(41);
+			} finally {
+				var deactivate = BmsMaintenanceServiceImpl.class.getDeclaredMethod("deactivate");
+				deactivate.setAccessible(true);
+				deactivate.invoke(service);
+				await(() -> !taskRunning(service, 1) && !taskRunning(service, 2));
+			}
+		} finally {
+			Files.delete(directory);
+		}
+	}
+
+	private static boolean taskRunning(BmsMaintenanceServiceImpl service, int session) {
+		try {
+			return service.status(session).running();
+		} catch (OpenemsException e) {
+			throw new AssertionError(e);
+		}
+	}
+
+	private static void await(BooleanSupplier condition) throws InterruptedException {
+		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+		while (!condition.getAsBoolean() && System.nanoTime() < deadline) {
+			Thread.sleep(5);
+		}
+		assertTrue("Timed out waiting for the serial fixture or task", condition.getAsBoolean());
+	}
+
+	private static final class SerialFixture implements AutoCloseable {
+		private final Path port;
+		private final Process relay;
+		private final InputStream input;
+		private final BridgeModbusSerial bridge;
+		private volatile StartStop polling = StartStop.START;
+
+		SerialFixture(Path directory, String name) throws Exception {
+			this.port = directory.resolve(name);
+			this.relay = new ProcessBuilder("socat", "-u", "pty,raw,echo=0,link=" + this.port, "STDOUT")
+					.redirectError(ProcessBuilder.Redirect.INHERIT).start();
+			try {
+				await(() -> Files.exists(this.port));
+				this.input = this.relay.getInputStream();
+			} catch (Exception | AssertionError e) {
+				this.closeRelay();
+				throw e;
+			}
+			this.bridge = proxy(BridgeModbusSerial.class, (self, method, args) -> switch (method.getName()) {
+			case "getPortName" -> this.port.toRealPath().toString();
+			case "getStartStop" -> this.polling;
+			case "getBaudrate" -> 9600;
+			case "getDatabits" -> 8;
+			case "getStopbits" -> Stopbit.ONE;
+			case "getParity" -> Parity.NONE;
+			case "setStartStop" -> {
+				this.polling = (StartStop) args[0];
+				yield null;
+			}
+			default -> throw new UnsupportedOperationException(method.getName());
+			});
+		}
+
+		void readRequest(int expectedId) throws Exception {
+			long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+			while (System.nanoTime() < deadline) {
+				if (this.input.available() >= 8) {
+					var request = this.input.readNBytes(8);
+					if (Byte.toUnsignedInt(request[0]) == expectedId) {
+						assertEquals(3, request[1]);
+						return;
+					}
+				}
+				Thread.sleep(5);
+			}
+			throw new AssertionError("No serial request for unit " + expectedId);
+		}
+
+		@Override
+		public void close() throws Exception {
+			try {
+				this.input.close();
+			} finally {
+				this.closeRelay();
+			}
+		}
+
+		private void closeRelay() throws Exception {
+			this.relay.destroy();
+			if (!this.relay.waitFor(3, TimeUnit.SECONDS)) {
+				this.relay.destroyForcibly();
+				this.relay.waitFor();
+			}
+			Files.deleteIfExists(this.port);
+		}
 	}
 }

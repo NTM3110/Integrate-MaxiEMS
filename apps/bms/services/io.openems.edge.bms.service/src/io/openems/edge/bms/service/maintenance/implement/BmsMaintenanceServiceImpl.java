@@ -692,7 +692,7 @@ public class BmsMaintenanceServiceImpl implements BmsMaintenanceService {
 				}
 				else tc(type, value);
 				if (this.stopRequested) state = "stopped";
-			} catch (Exception e) {
+			} catch (Exception | LinkageError e) {
 				state = this.stopRequested ? "stopped" : "failed";
 				error = this.stopRequested ? null : e.getMessage();
 			} finally {
