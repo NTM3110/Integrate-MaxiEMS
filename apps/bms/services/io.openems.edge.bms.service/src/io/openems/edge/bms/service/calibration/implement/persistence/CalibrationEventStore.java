@@ -882,6 +882,9 @@ public class CalibrationEventStore {
 	public EventDetail completeProcess(CompleteProcessCommand command, AuthenticatedPrincipal actor) throws SQLException {
 		try (var connection = this.database.getConnection()) {
 			return transaction(connection, c -> {
+				if (this.database.usesR3Schema()) {
+					return this.confirmR3Boost(c, command, actor);
+				}
 				var detail = loadDetail(c, command.calibrationEventId(), true);
 				CalibrationCommandValidator.requireVersion(detail, command.expectedEventVersion());
 				var stage = requireCurrentStage(detail, command.calibrationStageId());
@@ -934,6 +937,126 @@ public class CalibrationEventStore {
 				return loadDetail(c, detail.event().id(), false);
 			});
 		}
+	}
+
+	private EventDetail confirmR3Boost(Connection connection, CompleteProcessCommand command,
+			AuthenticatedPrincipal actor) throws SQLException {
+		if (!"OPERATOR_CONFIRMED".equals(command.reason())) {
+			throw new IllegalArgumentException("Confirm the actual Boost reading to finish");
+		}
+		try (var lock = connection.prepareStatement("""
+				SELECT s.id FROM bms.battery_string s JOIN bms.calibration_event e ON e.string_id=s.id
+				WHERE e.id=? FOR UPDATE OF s
+				""")) {
+			lock.setLong(1, command.calibrationEventId());
+			try (var row = lock.executeQuery()) {
+				if (!row.next()) throw new IllegalArgumentException("Calibration event was not found");
+			}
+		}
+		try (var lock = connection.prepareStatement("SELECT id FROM bms.calibration_event WHERE id=? FOR UPDATE")) {
+			lock.setLong(1, command.calibrationEventId());
+			lock.executeQuery().close();
+		}
+		var detail = readR3Detail(connection, command.calibrationEventId());
+		CalibrationCommandValidator.requireVersion(detail, command.expectedEventVersion());
+		requireCurrentStage(detail, command.calibrationStageId());
+		var expected = activeR3BoostRuns(connection).stream()
+				.filter(event -> event.eventId() == command.calibrationEventId()
+						&& event.processId() == command.calibrationProcessId())
+				.findFirst().orElseThrow(() -> new IllegalArgumentException("No active R3 Boost process matches the request"));
+		var process = detail.processes().stream().filter(item -> item.id() == expected.processId()).findFirst().orElseThrow();
+		io.openems.edge.bms.service.calculation.model.BmsCalculationSnapshot snapshot;
+		try {
+			BmsStringCalculator calculator = this.componentManager.getComponent("ctrlBmsHuasuCalc-" + expected.stringKey());
+			snapshot = calculator.latestSnapshot();
+		} catch (io.openems.common.exceptions.OpenemsError.OpenemsNamedException unavailable) {
+			throw new IllegalArgumentException("Wait for a new valid measurement before completing Boost", unavailable);
+		}
+		if (snapshot == null || snapshot.configVersionId() == null || process.startedAt() == null
+				|| snapshot.capturedAt() < process.startedAt().toEpochMilli()) {
+			throw new IllegalArgumentException("Wait for a new valid measurement before completing Boost");
+		}
+		var measurement = CalibrationMeasurement.fromSnapshot(snapshot, expected.configuration());
+		var now = System.currentTimeMillis();
+		var evaluation = CalibrationEventWorker.evaluateManualCompletion(expected, measurement, now);
+		if (!evaluation.blockers().isEmpty()) {
+			throw new IllegalArgumentException("Wait for a new valid measurement before completing Boost: "
+					+ evaluation.blockers().getFirst());
+		}
+		long epoch;
+		try (var query = connection.prepareStatement("""
+				SELECT source_config_epoch FROM bms.battery_string_config_version WHERE id=? AND string_id=?
+				""")) {
+			query.setLong(1, snapshot.configVersionId());
+			query.setObject(2, expected.stringId());
+			try (var row = query.executeQuery()) {
+				if (!row.next()) throw new IllegalArgumentException("Measurement configuration does not belong to the string");
+				epoch = row.getLong(1);
+			}
+		}
+		var canonical = CalibrationMeasurementAdapter.from(expected.stringId(), measurement, "VALID", false);
+		long measurementId = io.openems.edge.bms.service.measurement.implement.persistence.MeasurementSampleStore
+				.findOrInsertR3(connection, canonical,
+						new io.openems.edge.bms.service.measurement.implement.persistence.MeasurementSampleStore.R3Context(
+								epoch, null, null));
+		try (var statement = connection.prepareStatement("""
+				WITH completed AS (
+				    UPDATE bms.calibration_run run SET state='COMPLETED',finished_at=now()
+				    FROM bms.calibration_step step WHERE step.current_run_id=run.id AND step.id=?
+				        AND run.state='ACTIVE' RETURNING run.id,run.parent_stage_run_id,
+				        run.policy_boost_target_v,run.policy_float_target_v,run.policy_float_tolerance_string_v,
+				        run.policy_float_min_a,run.policy_float_max_a,run.policy_charge_limit_a
+				), evidence AS (
+				    INSERT INTO bms.measurement_use (run_id,measurement_id,measurement_revision,selected_at,quality,
+				        purpose,used_policy_boost_target_v,used_policy_float_target_v,used_policy_float_tolerance_string_v,
+				        used_policy_float_min_a,used_policy_float_max_a,used_policy_charge_limit_a)
+				    SELECT c.id,?,e.measurement_revision+1,now(),'VALID','CALIBRATION',c.policy_boost_target_v,
+				        c.policy_float_target_v,c.policy_float_tolerance_string_v,c.policy_float_min_a,
+				        c.policy_float_max_a,c.policy_charge_limit_a FROM completed c CROSS JOIN bms.calibration_event e
+				    WHERE e.id=? RETURNING id
+				), reason AS (
+				    INSERT INTO bms.measurement_reason (use_id,ordinal,reason_code)
+				    SELECT id,1,'FINAL_SNAPSHOT' FROM evidence
+				), float_run AS (
+				    INSERT INTO bms.calibration_run (step_id,parent_stage_run_id,attempt_number,state,execution_epoch,
+				        started_at,included_in_report,policy_float_target_v,policy_float_tolerance_string_v,
+				        policy_float_min_a,policy_float_max_a,policy_charge_limit_a)
+				    SELECT p.id,c.parent_stage_run_id,1,'ACTIVE',1,now(),false,c.policy_float_target_v,
+				        c.policy_float_tolerance_string_v,c.policy_float_min_a,c.policy_float_max_a,c.policy_charge_limit_a
+				    FROM completed c JOIN bms.calibration_step p ON p.parent_stage_id=?
+				    WHERE p.step_type='FLOAT_SETTLEMENT_TO_VFLOAT' AND p.current_run_id IS NULL RETURNING id,step_id
+				), float_step AS (
+				    UPDATE bms.calibration_step p SET current_run_id=f.id FROM float_run f WHERE p.id=f.step_id
+				), event AS (
+				    UPDATE bms.calibration_event SET event_version=event_version+1,measurement_revision=measurement_revision+1
+				    WHERE id=? AND EXISTS (SELECT 1 FROM float_run) RETURNING id,event_version
+				), action AS (
+				    INSERT INTO bms.audit_action (recorded_at,actor_kind,actor_account_id,actor_name_at_action,
+				        actor_role_at_action,command_code,outcome,reason)
+				    SELECT now(),'ACCOUNT',id,display_name,bms_role,'COMPLETE_PROCESS','SUCCESS','OPERATOR_CONFIRMED'
+				    FROM bms.account WHERE id=? AND enabled RETURNING id
+				), scope AS (
+				    INSERT INTO bms.calibration_action (action_id,event_id,step_id,run_id,event_action_order,
+				        resulting_event_version,run_state_before,run_state_after,scope_order,scope_kind,effect_kind)
+				    SELECT a.id,e.id,?,c.id,(SELECT COALESCE(max(event_action_order),-1)+1
+				        FROM bms.calibration_action WHERE event_id=e.id),e.event_version,
+				        'ACTIVE','COMPLETED',0,'RUN','LIFECYCLE' FROM action a CROSS JOIN event e CROSS JOIN completed c
+				    RETURNING action_id,run_id
+				)
+				INSERT INTO bms.calibration_detail (kind,run_id,action_id,ordinal,measurement_use_id,measurement_purpose)
+				SELECT 'ACTION_MEASUREMENT',s.run_id,s.action_id,1,e.id,'FINAL_SNAPSHOT'
+				FROM scope s CROSS JOIN evidence e
+				""")) {
+			statement.setLong(1, process.id());
+			statement.setLong(2, measurementId);
+			statement.setLong(3, command.calibrationEventId());
+			statement.setLong(4, command.calibrationStageId());
+			statement.setLong(5, command.calibrationEventId());
+			statement.setObject(6, actor.id());
+			statement.setLong(7, process.id());
+			if (statement.executeUpdate() != 1) throw new SQLException("Unable to commit R3 Boost completion");
+		}
+		return readR3Detail(connection, command.calibrationEventId());
 	}
 
 	/** Blocks the aggregate after the operator verifies that safety-triggered discharge current is zero. */
