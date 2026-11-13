@@ -1,6 +1,8 @@
 package io.openems.edge.bms.service.persistence.implement;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
@@ -294,6 +296,38 @@ public class R3StringRepositoryPostgresTest {
 		assertEquals(2, retry.attempts());
 		mail.complete(retry, true, mailAt.plusSeconds(60));
 		assertTrue(mail.statuses().stream().allMatch(status -> "SENT".equals(status.lastDeliveryStatus())));
+
+		var nextFailureAt = mailAt.plusSeconds(120);
+		var nextFailure = new BmsMonitoringSnapshot(missing.stringKey(), BmsMonitoringSnapshot.NO_SOURCE_GENERATION, 0,
+				nextFailureAt, null, CurrentQuality.COMMUNICATION_FAILED, true, null, missing.string(), Map.of(), null,
+				ActiveCalibrationContext.none(), missing.operatingMode(), missing.currentDirectionMapping(),
+				Set.of(), 0, List.of(), "NO_MEASUREMENT");
+		alarms.process(nextFailure, lifecycle, nextFailureAt);
+		mail.enqueue(mailSettings, nextFailureAt);
+		var secondRaise = mail.claim(nextFailureAt);
+		assertEquals("RAISED", secondRaise.kind());
+		assertNotEquals(raised.occurrenceId(), secondRaise.occurrenceId());
+		mail.complete(secondRaise, true, nextFailureAt);
+		var reminderAt = nextFailureAt.plusSeconds(3600);
+		mail.enqueue(mailSettings, reminderAt);
+		mail.enqueue(mailSettings, reminderAt);
+		var reminder = mail.claim(reminderAt);
+		assertEquals("REMINDER", reminder.kind());
+		assertEquals(secondRaise.occurrenceId(), reminder.occurrenceId());
+		assertEquals(secondRaise.recipient(), reminder.recipient());
+		mail.complete(reminder, true, reminderAt);
+		assertNull(mail.claim(reminderAt));
+		for (int index = 1; index <= 3; index++) {
+			var recoveredAt = reminderAt.plusSeconds(index);
+			alarms.process(frame(generation, 7 + index, recoveredAt, oldVersion), lifecycle, recoveredAt);
+		}
+		var nextReminderAt = reminderAt.plusSeconds(3600);
+		mail.enqueue(mailSettings, nextReminderAt);
+		var secondClear = mail.claim(nextReminderAt);
+		assertEquals("CLEARED", secondClear.kind());
+		assertEquals(secondRaise.occurrenceId(), secondClear.occurrenceId());
+		mail.complete(secondClear, true, nextReminderAt);
+		assertNull(mail.claim(nextReminderAt));
 
 		store.delete(updated);
 		assertFalse(store.findByIndex(1).isPresent());
