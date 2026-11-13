@@ -429,6 +429,22 @@ public class R3StringRepositoryPostgresTest {
 		assertEquals(5.2, cutoff.rawUsedAh(), 1e-9);
 		assertEquals(500, ((Number) cutoff.usedConfig().get("rated_resistance_uohm")).doubleValue(), 0);
 
+		var failed = events.executeAction(new ExecuteActionCommand(running.event().id(), chargeStage,
+				ActionCode.FAIL_STAGE, running.event().eventVersion(), "No valid measurements",
+				List.of("FAIL_BLOCKS_EVENT")), principal, CalibrationActionPolicy::derive);
+		assertEquals(EventStatus.BLOCKED, failed.event().status());
+		assertEquals(ProcessState.FAILED, failed.processes().stream().filter(item -> item.id() == boost.id())
+				.findFirst().orElseThrow().state());
+		var aborted = events.executeAction(new ExecuteActionCommand(failed.event().id(), chargeStage,
+				ActionCode.ABORT_EVENT, failed.event().eventVersion(), "Sensor signals unavailable",
+				List.of("ABORT_IS_FINAL")), principal, CalibrationActionPolicy::derive);
+		assertEquals(EventStatus.ABORTED, aborted.event().status());
+		assertTrue(events.activeWorkerEvents().stream().noneMatch(event -> event.eventId() == aborted.event().id()));
+		var abortedHistory = events.history(aborted.event().id());
+		assertEquals("ABORT_EVENT", abortedHistory.transitions().getLast().action());
+		assertEquals("Sensor signals unavailable", abortedHistory.transitions().getLast().reason());
+		assertTrue(abortedHistory.evidence().stream().anyMatch(item -> code.equals(item.evidenceType())));
+
 		assertTrue(auth.logout(login.token()));
 		assertTrue(auth.authenticateToken(login.token()).isEmpty());
 		var secondLogin = auth.authenticate("r3-test-admin", fixturePassword.toCharArray()).orElseThrow();

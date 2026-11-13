@@ -518,7 +518,7 @@ public class CalibrationEventStore {
 				    c.event_action_order,a.recorded_at,d.id,d.manual_evidence_type,d.manual_status,d.manual_numeric_value,
 				    d.manual_text_value,d.manual_unit,d.manual_instrument_id,d.manual_instrument_resolution,
 				    d.manual_instrument_accuracy,d.manual_calibration_reference,d.manual_note,d.manual_external_reference,
-				    d.measurement_use_id
+				    d.measurement_use_id,c.safety_state_after
 				FROM bms.calibration_action c JOIN bms.audit_action a ON a.id=c.action_id
 				LEFT JOIN bms.calibration_step p ON p.id=c.step_id
 				LEFT JOIN bms.calibration_detail d ON d.action_id=a.id AND d.kind='MANUAL'
@@ -537,9 +537,12 @@ public class CalibrationEventStore {
 								actor, rows.getString(8), rows.getString(22), rows.getString(23),
 								rows.getObject(24, Long.class), at));
 					}
+					var transitionData = new JsonObject();
+					var safetyState = rows.getString(25);
+					if (safetyState != null) transitionData.addProperty("safetyState", safetyState);
 					transitions.add(new Transition(rows.getLong(1), eventId, stage, rows.getString(3),
 							rows.getString(4), rows.getString(5), rows.getString(6), actor, rows.getString(8),
-							new JsonObject(), rows.getLong(9), rows.getInt(10), at));
+							transitionData, rows.getLong(9), rows.getInt(10), at));
 				}
 			}
 		}
@@ -2598,6 +2601,13 @@ public class CalibrationEventStore {
 		var detail = readR3Detail(connection, command.calibrationEventId());
 		CalibrationCommandValidator.requireVersion(detail, command.expectedEventVersion());
 		var current = requireCurrentStage(detail, command.calibrationStageId());
+		if (command.actionCode() == ActionCode.ABORT_EVENT || command.actionCode() == ActionCode.FAIL_STAGE) {
+			var option = resolver.apply(detail).stream()
+					.filter(action -> action.code() == command.actionCode() && action.enabled()).findFirst()
+					.orElseThrow(() -> new IllegalArgumentException("Action is unavailable for this stage"));
+			CalibrationCommandValidator.validatePayload(option, command);
+			return stopR3Stage(connection, detail, current, command, actor);
+		}
 		if (detail.event().status() != EventStatus.ACTIVE || !Set.of(CalibrationStageType.PREREQUISITES, CalibrationStageType.INITIAL_CHARGE,
 						CalibrationStageType.PRE_DISCHARGE_FLOAT, CalibrationStageType.WAITING_FOR_LOAD,
 						CalibrationStageType.DISCHARGE, CalibrationStageType.LOAD_DISCONNECT, CalibrationStageType.RECHARGE,
@@ -2662,6 +2672,62 @@ public class CalibrationEventStore {
 			if (statement.executeUpdate() != 1) throw new SQLException("Unable to commit R3 stage completion");
 		}
 		return readR3Detail(connection, command.calibrationEventId());
+	}
+
+	private static EventDetail stopR3Stage(Connection connection, EventDetail detail, Stage stage,
+			ExecuteActionCommand command, AuthenticatedPrincipal actor) throws SQLException {
+		boolean abort = command.actionCode() == ActionCode.ABORT_EVENT;
+		var eventState = abort ? EventStatus.ABORTED : EventStatus.BLOCKED;
+		try (var q = connection.prepareStatement("""
+				WITH previous AS (
+				    SELECT e.id,e.current_stage_run_id,e.status,r.state,r.result,
+				        EXISTS (
+				            SELECT 1 FROM bms.calibration_run child
+				            JOIN bms.calibration_step p ON p.id=child.step_id
+				            LEFT JOIN bms.calibration_runtime rt ON rt.run_id=child.id
+				            WHERE child.parent_stage_run_id=r.id AND p.step_type='CONTROLLED_DISCHARGE'
+				                AND child.state IN ('ACTIVE','BLOCKED','FAILED') AND rt.safety_confirmed_action_id IS NULL
+				        ) AS discharge_stop_unverified
+				    FROM bms.calibration_event e JOIN bms.calibration_run r ON r.id=e.current_stage_run_id
+				    WHERE e.id=? AND e.closed_at IS NULL AND r.step_id=?
+				), stopped AS (
+				    UPDATE bms.calibration_run r SET state='FAILED',result='FAIL',finished_at=now(),
+				        execution_epoch=execution_epoch+1
+				    FROM previous p WHERE (r.id=p.current_stage_run_id OR r.parent_stage_run_id=p.current_stage_run_id)
+				        AND r.state IN ('ACTIVE','BLOCKED','READY','REVALIDATION_REQUIRED')
+				), event AS (
+				    UPDATE bms.calibration_event e SET status=?,event_version=event_version+1,
+				        closed_at=CASE WHEN ? THEN now() ELSE NULL END,
+				        current_stage_run_id=CASE WHEN ? THEN NULL ELSE p.current_stage_run_id END
+				    FROM previous p WHERE e.id=p.id RETURNING e.id,e.event_version,e.status
+				), action AS (
+				    INSERT INTO bms.audit_action (recorded_at,actor_kind,actor_account_id,actor_name_at_action,
+				        actor_role_at_action,command_code,outcome,reason)
+				    SELECT now(),'ACCOUNT',a.id,a.display_name,a.bms_role,?,'SUCCESS',?
+				    FROM bms.account a CROSS JOIN event WHERE a.id=? AND a.enabled RETURNING id
+				)
+				INSERT INTO bms.calibration_action (action_id,event_id,step_id,run_id,event_action_order,
+				    resulting_event_version,event_state_before,event_state_after,run_state_before,run_state_after,
+				    run_result_before,run_result_after,safety_state_after,scope_order,scope_kind,effect_kind)
+				SELECT a.id,e.id,?,p.current_stage_run_id,(SELECT COALESCE(max(event_action_order),-1)+1
+				    FROM bms.calibration_action WHERE event_id=e.id),e.event_version,p.status,e.status,p.state,
+				    CASE WHEN p.state IN ('ACTIVE','BLOCKED','READY','REVALIDATION_REQUIRED') THEN 'FAILED' ELSE p.state END,
+				    p.result,CASE WHEN p.state IN ('ACTIVE','BLOCKED','READY','REVALIDATION_REQUIRED') THEN 'FAIL' ELSE p.result END,
+				    CASE WHEN p.discharge_stop_unverified THEN 'STOP_UNVERIFIED' END,0,'RUN','LIFECYCLE'
+				FROM action a CROSS JOIN event e CROSS JOIN previous p
+				""")) {
+			q.setLong(1, detail.event().id());
+			q.setLong(2, stage.id());
+			q.setString(3, eventState.name());
+			q.setBoolean(4, abort);
+			q.setBoolean(5, abort);
+			q.setString(6, command.actionCode().name());
+			q.setString(7, command.reason().trim());
+			q.setObject(8, actor.id());
+			q.setLong(9, stage.id());
+			if (q.executeUpdate() != 1) throw new SQLException("Unable to record R3 stage stop");
+		}
+		return readR3Detail(connection, detail.event().id());
 	}
 
 	private static EventDetail approveR3Baseline(Connection connection, EventDetail detail, AuthenticatedPrincipal actor)
