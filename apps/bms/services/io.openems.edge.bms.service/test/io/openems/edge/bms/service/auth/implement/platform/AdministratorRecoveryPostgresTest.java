@@ -1,6 +1,8 @@
 package io.openems.edge.bms.service.auth.implement.platform;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -64,13 +66,20 @@ public class AdministratorRecoveryPostgresTest {
 			assertTrue(audit.next());
 			assertEquals("SYSTEM", audit.getString(1));
 			assertEquals("fixture-console-admin", audit.getString(2));
-			assertEquals(null, audit.getObject(3));
+			assertNull(audit.getObject(3));
 			assertEquals(admin.principal().id(), audit.getObject(4, UUID.class));
 			assertEquals(1, audit.getLong(5));
 			assertEquals(2, audit.getLong(6));
 			assertEquals(1, audit.getInt(7));
-			assertTrue(!audit.next());
+			assertFalse(audit.next());
 		}
+
+		var rotated = UUID.randomUUID().toString();
+		assertFalse(auth.changePassword(newLogin.principal(), original.toCharArray(), rotated.toCharArray()));
+		assertTrue(auth.changePassword(newLogin.principal(), recovered.toCharArray(), rotated.toCharArray()));
+		assertTrue(auth.authenticateToken(newLogin.token()).isEmpty());
+		assertTrue(auth.authenticate("r3-test-admin", recovered.toCharArray()).isEmpty());
+		assertEquals(admin.principal(), auth.authenticate("r3-test-admin", rotated.toCharArray()).orElseThrow().principal());
 	}
 
 	private static void submit(AdministratorRecoveryServlet console, String peer, String origin,
@@ -94,7 +103,7 @@ public class AdministratorRecoveryPostgresTest {
 		when(response.getWriter()).thenReturn(new PrintWriter(body));
 		console.service((ServletRequest) request, response);
 		verify(response).setStatus(status);
-		assertTrue(!body.toString().contains(password));
+		assertFalse(body.toString().contains(password));
 	}
 
 	private static PGSimpleDataSource disposableR3Database() throws SQLException {

@@ -5,6 +5,7 @@ import io.openems.edge.bms.service.auth.contracts.PlatformAuthenticationService;
 import io.openems.edge.bms.service.auth.contracts.PlatformAccountAdminService;
 import io.openems.edge.bms.service.auth.model.PlatformRole;
 
+import java.nio.CharBuffer;
 import java.nio.charset.StandardCharsets;
 import java.net.HttpURLConnection;
 import java.net.URI;
@@ -91,17 +92,10 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 					connection.commit();
 					return Optional.empty();
 				}
-				var expected = result.getBytes("password_hash");
-				var actual = hash(password, result.getBytes("salt"));
-				try {
-					if (!MessageDigest.isEqual(expected, actual)) {
-						this.audit(connection, result.getObject("id", UUID.class), "LOGIN_FAILED", username);
-						connection.commit();
-						return Optional.empty();
-					}
-				} finally {
-					Arrays.fill(actual, (byte) 0);
-					Arrays.fill(expected, (byte) 0);
+				if (!matchesPassword(password, result.getBytes("salt"), result.getBytes("password_hash"))) {
+					this.audit(connection, result.getObject("id", UUID.class), "LOGIN_FAILED", username);
+					connection.commit();
+					return Optional.empty();
 				}
 
 				var principal = new AuthenticatedPrincipal(result.getObject("id", UUID.class), result.getString("username"),
@@ -190,13 +184,12 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 		}
 	}
 
-
 	void recoverAdministrator(String consoleAdministrator, String username, char[] password) throws SQLException {
 		try {
 			if (username == null || username.isBlank() || username.trim().length() > 128) {
 				throw new IllegalArgumentException("Enter the administrator username.");
 			}
-			if (password.length < this.minimumPasswordLength || java.nio.CharBuffer.wrap(password).chars()
+			if (password.length < this.minimumPasswordLength || CharBuffer.wrap(password).chars()
 					.allMatch(Character::isWhitespace)) {
 				throw new IllegalArgumentException("Enter a password of at least " + this.minimumPasswordLength
 						+ " characters.");
@@ -279,40 +272,94 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 
 	@Override
 	public boolean changePassword(AuthenticatedPrincipal principal, char[] oldPassword, char[] newPassword) {
-		if (!this.database.isAvailable() || principal == null || newPassword == null || newPassword.length < this.minimumPasswordLength) {
-			return false;
-		}
-		try (var connection = this.database.getConnection();
-				var select = connection.prepareStatement("SELECT password_hash, salt FROM bms.auth_user WHERE id = ? AND enabled = TRUE")) {
-			select.setObject(1, principal.id());
-			try (var result = select.executeQuery()) {
-				if (!result.next() || !MessageDigest.isEqual(result.getBytes("password_hash"), hash(oldPassword, result.getBytes("salt")))) {
-					this.audit(connection, principal.id(), "PASSWORD_CHANGE_FAILED", null);
-					return false;
+		try {
+			if (!this.database.isAvailable() || principal == null || oldPassword == null || newPassword == null
+					|| newPassword.length < this.minimumPasswordLength) {
+				return false;
+			}
+			try (var connection = this.database.getConnection()) {
+				connection.setAutoCommit(false);
+				try {
+					var r3 = isR3(connection);
+					var changed = this.changePassword(connection, principal, oldPassword, newPassword, r3);
+					connection.commit();
+					return changed;
+				} catch (SQLException | RuntimeException e) {
+					connection.rollback();
+					throw e;
 				}
 			}
-			var salt = newSalt();
-			var hash = hash(newPassword, salt);
-			try (var update = connection.prepareStatement("UPDATE bms.auth_user SET password_hash = ?, salt = ?, updated_at = now(), password_changed_at = now() WHERE id = ?")) {
-				update.setBytes(1, hash);
-				update.setBytes(2, salt);
-				update.setObject(3, principal.id());
-				update.executeUpdate();
-			}
-			try (var revoke = connection.prepareStatement("UPDATE bms.auth_session SET revoked_at = now() WHERE user_id = ? AND revoked_at IS NULL")) {
-				revoke.setObject(1, principal.id());
-				revoke.executeUpdate();
-			}
-			this.audit(connection, principal.id(), "PASSWORD_CHANGED", null);
-			Arrays.fill(hash, (byte) 0);
-			Arrays.fill(salt, (byte) 0);
-			return true;
 		} catch (SQLException e) {
 			this.log.warn("Platform password change failed", e);
 			return false;
 		} finally {
-			if (oldPassword != null) Arrays.fill(oldPassword, '\0');
-			Arrays.fill(newPassword, '\0');
+			if (oldPassword != null) {
+				Arrays.fill(oldPassword, '\0');
+			}
+			if (newPassword != null) {
+				Arrays.fill(newPassword, '\0');
+			}
+		}
+	}
+
+	private boolean changePassword(Connection connection, AuthenticatedPrincipal principal, char[] oldPassword,
+			char[] newPassword, boolean r3) throws SQLException {
+		try (var select = connection.prepareStatement(r3 ? """
+				SELECT password_hash,salt,username,display_name,bms_role,credential_epoch FROM bms.account
+				WHERE id=? AND enabled AND algorithm='PBKDF2_SHA256_600000' FOR UPDATE
+				""" : """
+				SELECT password_hash,salt FROM bms.auth_user WHERE id=? AND enabled FOR UPDATE
+				""")) {
+			select.setObject(1, principal.id());
+			try (var row = select.executeQuery()) {
+				if (!row.next() || !matchesPassword(oldPassword, row.getBytes("salt"), row.getBytes("password_hash"))) {
+					this.audit(connection, principal.id(), "PASSWORD_CHANGE_FAILED", null);
+					return false;
+				}
+				if (r3) {
+					var revoked = replaceR3Credential(connection, principal.id(), newPassword);
+					var account = new Account(principal.id(), row.getString("username"), row.getString("display_name"),
+							true, Set.of(PlatformRole.valueOf(row.getString("bms_role"))));
+					var epoch = row.getLong("credential_epoch");
+					auditAccountChangeR3(connection, principal, "PASSWORD_CHANGED", account, account, epoch, epoch + 1, revoked);
+				} else {
+					this.changeLegacyPassword(connection, principal.id(), newPassword);
+				}
+				return true;
+			}
+		}
+	}
+
+	private void changeLegacyPassword(Connection connection, UUID id, char[] password) throws SQLException {
+		var salt = newSalt();
+		var credential = hash(password, salt);
+		try (var update = connection.prepareStatement("""
+				UPDATE bms.auth_user SET password_hash=?,salt=?,updated_at=now(),password_changed_at=now() WHERE id=?
+				""")) {
+			update.setBytes(1, credential);
+			update.setBytes(2, salt);
+			update.setObject(3, id);
+			update.executeUpdate();
+		} finally {
+			Arrays.fill(credential, (byte) 0);
+			Arrays.fill(salt, (byte) 0);
+		}
+		try (var revoke = connection.prepareStatement(
+				"UPDATE bms.auth_session SET revoked_at=now() WHERE user_id=? AND revoked_at IS NULL")) {
+			revoke.setObject(1, id);
+			revoke.executeUpdate();
+		}
+		this.audit(connection, id, "PASSWORD_CHANGED", null);
+	}
+
+	private static boolean matchesPassword(char[] password, byte[] salt, byte[] expected) {
+		var candidate = hash(password, salt);
+		try {
+			return MessageDigest.isEqual(candidate, expected);
+		} finally {
+			Arrays.fill(candidate, (byte) 0);
+			Arrays.fill(expected, (byte) 0);
+			Arrays.fill(salt, (byte) 0);
 		}
 	}
 
@@ -818,7 +865,13 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 	private static String newToken() { var token = new byte[32]; RANDOM.nextBytes(token); return Base64.getUrlEncoder().withoutPadding().encodeToString(token); }
 	private static byte[] sha256(String value) { try { return MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)); } catch (java.security.NoSuchAlgorithmException e) { throw new IllegalStateException(e); } }
 	private static byte[] hash(char[] password, byte[] salt) {
-		try { return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(new PBEKeySpec(password, salt, PBKDF2_ITERATIONS, HASH_BYTES * 8)).getEncoded(); }
-		catch (Exception e) { throw new IllegalStateException("Unable to hash password", e); }
+		var specification = new PBEKeySpec(password, salt, PBKDF2_ITERATIONS, HASH_BYTES * 8);
+		try {
+			return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(specification).getEncoded();
+		} catch (java.security.GeneralSecurityException e) {
+			throw new IllegalStateException("Unable to hash password", e);
+		} finally {
+			specification.clearPassword();
+		}
 	}
 }

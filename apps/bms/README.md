@@ -92,3 +92,18 @@ The original source/test migration was checked against
 interface, and the serial JSON endpoint binds that interface. Package names
 changed for the split-bundle layout; business calculations and database
 queries were not intentionally changed by this migration.
+
+## Recover an R3 BMS administrator
+
+On the device, sign in to the Felix Web Console at
+`http://localhost:8080/system/console` with an authorized console account.
+Open **Main → BMS Administrator Recovery** and enter the active BMS
+administrator's username and the new password issued by the operations team.
+The replacement password must meet the configured BMS minimum length. The
+operation signs out all sessions for the target account and records the Felix
+operator, affected BMS account and session revocation count in the R3 audit.
+Use the replacement password at the next BMS sign-in. The administrator can
+then change it through the normal BMS password change flow.
+
+Deployments that use a custom Felix security provider must grant the console
+operator the `bms-admin-recovery` permission.
