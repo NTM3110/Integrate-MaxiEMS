@@ -317,7 +317,7 @@ public class CalibrationEventStore {
 				        JOIN bms.measurement_use u ON u.run_id=cr.id AND u.purpose='CALIBRATION' AND u.quality='VALID'
 				        JOIN bms.measurement_reason reason ON reason.use_id=u.id AND reason.reason_code='FINAL_SNAPSHOT'
 				        WHERE child.parent_stage_id=s.id AND cr.state='COMPLETED' AND child.step_type IN
-				            ('BOOST_CHARGE_TO_VBOOST','FLOAT_SETTLEMENT_TO_VFLOAT')), EXISTS (
+				            ('BOOST_CHARGE_TO_VBOOST','FLOAT_SETTLEMENT_TO_VFLOAT','RECOVERY_CHARGE_TO_VBOOST','RECOVERY_FLOAT_STABILIZATION','VOC_BASELINE_CAPTURE')), EXISTS (
 				        SELECT 1 FROM bms.calibration_run dr
 				        JOIN bms.calibration_step ds ON ds.id=dr.step_id AND ds.current_run_id=dr.id
 				        WHERE dr.parent_stage_run_id=r.id AND dr.state='COMPLETED'
@@ -342,6 +342,8 @@ public class CalibrationEventStore {
 					if ("STAGE".equals(rows.getString(2))) {
 						var properties = new JsonObject();
 						if (CalibrationStageType.INITIAL_CHARGE.name().equals(type) && rows.getInt(13) == 2
+								|| Set.of("RECHARGE", "POST_RECHARGE_FLOAT", "BASELINE_CAPTURE").contains(type)
+										&& rows.getInt(13) == 1
 								|| CalibrationStageType.DISCHARGE.name().equals(type) && rows.getBoolean(14)) {
 							properties.addProperty("recommendation", "READY_TO_COMPLETE");
 						}
@@ -1100,7 +1102,9 @@ public class CalibrationEventStore {
 				|| !(stage.type() == CalibrationStageType.INITIAL_CHARGE
 						&& (boost || process.type().equals("FLOAT_SETTLEMENT_TO_VFLOAT"))
 						|| stage.type() == CalibrationStageType.PRE_DISCHARGE_FLOAT
-								&& process.type().equals("COOL_DOWN_TO_AMBIENT"))) {
+								&& process.type().equals("COOL_DOWN_TO_AMBIENT")
+						|| stage.type() == CalibrationStageType.RECHARGE && process.type().equals("RECOVERY_CHARGE_TO_VBOOST")
+						|| stage.type() == CalibrationStageType.POST_RECHARGE_FLOAT && process.type().equals("RECOVERY_FLOAT_STABILIZATION"))) {
 			throw new IllegalArgumentException("Only an active charge or cooldown process can be confirmed");
 		}
 		var config = detail.configuration();
@@ -2105,7 +2109,14 @@ public class CalibrationEventStore {
 						|| stage.type() == CalibrationStageType.DISCHARGE
 								&& "DISCHARGE_CUTOFF_REVIEWED".equals(command.evidenceType())
 						|| stage.type() == CalibrationStageType.LOAD_DISCONNECT
-								&& "TEST_LOAD_DISCONNECTED".equals(command.evidenceType()))) {
+								&& "TEST_LOAD_DISCONNECTED".equals(command.evidenceType())
+						|| stage.type() == CalibrationStageType.RECHARGE
+								&& Set.of("RECOVERY_CHARGE_SETPOINTS_REVIEWED","RECOVERY_CHARGER_MCB_CLOSED_CONFIRMED")
+										.contains(command.evidenceType())
+						|| stage.type() == CalibrationStageType.POST_RECHARGE_FLOAT
+								&& Set.of("RECOVERY_FLOAT_STABILITY_REVIEWED","CELL_RESISTANCE_SAMPLE_REVIEWED",
+										"CHARGER_OUTPUT_CURRENT","MIDPOINT_VOLTAGE","RIPPLE_BEFORE_LOAD")
+										.contains(command.evidenceType()))) {
 			throw new IllegalArgumentException("R3 evidence is unavailable for this stage and evidence type");
 		}
 		CalibrationManualEvidencePolicy.validate(stage.type(), command);
@@ -2457,7 +2468,8 @@ public class CalibrationEventStore {
 		var current = requireCurrentStage(detail, command.calibrationStageId());
 		if (detail.event().status() != EventStatus.ACTIVE || !Set.of(CalibrationStageType.PREREQUISITES, CalibrationStageType.INITIAL_CHARGE,
 						CalibrationStageType.PRE_DISCHARGE_FLOAT, CalibrationStageType.WAITING_FOR_LOAD,
-						CalibrationStageType.DISCHARGE, CalibrationStageType.LOAD_DISCONNECT).contains(current.type())
+						CalibrationStageType.DISCHARGE, CalibrationStageType.LOAD_DISCONNECT, CalibrationStageType.RECHARGE,
+						CalibrationStageType.POST_RECHARGE_FLOAT).contains(current.type())
 				|| command.actionCode() != ActionCode.COMPLETE_STAGE) {
 			throw new IllegalArgumentException("R3 action is unavailable for this stage");
 		}
@@ -2477,6 +2489,16 @@ public class CalibrationEventStore {
 				    SELECT ?,1,'ACTIVE',1,now(),false FROM completed RETURNING id
 				), updated_step AS (
 				    UPDATE bms.calibration_step s SET current_run_id=started.id FROM started WHERE s.id=?
+				), started_float AS (
+				    INSERT INTO bms.calibration_run (step_id,parent_stage_run_id,attempt_number,state,execution_epoch,
+				        started_at,included_in_report,policy_float_target_v,policy_float_tolerance_string_v,
+				        policy_float_min_a,policy_float_max_a)
+				    SELECT p.id,started.id,1,'ACTIVE',1,now(),false,e.float_cell_v*e.cell_count,
+				        e.float_tolerance_string_v,e.float_current_min_a,e.float_current_max_a
+				    FROM started CROSS JOIN bms.calibration_step p JOIN bms.calibration_event e ON e.id=?
+				    WHERE p.parent_stage_id=? AND p.step_type='RECOVERY_FLOAT_STABILIZATION' RETURNING id,step_id
+				), updated_float AS (
+				    UPDATE bms.calibration_step s SET current_run_id=f.id FROM started_float f WHERE s.id=f.step_id
 				), updated_event AS (
 				    UPDATE bms.calibration_event e SET current_stage_run_id=started.id,event_version=event_version+1
 				    FROM started WHERE e.id=? RETURNING e.id,e.event_version
@@ -2497,8 +2519,10 @@ public class CalibrationEventStore {
 			statement.setLong(3, next.id());
 			statement.setLong(4, next.id());
 			statement.setLong(5, command.calibrationEventId());
-			statement.setObject(6, actor.id());
-			statement.setLong(7, current.id());
+			statement.setLong(6, next.id());
+			statement.setLong(7, command.calibrationEventId());
+			statement.setObject(8, actor.id());
+			statement.setLong(9, current.id());
 			if (statement.executeUpdate() != 1) throw new SQLException("Unable to commit R3 stage completion");
 		}
 		return readR3Detail(connection, command.calibrationEventId());
