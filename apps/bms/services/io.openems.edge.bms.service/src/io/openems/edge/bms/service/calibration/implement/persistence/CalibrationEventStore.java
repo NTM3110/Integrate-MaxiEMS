@@ -420,7 +420,9 @@ public class CalibrationEventStore {
 				        SELECT 1 FROM bms.calibration_run child
 				        JOIN bms.calibration_runtime discharge ON discharge.run_id=child.id
 				        WHERE child.parent_stage_run_id=r.id AND discharge.safety_confirmed_action_id IS NOT NULL),
-				    r.demo_time_scale_factor
+				    r.demo_time_scale_factor,r.policy_float_min_a,r.policy_float_max_a,r.policy_voc_deadband_a,r.policy_epoch,
+				    COALESCE(r.policy_safety_floor_cell_v,s.policy_safety_floor_cell_v),
+				    COALESCE(r.policy_max_wrong_direction_samples,s.policy_max_wrong_direction_samples)
 				FROM bms.calibration_step s
 				LEFT JOIN bms.calibration_step parent ON parent.id=s.parent_stage_id
 				LEFT JOIN bms.calibration_run r ON r.id=s.current_run_id
@@ -469,6 +471,13 @@ public class CalibrationEventStore {
 						var definition = CalibrationProcessDefinition.processes(config.eventType(),
 								CalibrationStageType.valueOf(rows.getString(11))).get(rows.getInt(3));
 						var settings = initialProcessProperties(type, config);
+						if (rows.getObject(21) != null) settings.addProperty("floatCurrentMinA", rows.getDouble(21));
+						if (rows.getObject(22) != null) settings.addProperty("floatCurrentMaxA", rows.getDouble(22));
+						if (rows.getObject(23) != null) settings.addProperty("vocCurrentDeadbandA", rows.getDouble(23));
+						if (rows.getObject(24) != null) settings.addProperty("policyRevision", rows.getLong(24));
+						if (rows.getObject(25) != null) settings.addProperty("safetyFloorVoltagePerCell", rows.getDouble(25));
+						if (rows.getObject(26) != null) settings.addProperty(DischargeStageMonitor.MAX_WRONG_CURRENT_DIRECTION_SAMPLES_PROPERTY,
+								rows.getInt(26));
 						JsonObject runtime = null;
 						JsonObject dischargeRuntime = null;
 						var run = rows.getObject(15, Long.class);
@@ -1298,8 +1307,9 @@ public class CalibrationEventStore {
 				WITH run AS (
 				    INSERT INTO bms.calibration_run (step_id,parent_stage_run_id,attempt_number,state,
 				        execution_epoch,started_at,included_in_report,policy_boost_target_v,policy_float_target_v,
-				        policy_float_tolerance_string_v,policy_float_min_a,policy_float_max_a,policy_charge_limit_a)
-				    SELECT ?,?,COALESCE(max(attempt_number),0)+1,'ACTIVE',1,now(),false,?,?,?,?,?,?
+				        policy_float_tolerance_string_v,policy_float_min_a,policy_float_max_a,policy_charge_limit_a,
+				        policy_safety_floor_cell_v,policy_max_wrong_direction_samples)
+				    SELECT ?,?,COALESCE(max(attempt_number),0)+1,'ACTIVE',1,now(),false,?,?,?,?,?,?,?,?
 				    FROM bms.calibration_run WHERE step_id=? RETURNING id
 				), step AS (
 				    UPDATE bms.calibration_step SET current_run_id=(SELECT id FROM run) WHERE id=?
@@ -1326,11 +1336,15 @@ public class CalibrationEventStore {
 			statement.setDouble(6, config.floatCurrentMinA());
 			statement.setDouble(7, config.floatCurrentMaxA());
 			statement.setDouble(8, config.chargeCurrentLimitA());
-			statement.setLong(9, process.id());
-			statement.setLong(10, process.id());
-			statement.setLong(11, command.calibrationEventId());
-			statement.setObject(12, actor.id());
-			statement.setLong(13, process.id());
+			var policy = process.configuration().getAsJsonObject();
+			statement.setObject(9, policy.has("safetyFloorVoltagePerCell") ? policy.get("safetyFloorVoltagePerCell").getAsDouble() : null);
+			var max = policy.get(DischargeStageMonitor.MAX_WRONG_CURRENT_DIRECTION_SAMPLES_PROPERTY);
+			statement.setObject(10, max == null ? null : max.getAsInt());
+			statement.setLong(11, process.id());
+			statement.setLong(12, process.id());
+			statement.setLong(13, command.calibrationEventId());
+			statement.setObject(14, actor.id());
+			statement.setLong(15, process.id());
 			if (statement.executeUpdate() != 1) throw new SQLException("Unable to commit R3 process start");
 		}
 		return readR3Detail(connection, command.calibrationEventId());
@@ -1529,14 +1543,14 @@ public class CalibrationEventStore {
 				    FROM bms.calibration_step step WHERE step.current_run_id=run.id AND step.id=?
 				        AND run.state='ACTIVE' RETURNING run.id,run.parent_stage_run_id,
 				        run.policy_boost_target_v,run.policy_float_target_v,run.policy_float_tolerance_string_v,
-				        run.policy_float_min_a,run.policy_float_max_a,run.policy_charge_limit_a
+				        run.policy_float_min_a,run.policy_float_max_a,run.policy_charge_limit_a,run.policy_epoch,run.policy_voc_deadband_a
 				), evidence AS (
 				    INSERT INTO bms.measurement_use (run_id,measurement_id,measurement_revision,selected_at,quality,
 				        purpose,used_policy_boost_target_v,used_policy_float_target_v,used_policy_float_tolerance_string_v,
-				        used_policy_float_min_a,used_policy_float_max_a,used_policy_charge_limit_a)
+				        used_policy_float_min_a,used_policy_float_max_a,used_policy_charge_limit_a,used_policy_epoch,used_policy_voc_deadband_a)
 				    SELECT c.id,?,e.measurement_revision+1,now(),'VALID','CALIBRATION',c.policy_boost_target_v,
 				        c.policy_float_target_v,c.policy_float_tolerance_string_v,c.policy_float_min_a,
-				        c.policy_float_max_a,c.policy_charge_limit_a FROM completed c CROSS JOIN bms.calibration_event e
+				        c.policy_float_max_a,c.policy_charge_limit_a,COALESCE(c.policy_epoch,1),c.policy_voc_deadband_a FROM completed c CROSS JOIN bms.calibration_event e
 				    WHERE e.id=? RETURNING id
 				), reason AS (
 				    INSERT INTO bms.measurement_reason (use_id,ordinal,reason_code)
@@ -1868,6 +1882,10 @@ public class CalibrationEventStore {
 			AuthenticatedPrincipal actor) throws SQLException {
 		try (var connection = this.database.getConnection()) {
 			return transaction(connection, c -> {
+				if (this.database.usesR3Schema()) {
+					return configureR3Discharge(c, command.calibrationEventId(), command.calibrationStageId(),
+							command.expectedEventVersion(), command.safetyFloorVoltagePerCell(), null, actor);
+				}
 				var detail = loadDetail(c, command.calibrationEventId(), true);
 				CalibrationCommandValidator.requireVersion(detail, command.expectedEventVersion());
 				var stage = requireCurrentStage(detail, command.calibrationStageId());
@@ -1919,6 +1937,10 @@ public class CalibrationEventStore {
 		}
 		try (var connection = this.database.getConnection()) {
 			return transaction(connection, c -> {
+				if (this.database.usesR3Schema()) {
+					return configureR3Discharge(c, command.calibrationEventId(), command.calibrationStageId(),
+							command.expectedEventVersion(), command.safetyFloorVoltagePerCell(), command.maxWrongCurrentDirectionSamples(), actor);
+				}
 				var detail = loadDetail(c, command.calibrationEventId(), true);
 				CalibrationCommandValidator.requireVersion(detail, command.expectedEventVersion());
 				var stage = requireCurrentStage(detail, command.calibrationStageId());
@@ -1961,6 +1983,66 @@ public class CalibrationEventStore {
 		}
 	}
 
+	private static EventDetail configureR3Discharge(Connection c, long eventId, long stageId, long version,
+			double floor, Integer maxWrongSamples, AuthenticatedPrincipal actor) throws SQLException {
+		try (var lock = c.prepareStatement("SELECT id FROM bms.calibration_event WHERE id=? FOR UPDATE")) {
+			lock.setLong(1, eventId);
+			try (var row = lock.executeQuery()) {
+				if (!row.next()) throw new IllegalArgumentException("Calibration event was not found");
+			}
+		}
+		var detail = readR3Detail(c, eventId);
+		CalibrationCommandValidator.requireVersion(detail, version);
+		var stage = requireCurrentStage(detail, stageId);
+		if (stage.type() != CalibrationStageType.WAITING_FOR_LOAD || stage.state() != StageState.ACTIVE
+				|| detail.event().status() != EventStatus.ACTIVE) {
+			throw new IllegalArgumentException("Discharge monitor may be configured only on active Waiting for Load");
+		}
+		detail.configuration().withSafetyFloorVoltagePerCell(floor);
+		try (var q = c.prepareStatement("""
+				WITH prior AS (
+				    SELECT p.id,p.policy_safety_floor_cell_v,p.policy_max_wrong_direction_samples,p.policy_epoch
+				    FROM bms.calibration_step p JOIN bms.calibration_step s ON s.id=p.parent_stage_id
+				    WHERE s.event_id=? AND p.step_type='CONTROLLED_DISCHARGE' AND p.current_run_id IS NULL
+				    FOR UPDATE OF p
+				), updated AS (
+				    UPDATE bms.calibration_step p SET policy_safety_floor_cell_v=?,
+				        policy_max_wrong_direction_samples=COALESCE(?,old.policy_max_wrong_direction_samples),
+				        policy_epoch=COALESCE(old.policy_epoch,1)+1
+				    FROM prior old WHERE old.id=p.id RETURNING p.*
+				), event AS (
+				    UPDATE bms.calibration_event SET event_version=event_version+1
+				    WHERE id=? AND EXISTS (SELECT 1 FROM updated)
+				    RETURNING id,event_version,safety_floor_cell_v
+				), audit AS (
+				    INSERT INTO bms.audit_action (recorded_at,actor_kind,actor_account_id,actor_name_at_action,
+				        actor_role_at_action,command_code,outcome)
+				    SELECT now(),'ACCOUNT',a.id,a.display_name,a.bms_role,?,'SUCCESS'
+				    FROM bms.account a CROSS JOIN event WHERE a.id=? AND a.enabled RETURNING id
+				)
+				INSERT INTO bms.calibration_action (action_id,event_id,step_id,event_action_order,
+				    resulting_event_version,scope_order,scope_kind,effect_kind,epoch_before,epoch_after,
+				    before_policy_safety_floor_cell_v,after_policy_safety_floor_cell_v,
+				    before_policy_max_wrong_direction_samples,after_policy_max_wrong_direction_samples)
+				SELECT a.id,e.id,u.id,(SELECT COALESCE(max(event_action_order),-1)+1 FROM bms.calibration_action
+				    WHERE event_id=e.id),e.event_version,0,'STEP','POLICY',COALESCE(p.policy_epoch,1),u.policy_epoch,
+				    COALESCE(p.policy_safety_floor_cell_v,e.safety_floor_cell_v),u.policy_safety_floor_cell_v,
+				    COALESCE(p.policy_max_wrong_direction_samples,?),COALESCE(u.policy_max_wrong_direction_samples,?)
+				FROM audit a CROSS JOIN event e CROSS JOIN updated u JOIN prior p ON p.id=u.id
+				""")) {
+			q.setLong(1, eventId);
+			q.setDouble(2, floor);
+			q.setObject(3, maxWrongSamples);
+			q.setLong(4, eventId);
+			q.setString(5, maxWrongSamples == null ? "CONFIGURE_DISCHARGE_SAFETY_FLOOR" : "CONFIGURE_DISCHARGE_MONITOR");
+			q.setObject(6, actor.id());
+			q.setInt(7, DischargeStageMonitor.DEFAULT_MAX_WRONG_CURRENT_DIRECTION_SAMPLES);
+			q.setInt(8, DischargeStageMonitor.DEFAULT_MAX_WRONG_CURRENT_DIRECTION_SAMPLES);
+			if (q.executeUpdate() != 1) throw new IllegalArgumentException("Discharge monitor is locked after discharge starts");
+		}
+		return readR3Detail(c, eventId);
+	}
+
 	/**
 	 * Persists the operator-selected Float observation policy before Stage 2 begins.
 	 * The immutable equipment snapshot is intentionally not rewritten: the exact
@@ -1970,6 +2052,7 @@ public class CalibrationEventStore {
 			AuthenticatedPrincipal actor) throws SQLException {
 		try (var connection = this.database.getConnection()) {
 			return transaction(connection, c -> {
+				if (this.database.usesR3Schema()) return configureR3Float(c, command, actor);
 				var detail = loadDetail(c, command.calibrationEventId(), true);
 				CalibrationCommandValidator.requireVersion(detail, command.expectedEventVersion());
 				var stage = requireCurrentStage(detail, command.calibrationStageId());
@@ -2011,11 +2094,73 @@ public class CalibrationEventStore {
 		}
 	}
 
+	private static EventDetail configureR3Float(Connection c, ConfigureFloatStablePolicyCommand command,
+			AuthenticatedPrincipal actor) throws SQLException {
+		try (var lock = c.prepareStatement("SELECT id FROM bms.calibration_event WHERE id=? FOR UPDATE")) {
+			lock.setLong(1, command.calibrationEventId());
+			try (var row = lock.executeQuery()) {
+				if (!row.next()) throw new IllegalArgumentException("Calibration event was not found");
+			}
+		}
+		var detail = readR3Detail(c, command.calibrationEventId());
+		CalibrationCommandValidator.requireVersion(detail, command.expectedEventVersion());
+		var stage = requireCurrentStage(detail, command.calibrationStageId());
+		if (stage.type() != CalibrationStageType.INITIAL_CHARGE || stage.state() != StageState.ACTIVE
+				|| detail.event().eventType() != CalibrationEventType.INITIAL_BASELINE
+				|| detail.event().status() != EventStatus.ACTIVE
+				|| detail.processes().stream().filter(CalibrationEventStore::hasFloatStablePolicy)
+						.anyMatch(process -> process.state() != ProcessState.NOT_STARTED)) {
+			throw new IllegalArgumentException("Float policy can change only before Initial Charge starts");
+		}
+		var next = detail.configuration().withFloatStablePolicy(command.floatStableDurationMinutes(),
+				command.floatVoltageToleranceV(), command.floatCurrentMinA(), command.floatCurrentMaxA());
+		try (var q = c.prepareStatement("""
+				WITH prior AS (
+				    SELECT id,event_version,float_stable_minutes,float_tolerance_string_v,float_current_min_a,float_current_max_a
+				    FROM bms.calibration_event WHERE id=?
+				), event AS (
+				    UPDATE bms.calibration_event e SET event_version=e.event_version+1,float_stable_minutes=?,
+				        float_tolerance_string_v=?,float_current_min_a=?,float_current_max_a=?
+				    FROM prior p WHERE e.id=p.id RETURNING e.*
+				), audit AS (
+				    INSERT INTO bms.audit_action (recorded_at,actor_kind,actor_account_id,actor_name_at_action,
+				        actor_role_at_action,command_code,outcome)
+				    SELECT now(),'ACCOUNT',a.id,a.display_name,a.bms_role,'CONFIGURE_FLOAT_STABLE_POLICY','SUCCESS'
+				    FROM bms.account a CROSS JOIN event WHERE a.id=? AND a.enabled RETURNING id
+				)
+				INSERT INTO bms.calibration_action (action_id,event_id,step_id,event_action_order,
+				    resulting_event_version,scope_order,scope_kind,effect_kind,
+				    before_policy_float_stable_minutes,after_policy_float_stable_minutes,
+				    before_policy_float_tolerance_string_v,after_policy_float_tolerance_string_v,
+				    before_policy_float_min_a,after_policy_float_min_a,before_policy_float_max_a,after_policy_float_max_a)
+				SELECT a.id,e.id,?,(SELECT COALESCE(max(event_action_order),-1)+1 FROM bms.calibration_action
+				    WHERE event_id=e.id),e.event_version,0,'STEP','POLICY',p.float_stable_minutes,e.float_stable_minutes,
+				    p.float_tolerance_string_v,e.float_tolerance_string_v,p.float_current_min_a,e.float_current_min_a,
+				    p.float_current_max_a,e.float_current_max_a
+				FROM audit a CROSS JOIN event e JOIN prior p ON p.id=e.id
+				""")) {
+			q.setLong(1, command.calibrationEventId());
+			q.setInt(2, next.floatStableDurationMinutes());
+			q.setDouble(3, next.floatVoltageToleranceV());
+			q.setDouble(4, next.floatCurrentMinA());
+			q.setDouble(5, next.floatCurrentMaxA());
+			q.setObject(6, actor.id());
+			q.setLong(7, stage.id());
+			if (q.executeUpdate() != 1) throw new SQLException("Unable to save R3 Float policy");
+		}
+		return readR3Detail(c, command.calibrationEventId());
+	}
+
 	/** Changes only the current active Float process and restarts its stable window. */
 	public EventDetail configureActiveFloatCurrentRange(ConfigureActiveFloatCurrentRangeCommand command,
 			AuthenticatedPrincipal actor) throws SQLException {
 		try (var connection = this.database.getConnection()) {
 			return transaction(connection, c -> {
+				if (this.database.usesR3Schema()) {
+					return updateR3ActivePolicy(c, command.calibrationEventId(), command.calibrationStageId(),
+							command.calibrationProcessId(), command.processAttemptNumber(), command.expectedEventVersion(),
+							command.floatCurrentMinA(), command.floatCurrentMaxA(), null, requirePolicyReason(command.reason()), actor);
+				}
 				var detail = loadDetail(c, command.calibrationEventId(), true);
 				CalibrationCommandValidator.requireVersion(detail, command.expectedEventVersion());
 				var stage = requireCurrentStage(detail, command.calibrationStageId());
@@ -2053,6 +2198,11 @@ public class CalibrationEventStore {
 		}
 		try (var connection = this.database.getConnection()) {
 			return transaction(connection, c -> {
+				if (this.database.usesR3Schema()) {
+					return updateR3ActivePolicy(c, command.calibrationEventId(), command.calibrationStageId(),
+							command.calibrationProcessId(), command.processAttemptNumber(), command.expectedEventVersion(),
+							null, null, command.vocCurrentDeadbandA(), requirePolicyReason(command.reason()), actor);
+				}
 				var detail = loadDetail(c, command.calibrationEventId(), true);
 				CalibrationCommandValidator.requireVersion(detail, command.expectedEventVersion());
 				var stage = requireCurrentStage(detail, command.calibrationStageId());
@@ -2068,6 +2218,76 @@ public class CalibrationEventStore {
 						"UPDATE_ACTIVE_VOC_POLICY", false);
 			});
 		}
+	}
+
+	private static EventDetail updateR3ActivePolicy(Connection c, long eventId, long stageId, long processId,
+			int attempt, long version, Double floatMin, Double floatMax, Double vocDeadband, String reason,
+			AuthenticatedPrincipal actor) throws SQLException {
+		boolean floatPolicy = vocDeadband == null;
+		try (var lock = c.prepareStatement("SELECT id FROM bms.calibration_event WHERE id=? FOR UPDATE")) {
+			lock.setLong(1, eventId);
+			try (var row = lock.executeQuery()) {
+				if (!row.next()) throw new IllegalArgumentException("Calibration event was not found");
+			}
+		}
+		var detail = readR3Detail(c, eventId);
+		CalibrationCommandValidator.requireVersion(detail, version);
+		var stage = requireCurrentStage(detail, stageId);
+		requireActivePolicyProcess(detail, stage, processId, attempt, floatPolicy
+				? Set.of("FLOAT_SETTLEMENT_TO_VFLOAT", "RECOVERY_FLOAT_STABILIZATION") : Set.of("VOC_BASELINE_CAPTURE"));
+		var config = detail.configuration();
+		if (floatPolicy) config.withFloatStablePolicy(config.floatStableDurationMinutes(),
+				config.floatVoltageToleranceV(), floatMin, floatMax);
+		try (var q = c.prepareStatement("""
+				WITH prior AS (
+				    SELECT r.* FROM bms.calibration_step p JOIN bms.calibration_run r ON r.id=p.current_run_id
+				    WHERE p.id=? AND r.state='ACTIVE' AND r.attempt_number=? FOR UPDATE OF r
+				), updated AS (
+				    UPDATE bms.calibration_run r SET policy_epoch=COALESCE(p.policy_epoch,1)+1,
+				        execution_epoch=r.execution_epoch+1,
+				        policy_float_min_a=COALESCE(?,p.policy_float_min_a),
+				        policy_float_max_a=COALESCE(?,p.policy_float_max_a),
+				        policy_voc_deadband_a=COALESCE(?,p.policy_voc_deadband_a)
+				    FROM prior p WHERE r.id=p.id RETURNING r.*
+				), reset AS (
+				    UPDATE bms.calibration_runtime rt SET float_stable_since=NULL,float_stable_duration_ms=0,
+				        float_sample_count=0,float_max_float_current_a=0,float_invalid_window=false,
+				        float_result='DATA_INVALID',recommendation='CONTINUE',execution_epoch=u.execution_epoch
+				    FROM updated u WHERE rt.run_id=u.id AND ?
+				), event AS (
+				    UPDATE bms.calibration_event SET event_version=event_version+1
+				    WHERE id=? AND EXISTS (SELECT 1 FROM updated) RETURNING id,event_version
+				), audit AS (
+				    INSERT INTO bms.audit_action (recorded_at,actor_kind,actor_account_id,actor_name_at_action,
+				        actor_role_at_action,command_code,outcome,reason)
+				    SELECT now(),'ACCOUNT',a.id,a.display_name,a.bms_role,?,'SUCCESS',?
+				    FROM bms.account a CROSS JOIN event WHERE a.id=? AND a.enabled RETURNING id
+				)
+				INSERT INTO bms.calibration_action (action_id,event_id,step_id,run_id,event_action_order,
+				    resulting_event_version,scope_order,scope_kind,effect_kind,epoch_before,epoch_after,reset_window,
+				    before_policy_float_min_a,after_policy_float_min_a,before_policy_float_max_a,after_policy_float_max_a,
+				    before_policy_voc_deadband_a,after_policy_voc_deadband_a)
+				SELECT a.id,e.id,u.step_id,u.id,(SELECT COALESCE(max(event_action_order),-1)+1
+				    FROM bms.calibration_action WHERE event_id=e.id),e.event_version,0,'RUN','POLICY',
+				    COALESCE(p.policy_epoch,1),u.policy_epoch,?,
+				    p.policy_float_min_a,u.policy_float_min_a,p.policy_float_max_a,u.policy_float_max_a,
+				    p.policy_voc_deadband_a,u.policy_voc_deadband_a
+				FROM audit a CROSS JOIN event e CROSS JOIN updated u JOIN prior p ON p.id=u.id
+				""")) {
+			q.setLong(1, processId);
+			q.setInt(2, attempt);
+			q.setObject(3, floatMin);
+			q.setObject(4, floatMax);
+			q.setObject(5, vocDeadband);
+			q.setBoolean(6, floatPolicy);
+			q.setLong(7, eventId);
+			q.setString(8, floatPolicy ? "UPDATE_ACTIVE_FLOAT_POLICY" : "UPDATE_ACTIVE_VOC_POLICY");
+			q.setString(9, reason);
+			q.setObject(10, actor.id());
+			q.setBoolean(11, floatPolicy);
+			if (q.executeUpdate() != 1) throw new SQLException("Unable to save the active R3 policy");
+		}
+		return readR3Detail(c, eventId);
 	}
 
 	private static Process requireActivePolicyProcess(EventDetail detail, Stage stage, long processId,
@@ -3625,12 +3845,15 @@ public class CalibrationEventStore {
 				"""); var rows = q.executeQuery()) {
 			while (rows.next()) {
 				var detail = readR3Detail(connection, rows.getLong(1));
-				var config = detail.configuration();
+				long processId = rows.getLong(3);
+				var process = detail.processes().stream().filter(p -> p.id() == processId).findFirst().orElseThrow();
+				var settings = process.configuration().getAsJsonObject();
+				var config = detail.configuration().withSafetyFloorVoltagePerCell(settings.get("safetyFloorVoltagePerCell").getAsDouble());
 				var checkpoint = R3DischargeCheckpoint.load(connection, rows.getLong(4), config.capacityReferenceAh());
 				result.add(new WorkerEvent(detail.event().id(), rows.getLong(2), detail.event().stringId(),
 						config.stringKey(), config, rows.getInt(6), CalibrationStageType.DISCHARGE, StageState.ACTIVE,
 						null, null, null, null, rows.getLong(3), rows.getInt(5), "CONTROLLED_DISCHARGE",
-						ProcessState.ACTIVE, "PERIODIC", new JsonObject(), GSON.toJsonTree(checkpoint)));
+						ProcessState.ACTIVE, "PERIODIC", settings, GSON.toJsonTree(checkpoint)));
 			}
 		}
 		return result;
