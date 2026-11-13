@@ -26,9 +26,13 @@ import io.openems.edge.bms.service.alarms.implement.AlarmLifecyclePolicy;
 import io.openems.edge.bms.service.auth.implement.platform.PlatformAuthenticationServiceImpl;
 import io.openems.edge.bms.service.auth.model.PlatformRole;
 import io.openems.edge.bms.service.calibration.implement.CalibrationTestFixtures;
+import io.openems.edge.bms.service.calibration.implement.CalibrationActionPolicy;
+import io.openems.edge.bms.service.calibration.model.CalibrationEventModels.ExecuteActionCommand;
+import io.openems.edge.bms.service.calibration.model.CalibrationEventModels.ActionCode;
 import io.openems.edge.bms.service.calibration.implement.persistence.CalibrationEventStore;
 import io.openems.edge.bms.service.calibration.model.CalibrationEventModels.CreateCommand;
 import io.openems.edge.bms.service.calibration.model.CalibrationEventModels.EventStatus;
+import io.openems.edge.bms.service.calibration.model.CalibrationEventModels.ManualEvidenceCommand;
 import io.openems.edge.bms.service.discharge.model.DischargeCurrentDirection;
 import io.openems.edge.bms.service.monitoring.contracts.MonitoringAlarmService.AlarmFilter;
 import io.openems.edge.bms.service.history.contracts.Section14HistoryService.Filter;
@@ -309,6 +313,40 @@ public class R3StringRepositoryPostgresTest {
 		assertEquals(config, events.get(draft.event().id()).configuration());
 		assertEquals(principal.id(), events.get(draft.event().id()).event().createdBy());
 		assertTrue(events.list(initial.id()).stream().anyMatch(event -> event.id() == draft.event().id()));
+		assertThrows(IllegalArgumentException.class, () -> events.start(draft.event().id(), 1, principal));
+		assertEquals(EventStatus.DRAFT, events.get(draft.event().id()).event().status());
+		store.synchronize(definition(560));
+		var active = events.start(draft.event().id(), 1, principal);
+		assertEquals(EventStatus.ACTIVE, active.event().status());
+		assertEquals(2, active.event().eventVersion());
+		assertEquals(24, active.configuration().cellCount());
+		assertEquals(active.stages().getFirst().id(), active.event().currentStageId().longValue());
+		assertEquals(active.event(), events.get(active.event().id()).event());
+		assertThrows(RuntimeException.class, () -> events.start(active.event().id(), 1, principal));
+
+
+		var code = "BATTERY_CHARGER_CONNECTIONS_CHECKED";
+		var evidence = events.appendEvidence(new ManualEvidenceCommand(active.event().id(),
+				active.event().currentStageId(), active.event().eventVersion(), code, "PASS", null, null,
+				null, null, null, null, null, "Checked", null), principal);
+		assertFalse(evidence.missingEvidence().contains(code));
+		assertEquals(3, evidence.event().eventVersion());
+
+		var initialStage = evidence.event().currentStageId();
+		assertThrows(IllegalArgumentException.class, () -> events.executeAction(
+				new ExecuteActionCommand(active.event().id(), initialStage, ActionCode.COMPLETE_STAGE, 3, null, List.of()),
+				principal, CalibrationActionPolicy::derive));
+		for (var item : List.of("LOAD_MCB_OPEN_CONFIRMED", "SAFETY_VISUAL_INSPECTION_CONFIRMED",
+				"OPEN_CIRCUIT_VOLTAGE_REVIEWED")) {
+			evidence = events.appendEvidence(new ManualEvidenceCommand(active.event().id(), initialStage,
+					evidence.event().eventVersion(), item, "PASS", null, null, null, null, null, null,
+					null, "Checked", null), principal);
+		}
+		var charged = events.executeAction(new ExecuteActionCommand(active.event().id(), initialStage,
+				ActionCode.COMPLETE_STAGE, evidence.event().eventVersion(), null, List.of()),
+				principal, CalibrationActionPolicy::derive);
+		assertEquals("INITIAL_CHARGE", charged.stages().get(1).type().name());
+		assertEquals(charged.stages().get(1).id(), charged.event().currentStageId().longValue());
 
 		assertTrue(auth.logout(login.token()));
 		assertTrue(auth.authenticateToken(login.token()).isEmpty());

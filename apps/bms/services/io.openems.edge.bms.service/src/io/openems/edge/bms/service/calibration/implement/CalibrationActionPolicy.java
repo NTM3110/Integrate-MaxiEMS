@@ -15,12 +15,12 @@ import io.openems.edge.bms.service.calibration.model.CalibrationEventModels.Even
 import io.openems.edge.bms.service.calibration.model.CalibrationEventModels.StageState;
 
 /** Pure authoritative action derivation shared by service and focused tests. */
-final class CalibrationActionPolicy {
+public final class CalibrationActionPolicy {
 
 	private CalibrationActionPolicy() {
 	}
 
-	static List<AllowedAction> derive(EventDetail detail) {
+	public static List<AllowedAction> derive(EventDetail detail) {
 		if (detail.event().currentStageId() == null || detail.event().closedAt() != null) return List.of();
 		var stage = detail.stages().stream().filter(value -> value.id() == detail.event().currentStageId()).findFirst()
 				.orElseThrow(() -> new IllegalStateException("Current calibration stage is missing"));
