@@ -973,10 +973,12 @@ public class CalibrationEventStore {
 				.filter(item -> item.id() == command.calibrationProcessId() && item.calibrationStageId() == stage.id())
 				.findFirst().orElseThrow(() -> new IllegalArgumentException("Calibration process was not found"));
 		boolean boost = process.type().equals("BOOST_CHARGE_TO_VBOOST");
-		if (detail.event().status() != EventStatus.ACTIVE || stage.type() != CalibrationStageType.INITIAL_CHARGE
-				|| stage.state() != StageState.ACTIVE || process.state() != ProcessState.ACTIVE
-				|| !(boost || process.type().equals("FLOAT_SETTLEMENT_TO_VFLOAT"))) {
-			throw new IllegalArgumentException("Only an active Initial Charge process can be confirmed");
+		if (detail.event().status() != EventStatus.ACTIVE || stage.state() != StageState.ACTIVE || process.state() != ProcessState.ACTIVE
+				|| !(stage.type() == CalibrationStageType.INITIAL_CHARGE
+						&& (boost || process.type().equals("FLOAT_SETTLEMENT_TO_VFLOAT"))
+						|| stage.type() == CalibrationStageType.PRE_DISCHARGE_FLOAT
+								&& process.type().equals("COOL_DOWN_TO_AMBIENT"))) {
+			throw new IllegalArgumentException("Only an active charge or cooldown process can be confirmed");
 		}
 		var config = detail.configuration();
 		var expected = new WorkerEvent(detail.event().id(), stage.id(), detail.event().stringId(),
@@ -1971,7 +1973,10 @@ public class CalibrationEventStore {
 				|| !(stage.type() == CalibrationStageType.PREREQUISITES
 						|| stage.type() == CalibrationStageType.INITIAL_CHARGE
 								&& Set.of("CHARGE_SETPOINTS_REVIEWED", "BOOST_TARGET_REVIEWED", "FLOAT_MODE_REVIEWED")
-										.contains(command.evidenceType()))) {
+										.contains(command.evidenceType())
+						|| stage.type() == CalibrationStageType.PRE_DISCHARGE_FLOAT
+								&& Set.of("CHARGER_MCB_OPEN_FOR_COOLDOWN", "AMBIENT_TEMPERATURE_REVIEWED",
+										"COOLDOWN_SAFETY_VALVES_REVIEWED").contains(command.evidenceType()))) {
 			throw new IllegalArgumentException("R3 evidence is unavailable for this stage and evidence type");
 		}
 		CalibrationManualEvidencePolicy.validate(stage.type(), command);
@@ -2306,7 +2311,8 @@ public class CalibrationEventStore {
 		var detail = readR3Detail(connection, command.calibrationEventId());
 		CalibrationCommandValidator.requireVersion(detail, command.expectedEventVersion());
 		var current = requireCurrentStage(detail, command.calibrationStageId());
-		if (detail.event().status() != EventStatus.ACTIVE || !Set.of(CalibrationStageType.PREREQUISITES, CalibrationStageType.INITIAL_CHARGE).contains(current.type())
+		if (detail.event().status() != EventStatus.ACTIVE || !Set.of(CalibrationStageType.PREREQUISITES, CalibrationStageType.INITIAL_CHARGE,
+						CalibrationStageType.PRE_DISCHARGE_FLOAT).contains(current.type())
 				|| command.actionCode() != ActionCode.COMPLETE_STAGE) {
 			throw new IllegalArgumentException("R3 action is unavailable for this stage");
 		}
