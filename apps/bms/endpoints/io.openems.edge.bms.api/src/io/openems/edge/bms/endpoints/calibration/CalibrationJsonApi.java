@@ -254,6 +254,19 @@ public class CalibrationJsonApi implements JsonApi {
 					|| safetyFloorVoltagePerCell != null) {
 				throw new IllegalArgumentException("Inspection events must omit discharge plan fields");
 			}
+		} else if (eventType == CalibrationEventType.SIX_MONTH_INSPECTION) {
+			if ((dischargeMethod != null && dischargeMethod != DischargeMethod.PERIODIC)
+					|| (endpointMode != null && endpointMode != DischargeEndpointMode.PARTIAL_DOD)) {
+				throw new IllegalArgumentException("Six Month Inspection requires PERIODIC and PARTIAL_DOD");
+			}
+			if (targetDod == null || !Double.isFinite(targetDod) || targetDod < 35 || targetDod > 65) {
+				throw new IllegalArgumentException("Partial target DOD must be between 35 and 65 percent");
+			}
+			if (chargeCurrentLimitA != null || safetyFloorVoltagePerCell != null) {
+				throw new IllegalArgumentException("Charge current and safety floor overrides apply only to Initial Baseline");
+			}
+			dischargeMethod = DischargeMethod.PERIODIC;
+			endpointMode = DischargeEndpointMode.PARTIAL_DOD;
 		} else {
 			if (dischargeMethod == null) throw new IllegalArgumentException("Missing dischargeMethod");
 			if (endpointMode == null) throw new IllegalArgumentException("Missing dischargeEndpointMode");
@@ -391,6 +404,7 @@ public class CalibrationJsonApi implements JsonApi {
 	static JsonObject detail(EventDetail value) {
 		var json = summary(value.event());
 		json.add("configuration", configuration(value.configuration()));
+		add(json, "referenceCalibrationEventId", value.referenceCalibrationEventId());
 		json.add("blockers", strings(value.blockers()));
 		json.add("missingEvidence", strings(value.missingEvidence()));
 		var stages = new JsonArray();

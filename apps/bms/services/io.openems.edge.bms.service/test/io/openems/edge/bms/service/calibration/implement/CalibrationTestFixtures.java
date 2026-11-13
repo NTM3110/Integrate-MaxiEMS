@@ -25,6 +25,15 @@ public final class CalibrationTestFixtures {
 				DischargeEndpointMode.FULL_CUTOFF, null);
 	}
 
+	public static CalibrationEventConfiguration monthly(DischargeCurrentDirection direction) {
+		return configuration(CalibrationEventType.MONTHLY_INSPECTION, direction, null, null, null);
+	}
+
+	public static CalibrationEventConfiguration sixMonth(DischargeCurrentDirection direction, double targetDod) {
+		return configuration(CalibrationEventType.SIX_MONTH_INSPECTION, direction, DischargeMethod.PERIODIC,
+				DischargeEndpointMode.PARTIAL_DOD, targetDod);
+	}
+
 	public static CalibrationEventConfiguration periodic(DischargeCurrentDirection direction, Double targetDod) {
 		return configuration(CalibrationEventType.PERIODIC_DISCHARGE, direction, DischargeMethod.PERIODIC,
 				targetDod == null ? DischargeEndpointMode.FULL_CUTOFF : DischargeEndpointMode.PARTIAL_DOD, targetDod);

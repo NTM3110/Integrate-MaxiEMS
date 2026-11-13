@@ -138,19 +138,32 @@ public record CalibrationEventConfiguration(CalibrationEventType eventType, Stri
 				throw new IllegalArgumentException("Periodic Discharge dischargeMethod must be PERIODIC");
 			}
 			if (dischargeEndpointMode == DischargeEndpointMode.PARTIAL_DOD) {
-				if (targetDodPercent == null || !Double.isFinite(targetDodPercent) || targetDodPercent < 35.0
-						|| targetDodPercent > 65.0) {
-					throw new IllegalArgumentException("Partial target DOD must be between 35 and 65 percent");
-				}
+				requirePartialTarget(targetDodPercent);
 			} else if (targetDodPercent != null) {
 				throw new IllegalArgumentException("FULL_CUTOFF must not define target DOD");
 			}
 		}
-		case MONTHLY_INSPECTION, SIX_MONTH_INSPECTION -> {
+		case SIX_MONTH_INSPECTION -> {
+			// Historical six-month inspection records had no discharge plan.
+			if (dischargeMethod != null || dischargeEndpointMode != null || targetDodPercent != null) {
+				if (dischargeMethod != DischargeMethod.PERIODIC || dischargeEndpointMode != DischargeEndpointMode.PARTIAL_DOD) {
+					throw new IllegalArgumentException("Six Month Inspection requires PERIODIC and PARTIAL_DOD");
+				}
+				requirePartialTarget(targetDodPercent);
+			}
+		}
+		case MONTHLY_INSPECTION -> {
 			if (dischargeMethod != null || dischargeEndpointMode != null || targetDodPercent != null) {
 				throw new IllegalArgumentException("Inspection events must not define a discharge plan");
 			}
 		}
+		}
+	}
+
+	private static void requirePartialTarget(Double targetDodPercent) {
+		if (targetDodPercent == null || !Double.isFinite(targetDodPercent) || targetDodPercent < 35.0
+				|| targetDodPercent > 65.0) {
+			throw new IllegalArgumentException("Partial target DOD must be between 35 and 65 percent");
 		}
 	}
 

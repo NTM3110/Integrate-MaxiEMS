@@ -74,10 +74,6 @@ public class CalibrationEventService implements CalibrationEventOperations {
 	protected EventDetail createFromSynchronizedString(CreateCommand command) throws SQLException {
 		if (command.stringId() == null) throw new IllegalArgumentException("stringId is required");
 		if (command.configuration() == null) throw new IllegalArgumentException("configuration is required");
-		if (command.configuration().eventType() == CalibrationEventType.PERIODIC_DISCHARGE
-				&& command.referenceCalibrationEventId() == null) {
-			throw new IllegalArgumentException("Periodic Discharge requires an approved Initial Baseline reference");
-		}
 		var definition = this.strings.persistentDefinitions().stream()
 				.filter(value -> value.stringKey().equals(command.configuration().stringKey())).findFirst()
 				.orElseThrow(() -> new IllegalArgumentException("Configuration must use an established string"));

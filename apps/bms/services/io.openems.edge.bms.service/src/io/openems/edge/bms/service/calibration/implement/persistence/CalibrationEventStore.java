@@ -125,9 +125,13 @@ public class CalibrationEventStore {
 				if (this.database.usesR3Schema()) {
 					return createR3Draft(c, command);
 				}
+				if (command.configuration().eventType() == CalibrationEventType.PERIODIC_DISCHARGE
+						&& command.referenceCalibrationEventId() == null) {
+					throw new IllegalArgumentException("Periodic Discharge requires an approved Initial Baseline reference");
+				}
 				var referenceBaselineAh = validateReference(c, command.stringId(),
 						command.referenceCalibrationEventId());
-				var configuration = withReference(command.configuration(), referenceBaselineAh);
+				var configuration = withReference(command.configuration(), command.configuration().eventType(), referenceBaselineAh);
 				long eventId;
 				try (var insert = c.prepareStatement("""
 					INSERT INTO bms.calibration_event
@@ -153,31 +157,49 @@ public class CalibrationEventStore {
 
 	private static EventDetail createR3Draft(Connection connection, CreateCommand command) throws SQLException {
 		var config = command.configuration();
-		if (config.eventType() != CalibrationEventType.INITIAL_BASELINE || command.referenceCalibrationEventId() != null) {
-			throw new IllegalArgumentException("R3 draft creation currently supports Initial Baseline");
+		var type = config.eventType() == CalibrationEventType.PERIODIC_DISCHARGE
+				? CalibrationEventType.SIX_MONTH_INSPECTION : config.eventType();
+		lockR3ConfiguredString(connection, command.stringId());
+		var current = currentStringVersion(connection, command.stringId(), true);
+		if (current == null) throw new IllegalArgumentException("The battery string has no current configuration");
+		config = applyStringVersion(config, current);
+		FrozenBaseline baseline = null;
+		if (type == CalibrationEventType.SIX_MONTH_INSPECTION) {
+			if (config.dischargeEndpointMode() != DischargeEndpointMode.PARTIAL_DOD) {
+				throw new IllegalArgumentException("Six Month Inspection requires PARTIAL_DOD with a target of 35 to 65 percent");
+			}
+			baseline = activeR3Baseline(connection, command.stringId(), config.cellCount());
+			if (command.referenceCalibrationEventId() != null
+					&& command.referenceCalibrationEventId().longValue() != baseline.eventId()) {
+				throw new IllegalArgumentException("Six Month Inspection must use the string's active capacity baseline");
+			}
+			config = withReference(config, type, baseline.capacityAh());
+		} else if (command.referenceCalibrationEventId() != null) {
+			throw new IllegalArgumentException("A reference baseline applies only to Six Month Inspection");
 		}
 		long id;
-		Instant createdAt;
 		try (var insert = connection.prepareStatement("""
 				INSERT INTO bms.calibration_event (
 				    string_id,event_type,status,event_version,measurement_revision,created_at,string_key_at_create,
-				    cell_count,rated_capacity_ah,capacity_reference_ah,reference_baseline_ah,cutoff_cell_v,float_cell_v,boost_cell_v,
+				    frozen_reference_run_id,cell_count,rated_capacity_ah,capacity_reference_ah,reference_baseline_ah,cutoff_cell_v,float_cell_v,boost_cell_v,
 				    float_temp_coefficient_mv,boost_temp_coefficient_mv,float_tolerance_per_cell_v,
 				    boost_tolerance_per_cell_v,current_direction,mapping_version,deadband_a,initial_float_limit_a,
 				    periodic_float_limit_a,float_overcurrent_reference_a,charge_current_limit_a,sample_interval_s,
 				    freshness_s,discharge_method,endpoint_mode,target_dod_pct,voltage_floor_policy,float_stable_minutes,
 				    float_tolerance_string_v,float_current_min_a,float_current_max_a,safety_floor_cell_v)
-				VALUES (?,?,'DRAFT',1,0,now(),?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-				RETURNING id,created_at
+				VALUES (?,?,'DRAFT',1,0,now(),?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+				RETURNING id
 				""")) {
-			Object[] values = { command.stringId(), config.eventType().name(), config.stringKey(), config.cellCount(),
+			Object[] values = { command.stringId(), config.eventType().name(), config.stringKey(),
+					baseline == null ? null : baseline.runId(), config.cellCount(),
 					config.ratedCapacityAh(), config.capacityReferenceAh(), config.referenceBaselineAh(), config.cutoffVoltagePerCell(),
 					config.floatVoltagePerCell(), config.boostVoltagePerCell(), config.floatTemperatureCoefficientMvPerCellC(),
 					config.boostTemperatureCoefficientMvPerCellC(), config.floatVoltageTolerancePerCellV(),
 					config.boostVoltageTolerancePerCellV(), config.currentDirection().name(), config.mappingVersion(),
 					config.currentDeadbandA(), config.initialFloatCurrentLimitA(), config.periodicFloatCurrentLimitA(),
 					config.floatOvercurrentReferenceA(), config.chargeCurrentLimitA(), config.sampleIntervalSeconds(),
-					config.snapshotFreshnessSeconds(), config.dischargeMethod().name(), config.dischargeEndpointMode().name(),
+					config.snapshotFreshnessSeconds(), config.dischargeMethod() == null ? null : config.dischargeMethod().name(),
+					config.dischargeEndpointMode() == null ? null : config.dischargeEndpointMode().name(),
 					config.targetDodPercent(), config.dischargeVoltageFloorPolicy(), config.floatStableDurationMinutes(),
 					config.floatVoltageToleranceV(), config.floatCurrentMinA(), config.floatCurrentMaxA(),
 					config.safetyFloorVoltagePerCell() };
@@ -185,7 +207,6 @@ public class CalibrationEventStore {
 			try (var row = insert.executeQuery()) {
 				row.next();
 				id = row.getLong(1);
-				createdAt = row.getTimestamp(2).toInstant();
 			}
 		}
 		var actor = command.actor();
@@ -204,10 +225,45 @@ public class CalibrationEventStore {
 			audit.setLong(2, id);
 			if (audit.executeUpdate() != 1) throw new SQLException("Unable to record R3 draft creator");
 		}
-		var summary = new EventSummary(id, command.stringId(), config.eventType(), EventStatus.DRAFT, null, 1, 0,
-				actor.id(), actor.name(), createdAt, null, null, null, null);
-		return new EventDetail(summary, config, null, List.of(), initialMissingEvidence(config.eventType()), List.of(),
-				List.of(), List.of());
+		return readR3Detail(connection, id);
+	}
+
+	private static void lockR3ConfiguredString(Connection connection, UUID stringId) throws SQLException {
+		try (var lock = connection.prepareStatement("SELECT id FROM bms.battery_string WHERE id=? AND config_present FOR UPDATE")) {
+			lock.setObject(1, stringId);
+			try (var row = lock.executeQuery()) {
+				if (!row.next()) throw new IllegalArgumentException("Battery string does not exist");
+			}
+		}
+	}
+
+	private record FrozenBaseline(long runId, long eventId, double capacityAh) { }
+
+	private static FrozenBaseline activeR3Baseline(Connection connection, UUID stringId, int cellCount)
+			throws SQLException {
+		try (var query = connection.prepareStatement("""
+				SELECT r.id,e.id,rt.endpoint_corrected_ah
+				FROM bms.battery_string b
+				JOIN bms.calibration_run r ON r.id=b.active_baseline_run_id
+				JOIN bms.calibration_runtime rt ON rt.run_id=r.id
+				JOIN bms.calibration_step process ON process.id=r.step_id AND process.step_type='CONTROLLED_DISCHARGE'
+				JOIN bms.calibration_step stage ON stage.id=process.parent_stage_id AND stage.step_type='DISCHARGE'
+				JOIN bms.calibration_event e ON e.id=stage.event_id AND e.string_id=b.id
+				WHERE b.id=? AND e.cell_count=? AND e.event_type='INITIAL_BASELINE'
+				    AND e.status='COMPLETED' AND e.endpoint_mode='FULL_CUTOFF'
+				    AND r.state='COMPLETED' AND r.approved_at IS NOT NULL AND r.result_published_at IS NOT NULL
+				    AND r.result_integrity_status='VALID' AND rt.endpoint_endpoint_type='CUTOFF'
+				    AND rt.endpoint_corrected_ah>0 AND rt.safety_frozen_used_ah IS NULL
+				""")) {
+			query.setObject(1, stringId);
+			query.setInt(2, cellCount);
+			try (var row = query.executeQuery()) {
+				if (!row.next()) {
+					throw new IllegalArgumentException("Select an approved capacity baseline for this battery string before creating a Six Month Inspection");
+				}
+				return new FrozenBaseline(row.getLong(1), row.getLong(2), row.getDouble(3));
+			}
+		}
 	}
 
 	public List<EventSummary> list(UUID stringId) throws SQLException {
@@ -251,10 +307,15 @@ public class CalibrationEventStore {
 
 	static EventDetail readR3Detail(Connection connection, long id) throws SQLException {
 		try (var query = connection.prepareStatement("""
-				SELECT e.*,r.step_id AS current_step_id,created.actor_account_id,created.actor_name_at_action,
+				SELECT e.*,r.step_id AS current_step_id,reference_stage.event_id AS reference_event_id,
+				    reference_event.cell_count AS reference_cell_count,created.actor_account_id,created.actor_name_at_action,
 				    approved.recorded_at AS approved_at,approved.actor_account_id AS approved_id,approved.actor_name_at_action AS approved_name
 				FROM bms.calibration_event e
 				LEFT JOIN bms.calibration_run r ON r.id=e.current_stage_run_id
+				LEFT JOIN bms.calibration_run reference_run ON reference_run.id=e.frozen_reference_run_id
+				LEFT JOIN bms.calibration_step reference_process ON reference_process.id=reference_run.step_id
+				LEFT JOIN bms.calibration_step reference_stage ON reference_stage.id=reference_process.parent_stage_id
+				LEFT JOIN bms.calibration_event reference_event ON reference_event.id=reference_stage.event_id
 				LEFT JOIN LATERAL (
 				    SELECT a.actor_account_id,a.actor_name_at_action FROM bms.calibration_action c
 				    JOIN bms.audit_action a ON a.id=c.action_id
@@ -273,9 +334,9 @@ public class CalibrationEventStore {
 				if (!row.next()) throw new IllegalArgumentException("Calibration event was not found");
 				var type = CalibrationEventType.valueOf(row.getString("event_type"));
 				var state = EventStatus.valueOf(row.getString("status"));
-				if (type != CalibrationEventType.INITIAL_BASELINE) {
-					throw new IllegalArgumentException("R3 detail currently supports Initial Baseline");
-				}
+				var method = row.getString("discharge_method");
+				var endpoint = row.getString("endpoint_mode");
+				var referenceEvent = row.getObject("reference_event_id", Long.class);
 				var config = new CalibrationEventConfiguration(type, row.getString("string_key_at_create"),
 						row.getInt("cell_count"), row.getDouble("rated_capacity_ah"), row.getDouble("capacity_reference_ah"),
 						number(row, row.findColumn("reference_baseline_ah")), row.getDouble("cutoff_cell_v"),
@@ -283,8 +344,8 @@ public class CalibrationEventStore {
 						DischargeCurrentDirection.parse(row.getString("current_direction")), row.getLong("mapping_version"),
 						row.getDouble("float_temp_coefficient_mv"), row.getDouble("boost_temp_coefficient_mv"),
 						row.getDouble("deadband_a"), row.getInt("sample_interval_s"), row.getInt("freshness_s"),
-						DischargeMethod.valueOf(row.getString("discharge_method")),
-						DischargeEndpointMode.valueOf(row.getString("endpoint_mode")),
+						method == null ? null : DischargeMethod.valueOf(method),
+						endpoint == null ? null : DischargeEndpointMode.valueOf(endpoint),
 						number(row, row.findColumn("target_dod_pct")), row.getDouble("initial_float_limit_a"),
 						row.getDouble("periodic_float_limit_a"), row.getDouble("float_overcurrent_reference_a"),
 						row.getString("voltage_floor_policy"), row.getInt("float_stable_minutes"),
@@ -309,12 +370,16 @@ public class CalibrationEventStore {
 						} catch (IllegalArgumentException invalid) {
 							blockers = List.of("STRING_CONFIGURATION_INVALID");
 						}
+						if (referenceEvent != null && version.cells() != row.getInt("reference_cell_count")) {
+							blockers = List.of("REFERENCE_BASELINE_CELL_COUNT_MISMATCH");
+						}
 					}
 				}
 				var stages = new ArrayList<Stage>();
 				var processes = new ArrayList<Process>();
 				readR3Steps(connection, id, config, stages, processes);
-				var missing = new ArrayList<>(initialMissingEvidence(type));
+				var missing = new ArrayList<>(initialMissingEvidence(type == CalibrationEventType.SIX_MONTH_INSPECTION
+						? CalibrationEventType.PERIODIC_DISCHARGE : type));
 				try (var evidence = connection.prepareStatement("""
 						SELECT d.manual_evidence_type FROM bms.calibration_detail d
 						JOIN bms.calibration_run run ON run.id=d.run_id
@@ -326,8 +391,9 @@ public class CalibrationEventStore {
 						while (accepted.next()) missing.remove(accepted.getString(1));
 					}
 				}
-				var curve = state == EventStatus.COMPLETED ? loadR3ReferenceCurve(connection, id, null, null) : null;
-				return new EventDetail(summary, config, null, blockers, missing, stages, processes, curve, List.of());
+				var curve = state == EventStatus.COMPLETED && type == CalibrationEventType.INITIAL_BASELINE
+						? loadR3ReferenceCurve(connection, id, null, null) : null;
+				return new EventDetail(summary, config, referenceEvent, blockers, missing, stages, processes, curve, List.of());
 			}
 		}
 	}
@@ -456,7 +522,12 @@ public class CalibrationEventStore {
 		var version = currentStringVersion(connection, draft.event().stringId(), true);
 		if (version == null) throw new IllegalArgumentException("The draft string is no longer configured.");
 		var config = applyStringVersion(draft.configuration(), version);
-		var stages = CalibrationProcessDefinition.stages(config.eventType());
+		if (draft.blockers().contains("REFERENCE_BASELINE_CELL_COUNT_MISMATCH")) {
+			throw new IllegalArgumentException("Current string cell count differs from the frozen capacity baseline");
+		}
+		var workflow = config.eventType() == CalibrationEventType.SIX_MONTH_INSPECTION
+				? CalibrationEventType.PERIODIC_DISCHARGE : config.eventType();
+		var stages = CalibrationProcessDefinition.stages(workflow);
 		long firstStep = 0;
 		for (int order = 0; order < stages.size(); order++) {
 			var type = stages.get(order);
@@ -2945,12 +3016,7 @@ public class CalibrationEventStore {
 		if (!this.database.usesR3Schema()) throw new UnsupportedOperationException("Baseline selection requires R3");
 		try (var connection = this.database.getConnection()) {
 			return transaction(connection, c -> {
-				try (var lock = c.prepareStatement("SELECT id FROM bms.battery_string WHERE id=? AND config_present FOR UPDATE")) {
-					lock.setObject(1, stringId);
-					try (var row = lock.executeQuery()) {
-						if (!row.next()) throw new IllegalArgumentException("Battery string does not exist");
-					}
-				}
+				lockR3ConfiguredString(c, stringId);
 				var detail = readR3Detail(c, eventId);
 				var curve = detail.referenceCurve();
 				if (!stringId.equals(detail.event().stringId()) || curve == null) {
@@ -5033,9 +5099,9 @@ public class CalibrationEventStore {
 	}
 
 	private static CalibrationEventConfiguration withReference(CalibrationEventConfiguration value,
-			Double referenceBaselineAh) {
+			CalibrationEventType type, Double referenceBaselineAh) {
 		if (referenceBaselineAh == null) return value;
-		return new CalibrationEventConfiguration(value.eventType(), value.stringKey(), value.cellCount(),
+		return new CalibrationEventConfiguration(type, value.stringKey(), value.cellCount(),
 				value.ratedCapacityAh(), referenceBaselineAh, referenceBaselineAh, value.cutoffVoltagePerCell(),
 				value.floatVoltagePerCell(), value.boostVoltagePerCell(), value.currentDirection(), value.mappingVersion(),
 				value.floatTemperatureCoefficientMvPerCellC(), value.boostTemperatureCoefficientMvPerCellC(),

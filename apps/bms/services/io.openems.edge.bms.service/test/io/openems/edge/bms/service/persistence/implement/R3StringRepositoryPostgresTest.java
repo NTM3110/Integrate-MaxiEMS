@@ -366,11 +366,14 @@ public class R3StringRepositoryPostgresTest {
 		var principal = auth.authenticateToken(login.token()).orElseThrow();
 
 		var config = CalibrationTestFixtures.initial(DischargeCurrentDirection.NEGATIVE);
+		var restored = store.synchronize(definition(550));
+		assertEquals(initial.id(), restored.id());
 		var draft = events.create(new CreateCommand(initial.id(), config, null, principal));
 		assertEquals(EventStatus.DRAFT, draft.event().status());
-		assertEquals(config, events.get(draft.event().id()).configuration());
+		assertEquals(draft.configuration(), events.get(draft.event().id()).configuration());
 		assertEquals(principal.id(), events.get(draft.event().id()).event().createdBy());
 		assertTrue(events.list(initial.id()).stream().anyMatch(event -> event.id() == draft.event().id()));
+		store.delete(restored);
 		assertThrows(IllegalArgumentException.class, () -> events.start(draft.event().id(), 1, principal));
 		assertEquals(EventStatus.DRAFT, events.get(draft.event().id()).event().status());
 		store.synchronize(definition(560, 120));
@@ -529,6 +532,8 @@ public class R3StringRepositoryPostgresTest {
 		assertTrue(events.curvePoints(1, curve.calibrationProcessId(), curve.processAttemptNumber(), 1, 2, 2)
 				.points().isEmpty());
 
+		assertThrows(IllegalArgumentException.class, () -> events.create(new CreateCommand(initial.id(),
+				CalibrationTestFixtures.sixMonth(DischargeCurrentDirection.NEGATIVE, 50), null, principal)));
 		var selected = events.selectR3Baseline(initial.id(), 1, principal);
 		assertTrue(selected.referenceCurve().activeBaseline());
 		assertTrue(events.selectR3Baseline(initial.id(), 1, principal).referenceCurve().activeBaseline());
@@ -553,6 +558,94 @@ public class R3StringRepositoryPostgresTest {
 		assertEquals("ABORT_EVENT", abortedHistory.transitions().getLast().action());
 		assertEquals("Sensor signals unavailable", abortedHistory.transitions().getLast().reason());
 		assertTrue(abortedHistory.evidence().stream().anyMatch(item -> code.equals(item.evidenceType())));
+
+		var sixMonthConfig = CalibrationTestFixtures.sixMonth(DischargeCurrentDirection.NEGATIVE, 50);
+		assertThrows(IllegalArgumentException.class,
+				() -> events.create(new CreateCommand(initial.id(), sixMonthConfig, 999L, principal)));
+		var sixMonth = events.create(new CreateCommand(initial.id(),
+				CalibrationTestFixtures.periodic(DischargeCurrentDirection.NEGATIVE, 50.0), null, principal));
+		assertEquals(EventStatus.DRAFT, sixMonth.event().status());
+		assertEquals("SIX_MONTH_INSPECTION", sixMonth.event().eventType().name());
+		assertEquals(Long.valueOf(1), sixMonth.referenceCalibrationEventId());
+		assertEquals(50, sixMonth.configuration().targetDodPercent(), 0);
+		assertEquals(5.2, sixMonth.configuration().capacityReferenceAh(), 1e-9);
+		assertEquals(sixMonth.referenceCalibrationEventId(), events.get(sixMonth.event().id()).referenceCalibrationEventId());
+		assertThrows(IllegalArgumentException.class, () -> events.create(new CreateCommand(initial.id(),
+				CalibrationTestFixtures.periodic(DischargeCurrentDirection.NEGATIVE, null), null, principal)));
+		store.synchronize(definition(570, 150));
+		assertEquals(150, events.get(sixMonth.event().id()).configuration().ratedCapacityAh(), 0);
+		long otherBaseline;
+		try (var connection = source.getConnection(); var sql = connection.prepareStatement("""
+				INSERT INTO bms.calibration_event (string_id,event_type,status,event_version,measurement_revision,
+				    created_at,closed_at,string_key_at_create,cell_count,rated_capacity_ah,capacity_reference_ah,
+				    cutoff_cell_v,float_cell_v,boost_cell_v,float_temp_coefficient_mv,boost_temp_coefficient_mv,
+				    current_direction,mapping_version,deadband_a,initial_float_limit_a,periodic_float_limit_a,
+				    float_overcurrent_reference_a,charge_current_limit_a,sample_interval_s,freshness_s,discharge_method,
+				    endpoint_mode,voltage_floor_policy,float_stable_minutes,float_tolerance_string_v,float_current_min_a,
+				    float_current_max_a,safety_floor_cell_v)
+				SELECT string_id,event_type,status,event_version,measurement_revision,now(),now(),string_key_at_create,
+				    cell_count,rated_capacity_ah,capacity_reference_ah,cutoff_cell_v,float_cell_v,boost_cell_v,
+				    float_temp_coefficient_mv,boost_temp_coefficient_mv,current_direction,mapping_version,deadband_a,
+				    initial_float_limit_a,periodic_float_limit_a,float_overcurrent_reference_a,charge_current_limit_a,
+				    sample_interval_s,freshness_s,discharge_method,endpoint_mode,voltage_floor_policy,float_stable_minutes,
+				    float_tolerance_string_v,float_current_min_a,float_current_max_a,safety_floor_cell_v
+				FROM bms.calibration_event WHERE id=1 RETURNING id
+				"""); var row = sql.executeQuery()) {
+			assertTrue(row.next());
+			otherBaseline = row.getLong(1);
+		}
+		try (var connection = source.getConnection(); var sql = connection.prepareStatement("""
+				WITH stage AS (
+				    INSERT INTO bms.calibration_step (step_kind,event_id,step_type,step_order)
+				    VALUES ('STAGE',?,'DISCHARGE',0) RETURNING id
+				), process AS (
+				    INSERT INTO bms.calibration_step (step_kind,parent_stage_id,step_type,step_order)
+				    SELECT 'PROCESS',id,'CONTROLLED_DISCHARGE',0 FROM stage RETURNING id
+				), candidate AS (
+				    INSERT INTO bms.calibration_run (step_id,attempt_number,state,execution_epoch,included_in_report,
+				        approved_at,result_published_at,result_integrity_status)
+				    SELECT id,1,'COMPLETED',1,true,now(),now(),'VALID' FROM process RETURNING id
+				)
+				INSERT INTO bms.calibration_curve_point
+				    (run_id,cell_index,point_order,sample_id,milestone_pct,discharged_ah,normalized_actual_dod_pct,cell_voltage_v)
+				SELECT candidate.id,c.cell_index,c.point_order,c.sample_id,c.milestone_pct,c.discharged_ah,
+				    c.normalized_actual_dod_pct,c.cell_voltage_v
+				FROM candidate CROSS JOIN bms.calibration_curve_point c
+				""")) {
+			sql.setLong(1, otherBaseline);
+			assertEquals(48, sql.executeUpdate());
+		}
+		assertTrue(events.get(otherBaseline).referenceCurve() != null);
+		assertThrows(io.openems.edge.bms.service.calibration.implement.CalibrationConflictException.class,
+				() -> events.selectR3Baseline(initial.id(), otherBaseline, principal));
+		var sixMonthStarted = events.start(sixMonth.event().id(), sixMonth.event().eventVersion(), principal);
+		assertEquals(List.of("PREREQUISITES", "PRE_DISCHARGE_FLOAT", "WAITING_FOR_LOAD", "DISCHARGE",
+				"LOAD_DISCONNECT", "RECHARGE", "POST_RECHARGE_FLOAT", "COMPLETION"),
+				sixMonthStarted.stages().stream().map(stage -> stage.type().name()).toList());
+		assertEquals(sixMonth.referenceCalibrationEventId(), sixMonthStarted.referenceCalibrationEventId());
+		assertEquals(sixMonth.configuration().capacityReferenceAh(), sixMonthStarted.configuration().capacityReferenceAh(), 0);
+		assertEquals(sixMonthStarted.stages().getFirst(), events.get(sixMonth.event().id()).stages().getFirst());
+		assertThrows(io.openems.edge.bms.service.calibration.implement.CalibrationConflictException.class,
+				() -> events.selectR3Baseline(initial.id(), otherBaseline, principal));
+		var closedSixMonth = events.executeAction(new ExecuteActionCommand(sixMonthStarted.event().id(),
+				sixMonthStarted.event().currentStageId(), ActionCode.ABORT_EVENT, sixMonthStarted.event().eventVersion(),
+				"Acceptance test closed the event", List.of("ABORT_IS_FINAL")), principal, CalibrationActionPolicy::derive);
+		assertEquals(EventStatus.ABORTED, closedSixMonth.event().status());
+		assertTrue(events.selectR3Baseline(initial.id(), otherBaseline, principal).referenceCurve().activeBaseline());
+		assertEquals(Long.valueOf(1), events.get(sixMonth.event().id()).referenceCalibrationEventId());
+
+		var monthlyConfig = CalibrationTestFixtures.monthly(DischargeCurrentDirection.NEGATIVE);
+		var monthly = events.create(new CreateCommand(initial.id(), monthlyConfig, null, principal));
+		assertTrue(monthly.stages().isEmpty());
+		store.synchronize(definition(570, 160));
+		assertEquals(160, events.get(monthly.event().id()).configuration().ratedCapacityAh(), 0);
+		var monthlyStarted = events.start(monthly.event().id(), monthly.event().eventVersion(), principal);
+		assertEquals(List.of("PREREQUISITES", "MONTHLY_INSPECTION", "COMPLETION"),
+				monthlyStarted.stages().stream().map(stage -> stage.type().name()).toList());
+		assertEquals(monthlyStarted.stages().getFirst().id(), monthlyStarted.event().currentStageId().longValue());
+		assertEquals(monthlyStarted.stages().getFirst(), events.get(monthly.event().id()).stages().getFirst());
+		store.synchronize(definition(570, 180));
+		assertEquals(160, events.get(monthly.event().id()).configuration().ratedCapacityAh(), 0);
 
 		var viewerPassword = UUID.randomUUID().toString();
 		var viewer = auth.createAccount(principal, "r3-viewer", "R3 viewer", viewerPassword.toCharArray(),
