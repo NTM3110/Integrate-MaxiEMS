@@ -330,6 +330,7 @@ public class R3StringRepositoryPostgresTest {
 		eventDatabase.setAccessible(true);
 		eventDatabase.set(events, database);
 		var principal = auth.authenticateToken(login.token()).orElseThrow();
+
 		var config = CalibrationTestFixtures.initial(DischargeCurrentDirection.NEGATIVE);
 		var draft = events.create(new CreateCommand(initial.id(), config, null, principal));
 		assertEquals(EventStatus.DRAFT, draft.event().status());
@@ -339,6 +340,28 @@ public class R3StringRepositoryPostgresTest {
 		assertThrows(IllegalArgumentException.class, () -> events.start(draft.event().id(), 1, principal));
 		assertEquals(EventStatus.DRAFT, events.get(draft.event().id()).event().status());
 		store.synchronize(definition(560, 120));
+		var policyService = new io.openems.edge.bms.service.alarms.implement.AlarmPolicyServiceImpl();
+		var policyDatabase = policyService.getClass().getDeclaredField("database");
+		policyDatabase.setAccessible(true);
+		policyDatabase.set(policyService, database);
+		var beforePolicy = policyService.get("str1");
+		var current = beforePolicy.policy();
+		var thresholds = new io.openems.edge.bms.service.monitoring.model.AlarmPolicy.Thresholds(
+				current.lowCellDeviationFraction(), current.highCellDeviationFraction(), current.batteryVoltageLowV(),
+				current.batteryVoltageHighV(), current.resistanceBaselineMultiplier(), current.cellTemperatureAboveAverageC(),
+				current.cellTemperatureAboveAmbientC(), current.floatCurrentBaselineMultiplier(),
+				current.chargeOvercurrentCapacityFraction(), current.lowSocPct(), 41, current.midpointImbalanceV());
+		var savedPolicy = policyService.save("str1", beforePolicy.version(),
+				io.openems.edge.bms.service.monitoring.model.AlarmPolicy.Mode.CUSTOM,
+				thresholds, principal.username());
+		assertEquals(beforePolicy.version() + 1, savedPolicy.version());
+		assertEquals(41, savedPolicy.policy().highAmbientTemperatureC(), 0);
+		assertThrows(IllegalArgumentException.class, () -> policyService.save("str1", beforePolicy.version(),
+				savedPolicy.mode(), savedPolicy.policy(), principal.username()));
+		var retained = alarms.listR3("str1", true, 0, 10, sensorFilter).alarms().stream()
+				.filter(row -> row.id() == recovered.id()).findFirst().orElseThrow();
+		assertEquals(recovered, retained);
+
 		assertEquals(120, events.get(draft.event().id()).configuration().ratedCapacityAh(), 0);
 		var active = events.start(draft.event().id(), 1, principal);
 		assertEquals(EventStatus.ACTIVE, active.event().status());

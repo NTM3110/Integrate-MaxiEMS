@@ -59,6 +59,12 @@ public final class AlarmPolicyServiceImpl implements AlarmPolicyService {
 		try (var connection = this.database.getConnection()) {
 			connection.setAutoCommit(false);
 			try {
+				if (this.database.usesR3Schema()) {
+					var saved = saveR3(connection, key, expectedVersion, mode, thresholds, actor);
+					connection.commit();
+					remember(saved);
+					return saved;
+				}
 				java.util.UUID stringId;
 				try (var lock = connection.prepareStatement("SELECT id FROM bms.bms_string WHERE string_key=? FOR UPDATE")) {
 					lock.setString(1, key);
@@ -95,6 +101,56 @@ public final class AlarmPolicyServiceImpl implements AlarmPolicyService {
 			} catch (SQLException | RuntimeException error) { connection.rollback(); throw error; }
 		}
 	}
+	private static AlarmPolicy saveR3(Connection connection, String key, long version, AlarmPolicy.Mode mode,
+			AlarmPolicy.Thresholds thresholds, String actor) throws SQLException {
+		var columns = COLUMNS.split(",");
+		var assignments = java.util.Arrays.stream(columns).map(column -> "alarm_" + column + "=?").toList();
+		var before = java.util.Arrays.stream(columns).map(column -> "before_alarm_" + column).toList();
+		var after = java.util.Arrays.stream(columns).map(column -> "after_alarm_" + column).toList();
+		var previousValues = java.util.Arrays.stream(columns).map(column -> "p.alarm_" + column).toList();
+		var nextValues = java.util.Arrays.stream(columns).map(column -> "n.alarm_" + column).toList();
+		try (var lock = connection.prepareStatement("""
+				SELECT alarm_policy_epoch FROM bms.battery_string WHERE string_key=? AND config_present FOR UPDATE
+				""")) {
+			lock.setString(1, key);
+			try (var row = lock.executeQuery()) {
+				if (!row.next()) throw new IllegalArgumentException("BMS string not found");
+				if (row.getLong(1) != version) throw new IllegalArgumentException("ALARM_POLICY_VERSION_CONFLICT");
+			}
+		}
+		try (var write = connection.prepareStatement("""
+				WITH previous AS MATERIALIZED (
+				    SELECT * FROM bms.battery_string WHERE string_key=? AND config_present
+				), next AS (
+				    UPDATE bms.battery_string s SET alarm_mode=?,alarm_policy_epoch=s.alarm_policy_epoch+1,%s
+				    FROM previous p WHERE s.id=p.id RETURNING s.*
+				), audit AS (
+				    INSERT INTO bms.audit_action (recorded_at,actor_kind,actor_account_id,actor_name_at_action,
+				        actor_role_at_action,command_code,outcome)
+				    SELECT now(),'ACCOUNT',a.id,a.display_name,a.bms_role,'SAVE_ALARM_POLICY','SUCCESS'
+				    FROM bms.account a CROSS JOIN next WHERE a.username=? AND a.enabled AND a.bms_role='PLATFORM_ADMIN'
+				    RETURNING id
+				)
+				INSERT INTO bms.string_change (action_id,string_id,change_kind,observation_state,
+				    expected_alarm_policy_epoch,before_alarm_mode,%s,after_alarm_mode,%s)
+				SELECT a.id,p.id,'ALARM_POLICY','KNOWN',p.alarm_policy_epoch,p.alarm_mode,%s,n.alarm_mode,%s
+				FROM previous p CROSS JOIN next n CROSS JOIN audit a
+				""".formatted(String.join(",", assignments), String.join(",", before), String.join(",", after),
+						String.join(",", previousValues), String.join(",", nextValues)))) {
+			write.setString(1, key);
+			write.setString(2, mode.name());
+			double[] values = { thresholds.lowCellDeviationFraction(), thresholds.highCellDeviationFraction(),
+					thresholds.batteryVoltageLowV(), thresholds.batteryVoltageHighV(), thresholds.resistanceBaselineMultiplier(),
+					thresholds.cellTemperatureAboveAverageC(), thresholds.cellTemperatureAboveAmbientC(),
+					thresholds.floatCurrentBaselineMultiplier(), thresholds.chargeOvercurrentCapacityFraction(),
+					thresholds.lowSocPct(), thresholds.highAmbientTemperatureC(), thresholds.midpointImbalanceV() };
+			for (int i = 0; i < values.length; i++) write.setDouble(3 + i, values[i]);
+			write.setString(3 + values.length, actor);
+			if (write.executeUpdate() != 1) throw new SecurityException("Administrator permission is required to save alarm policy");
+		}
+		return readR3(connection, key);
+	}
+
 	private static AlarmPolicy read(Connection connection, String key) throws SQLException {
 		try (var statement = connection.prepareStatement("SELECT s.string_key,p.version,p.mode,p.updated_at,p.updated_by," + COLUMNS
 				+ " FROM bms.bms_string s LEFT JOIN bms.alarm_policy p ON p.string_id=s.id WHERE s.string_key=?")) {
