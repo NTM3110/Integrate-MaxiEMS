@@ -363,6 +363,21 @@ public class R3StringRepositoryPostgresTest {
 		assertEquals(ProcessState.ACTIVE, running.processes().stream().filter(item -> item.id() == boost.id())
 				.findFirst().orElseThrow().state());
 
+		var worker = events.activeWorkerEvents().getFirst();
+		var volts = new double[worker.configuration().cellCount()];
+		java.util.Arrays.fill(volts, worker.configuration().boostVoltagePerCell());
+		var tick = 1_800_000_000_000L;
+		var firstCharge = CalibrationTestFixtures.measurement(worker.configuration(), 1, tick, 2, 25, volts);
+		var monitor = new io.openems.edge.bms.service.calibration.implement.monitors.ChargeStageMonitor();
+		var evaluation = monitor.evaluate(worker.configuration(), worker.stageType(), firstCharge, null, tick);
+		var write = new io.openems.edge.bms.service.calibration.model.CalibrationEventModels.SampleWrite(
+				firstCharge, evaluation, "VALID", null, tick);
+		assertTrue(events.persistWorkerEvaluation(worker, write));
+		assertFalse(events.persistWorkerEvaluation(worker, write));
+		var reloaded = events.activeWorkerEvents().getFirst();
+		assertEquals(worker.processId(), reloaded.processId());
+		assertEquals(tick, reloaded.runtimeCheckpoint().getAsJsonObject().get("startedAt").getAsLong());
+
 		assertTrue(auth.logout(login.token()));
 		assertTrue(auth.authenticateToken(login.token()).isEmpty());
 		var secondLogin = auth.authenticate("r3-test-admin", fixturePassword.toCharArray()).orElseThrow();

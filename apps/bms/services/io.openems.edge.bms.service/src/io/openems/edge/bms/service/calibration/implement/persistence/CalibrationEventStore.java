@@ -2299,10 +2299,57 @@ public class CalibrationEventStore {
 	}
 
 	public List<WorkerEvent> activeWorkerEvents() throws SQLException {
+		if (this.database.usesR3Schema()) {
+			try (var connection = this.database.getConnection()) {
+				connection.setReadOnly(true);
+				connection.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+				connection.setAutoCommit(false);
+				var events = activeR3BoostRuns(connection);
+				connection.commit();
+				return events;
+			}
+		}
 		var incompatibleEventIds = incompatibleActiveWorkerEventIds();
 		try (var connection = this.database.getConnection()) {
 			return activeWorkerEvents(connection, incompatibleEventIds);
 		}
+	}
+
+	private static List<WorkerEvent> activeR3BoostRuns(Connection connection) throws SQLException {
+		var result = new ArrayList<WorkerEvent>();
+		try (var query = connection.prepareStatement("""
+				SELECT e.id,s.id,p.id,r.attempt_number,r.state,rt.evaluated_generation,rt.evaluated_sequence,
+				    rt.evaluated_captured_at,rt.targets_average_cell_temp_c,rt.targets_float_cell_v,
+				    rt.targets_float_string_v,rt.targets_boost_cell_v,rt.targets_boost_string_v,
+				    rt.charge_max_charge_current_a,rt.charge_started_at,rt.charge_duration_ms
+				FROM bms.calibration_event e JOIN bms.calibration_run sr ON sr.id=e.current_stage_run_id
+				JOIN bms.calibration_step s ON s.id=sr.step_id
+				JOIN bms.calibration_step p ON p.parent_stage_id=s.id AND p.step_type='BOOST_CHARGE_TO_VBOOST'
+				JOIN bms.calibration_run r ON r.id=p.current_run_id AND r.parent_stage_run_id=sr.id
+				LEFT JOIN bms.calibration_runtime rt ON rt.run_id=r.id AND rt.targets_initialized
+				WHERE e.status='ACTIVE' AND e.event_type='INITIAL_BASELINE' AND s.step_type='INITIAL_CHARGE'
+				    AND sr.state='ACTIVE' AND r.state='ACTIVE'
+				"""); var rows = query.executeQuery()) {
+			while (rows.next()) {
+				var detail = readR3Detail(connection, rows.getLong(1));
+				var config = detail.configuration();
+				var generation = rows.getObject(6, UUID.class);
+				JsonElement checkpoint = null;
+				if (generation != null) {
+					var targets = new io.openems.edge.bms.service.calibration.implement.CalibrationCalculations.TemperatureTargets(
+							rows.getDouble(9), rows.getDouble(10), rows.getDouble(11), rows.getDouble(12), rows.getDouble(13));
+					checkpoint = GSON.toJsonTree(new ChargeStageMonitor.Checkpoint(targets, rows.getDouble(14),
+							rows.getTimestamp(15).getTime(), rows.getLong(16), generation, rows.getLong(7),
+							rows.getTimestamp(8).getTime()));
+				}
+				result.add(new WorkerEvent(detail.event().id(), rows.getLong(2), detail.event().stringId(),
+						config.stringKey(), config, 1, CalibrationStageType.INITIAL_CHARGE, StageState.ACTIVE,
+						null, null, null, null, rows.getLong(3), rows.getInt(4), "BOOST_CHARGE_TO_VBOOST",
+						ProcessState.valueOf(rows.getString(5)), "FINAL_SNAPSHOT",
+						initialProcessProperties("BOOST_CHARGE_TO_VBOOST", config), checkpoint));
+			}
+		}
+		return List.copyOf(result);
 	}
 
 	private static List<WorkerEvent> activeWorkerEvents(Connection connection, Set<Long> incompatibleEventIds)
@@ -2420,9 +2467,60 @@ public class CalibrationEventStore {
 	}
 
 	/** Atomically deduplicates and stores one worker evaluation without changing eventVersion. */
+	private static boolean persistR3BoostEvaluation(Connection connection, WorkerEvent expected, SampleWrite write)
+			throws SQLException {
+		var measurement = write.measurement();
+		var checkpoint = write.evaluation().checkpoint() instanceof ChargeStageMonitor.Checkpoint charge ? charge : null;
+		var targets = checkpoint == null ? null : checkpoint.targets();
+		try (var statement = connection.prepareStatement("""
+				WITH locked AS (
+				    SELECT run.id,run.execution_epoch FROM bms.calibration_event e
+				    JOIN bms.calibration_run stage_run ON stage_run.id=e.current_stage_run_id
+				    JOIN bms.calibration_step process ON process.parent_stage_id=stage_run.step_id
+				    JOIN bms.calibration_run run ON run.id=process.current_run_id AND run.parent_stage_run_id=stage_run.id
+				    WHERE e.id=? AND e.status='ACTIVE' AND stage_run.step_id=? AND stage_run.state='ACTIVE'
+				        AND process.id=? AND process.step_type='BOOST_CHARGE_TO_VBOOST' AND run.attempt_number=?
+				        AND run.state='ACTIVE' FOR UPDATE OF e,run
+				)
+				INSERT INTO bms.calibration_runtime AS prior (run_id,monitor_kind,execution_epoch,checkpoint_revision,
+				    evaluated_generation,evaluated_sequence,evaluated_captured_at,evaluated_current_at,quality,recommendation,
+				    targets_initialized,comparison_initialized,frame_initialized,targets_average_cell_temp_c,
+				    targets_float_cell_v,targets_float_string_v,targets_boost_cell_v,targets_boost_string_v,
+				    charge_max_charge_current_a,charge_started_at,charge_duration_ms)
+				SELECT id,'CHARGE',execution_epoch,1,?,?,?,?,?,?,?,false,false,?,?,?,?,?,?,?,? FROM locked
+				ON CONFLICT (run_id) DO UPDATE SET checkpoint_revision=prior.checkpoint_revision+1,
+				    evaluated_generation=excluded.evaluated_generation,evaluated_sequence=excluded.evaluated_sequence,
+				    evaluated_captured_at=excluded.evaluated_captured_at,evaluated_current_at=excluded.evaluated_current_at,
+				    quality=excluded.quality,recommendation=excluded.recommendation,targets_initialized=excluded.targets_initialized,
+				    targets_average_cell_temp_c=excluded.targets_average_cell_temp_c,targets_float_cell_v=excluded.targets_float_cell_v,
+				    targets_float_string_v=excluded.targets_float_string_v,targets_boost_cell_v=excluded.targets_boost_cell_v,
+				    targets_boost_string_v=excluded.targets_boost_string_v,charge_max_charge_current_a=excluded.charge_max_charge_current_a,
+				    charge_started_at=excluded.charge_started_at,charge_duration_ms=excluded.charge_duration_ms
+				WHERE excluded.evaluated_captured_at>prior.evaluated_captured_at AND
+				    (excluded.evaluated_generation IS DISTINCT FROM prior.evaluated_generation
+				        OR excluded.evaluated_sequence>prior.evaluated_sequence)
+				""")) {
+			Object[] values = { expected.eventId(), expected.stageId(), expected.processId(), expected.processAttemptNumber(),
+					measurement.snapshotGeneration(), measurement.snapshotSequence(), new Timestamp(measurement.capturedAt()),
+					measurement.currentMeasuredAt() == null ? null : new Timestamp(measurement.currentMeasuredAt()),
+					write.quality(), write.evaluation().recommendation().name(), targets != null,
+					targets == null ? null : targets.averageCellTemperatureC(),
+					targets == null ? null : targets.floatCellVoltageV(), targets == null ? null : targets.floatStringVoltageV(),
+					targets == null ? null : targets.boostCellVoltageV(), targets == null ? null : targets.boostStringVoltageV(),
+					checkpoint == null ? null : checkpoint.maxChargeCurrentA(),
+					checkpoint == null ? null : new Timestamp(checkpoint.startedAt()),
+					checkpoint == null ? null : checkpoint.durationMillis() };
+			for (int i=0; i<values.length; i++) statement.setObject(i+1, values[i]);
+			return statement.executeUpdate() == 1;
+		}
+	}
+
 	public boolean persistWorkerEvaluation(WorkerEvent expected, SampleWrite write) throws SQLException {
 		try (var connection = this.database.getConnection()) {
 			return transaction(connection, c -> {
+				if (this.database.usesR3Schema()) {
+					return persistR3BoostEvaluation(c, expected, write);
+				}
 				lockString(c, expected.stringId());
 				try (var lock = c.prepareStatement("SELECT current_stage_id,status FROM bms.calibration_event WHERE id=? FOR UPDATE")) {
 					lock.setLong(1, expected.eventId());
