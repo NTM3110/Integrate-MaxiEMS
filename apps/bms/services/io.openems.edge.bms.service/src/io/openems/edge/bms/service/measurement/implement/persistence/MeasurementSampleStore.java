@@ -35,9 +35,10 @@ public final class MeasurementSampleStore {
 	private static final String INSERT = "INSERT INTO bms.measurement_sample (" + String.join(",", HEADER_COLUMNS)
 			+ ") VALUES (" + String.join(",", Collections.nCopies(HEADER_COLUMNS.size(), "?")) + ") RETURNING id";
 
-	private static final String INSERT_R3 = "INSERT INTO bms.measurement (" + String.join(",", HEADER_COLUMNS)
-			+ ", source_config_epoch, used_baseline_run_id, used_baseline_capacity_ah) VALUES ("
-			+ String.join(",", Collections.nCopies(HEADER_COLUMNS.size() + 3, "?")) + ") RETURNING id";
+	private static final String INSERT_R3 = "INSERT INTO bms.measurement ("
+			+ String.join(",", HEADER_COLUMNS.stream().filter(column -> !"configured_cell_count".equals(column)).toList())
+			+ ", used_baseline_run_id, used_baseline_capacity_ah) VALUES ("
+			+ String.join(",", Collections.nCopies(HEADER_COLUMNS.size() + 1, "?")) + ") RETURNING id";
 
 	private MeasurementSampleStore() {
 	}
@@ -78,7 +79,20 @@ public final class MeasurementSampleStore {
 		if (measurement.context().configVersionId() == null) {
 			throw new SQLException("R3 measurement requires the configuration version used by calculation", "23502");
 		}
-		return findOrInsert(connection, measurement, java.util.Objects.requireNonNull(context));
+		try (var query = connection.prepareStatement("""
+				SELECT cell_count,source_config_epoch FROM bms.battery_string_config_version
+				WHERE string_id=? AND id=?
+				""")) {
+			query.setObject(1, measurement.stringId());
+			query.setLong(2, measurement.context().configVersionId());
+			try (var row = query.executeQuery()) {
+				if (!row.next() || row.getInt(1) != measurement.context().configuredCellCount()
+						|| row.getLong(2) != context.sourceConfigEpoch()) {
+					throw new SQLException("Measurement does not match its configuration version", "23514");
+				}
+			}
+		}
+		return findOrInsert(connection, measurement, context);
 	}
 
 	private static long findOrInsert(Connection connection, CanonicalMeasurement measurement, R3Context context)
@@ -89,7 +103,7 @@ public final class MeasurementSampleStore {
 		try (var statement = connection.prepareStatement(r3 ? """
 				SELECT id FROM bms.measurement
 				WHERE string_id=? AND source_generation=? AND source_sequence=? AND measured_at=?
-				AND source_config_epoch=? AND used_baseline_run_id IS NOT DISTINCT FROM CAST(? AS bigint)
+				AND config_version_id=? AND used_baseline_run_id IS NOT DISTINCT FROM CAST(? AS bigint)
 				AND used_baseline_capacity_ah IS NOT DISTINCT FROM CAST(? AS numeric) ORDER BY id
 				""" : """
 				SELECT id FROM bms.measurement_sample
@@ -100,7 +114,7 @@ public final class MeasurementSampleStore {
 			statement.setLong(3, measurement.source().sequence());
 			statement.setTimestamp(4, Timestamp.from(measurement.source().measuredAt()));
 			if (r3) {
-				statement.setLong(5, context.sourceConfigEpoch());
+				statement.setLong(5, measurement.context().configVersionId());
 				statement.setObject(6, context.baselineRunId());
 				statement.setObject(7, context.baselineCapacityAh() == null
 						? null : BigDecimal.valueOf(context.baselineCapacityAh()));
@@ -120,7 +134,7 @@ public final class MeasurementSampleStore {
 		try (var statement = connection.prepareStatement(r3 ? INSERT_R3 : INSERT)) {
 			var values = new ArrayList<>(headerValues(measurement));
 			if (r3) {
-				values.add(context.sourceConfigEpoch());
+				values.remove(HEADER_COLUMNS.indexOf("configured_cell_count"));
 				values.add(context.baselineRunId());
 				values.add(context.baselineCapacityAh());
 			}
@@ -169,7 +183,11 @@ public final class MeasurementSampleStore {
 		Context context;
 		Values values;
 		try (var statement = connection.prepareStatement(r3
-				? "SELECT * FROM bms.measurement WHERE id=?"
+				? """
+						SELECT m.*,v.cell_count AS configured_cell_count FROM bms.measurement m
+						JOIN bms.battery_string_config_version v ON (v.string_id,v.id)=(m.string_id,m.config_version_id)
+						WHERE m.id=?
+						"""
 				: "SELECT * FROM bms.measurement_sample WHERE id=?")) {
 			statement.setLong(1, id);
 			try (var row = statement.executeQuery()) {

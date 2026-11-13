@@ -1074,6 +1074,7 @@ public class CalibrationEventStore {
 	public DeletedEvent deleteDraft(DeleteDraftCommand command) throws SQLException {
 		try (var connection = this.database.getConnection()) {
 			return transaction(connection, c -> {
+				if (this.database.usesR3Schema()) return deleteR3Draft(c, command);
 				var detail = loadDetail(c, command.calibrationEventId(), true);
 				CalibrationCommandValidator.requireVersion(detail, command.expectedEventVersion());
 				if (detail.event().status() != EventStatus.DRAFT) {
@@ -1100,6 +1101,33 @@ public class CalibrationEventStore {
 				return new DeletedEvent(command.calibrationEventId());
 			});
 		}
+	}
+
+	private static DeletedEvent deleteR3Draft(Connection connection, DeleteDraftCommand command) throws SQLException {
+		try (var lock = connection.prepareStatement("SELECT id FROM bms.calibration_event WHERE id=? FOR UPDATE")) {
+			lock.setLong(1, command.calibrationEventId());
+			try (var row = lock.executeQuery()) {
+				if (!row.next()) throw new IllegalArgumentException("Calibration event was not found");
+			}
+		}
+		var detail = readR3Detail(connection, command.calibrationEventId());
+		CalibrationCommandValidator.requireVersion(detail, command.expectedEventVersion());
+		if (detail.event().status() != EventStatus.DRAFT || !detail.stages().isEmpty()) {
+			throw new IllegalArgumentException("Only an unstarted calibration draft can be deleted");
+		}
+		try (var detach = connection.prepareStatement("""
+				UPDATE bms.calibration_action SET event_id=NULL
+				WHERE event_id=? AND scope_kind='EVENT' AND effect_kind='LIFECYCLE'
+				    AND event_state_after='DRAFT' AND resulting_event_version=1
+				""")) {
+			detach.setLong(1, command.calibrationEventId());
+			detach.executeUpdate();
+		}
+		try (var delete = connection.prepareStatement("DELETE FROM bms.calibration_event WHERE id=? AND status='DRAFT'")) {
+			delete.setLong(1, command.calibrationEventId());
+			if (delete.executeUpdate() != 1) throw new SQLException("Unable to delete R3 calibration draft");
+		}
+		return new DeletedEvent(command.calibrationEventId());
 	}
 
 	private static boolean hasStartedRows(Connection connection, long eventId) throws SQLException {

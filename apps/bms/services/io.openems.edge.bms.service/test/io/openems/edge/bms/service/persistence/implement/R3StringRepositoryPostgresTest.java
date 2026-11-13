@@ -116,10 +116,10 @@ public class R3StringRepositoryPostgresTest {
 		try (var connection = source.getConnection(); var statement = connection.createStatement()) {
 			statement.execute("""
 					INSERT INTO bms.measurement (string_id, source_generation, source_sequence, measured_at,
-					    configured_cell_count, mapping_version, quality_code, stale, source_config_epoch,
+					    mapping_version, quality_code, stale,
 					    config_version_id, battery_voltage_v)
 					SELECT v.string_id, v.string_id, n, TIMESTAMPTZ '2026-11-13 09:00:00+07' + n * INTERVAL '1 minute',
-					    24, 1, 'FRESH', false, 1, v.id, 45
+					    1, 'FRESH', false, v.id, 45
 					FROM bms.battery_string_config_version v CROSS JOIN generate_series(1, 3) n
 					WHERE v.version_number=1;
 
@@ -136,9 +136,9 @@ public class R3StringRepositoryPostgresTest {
 					false, List.of(periodic, voltage)));
 			assertEquals(2, R3HistoryStore.record(connection, second, context, second.source().measuredAt(),
 					false, List.of(periodic, voltage)));
-			var inserted = R3HistoryStore.record(connection, second, new R3Context(2, null, null),
-					second.source().measuredAt(), false, List.of(periodic));
-			assertTrue(inserted > 3);
+			assertEquals("23514", assertThrows(SQLException.class, () ->
+					R3HistoryStore.record(connection, second, new R3Context(2, null, null),
+							second.source().measuredAt(), false, List.of(periodic))).getSQLState());
 			connection.rollback();
 
 			R3HistoryStore.record(connection, first, context, first.source().measuredAt(), false, List.of(periodic));
