@@ -1976,7 +1976,9 @@ public class CalibrationEventStore {
 										.contains(command.evidenceType())
 						|| stage.type() == CalibrationStageType.PRE_DISCHARGE_FLOAT
 								&& Set.of("CHARGER_MCB_OPEN_FOR_COOLDOWN", "AMBIENT_TEMPERATURE_REVIEWED",
-										"COOLDOWN_SAFETY_VALVES_REVIEWED").contains(command.evidenceType()))) {
+										"COOLDOWN_SAFETY_VALVES_REVIEWED").contains(command.evidenceType())
+						|| stage.type() == CalibrationStageType.WAITING_FOR_LOAD
+								&& "TEST_LOAD_CONNECTED".equals(command.evidenceType()))) {
 			throw new IllegalArgumentException("R3 evidence is unavailable for this stage and evidence type");
 		}
 		CalibrationManualEvidencePolicy.validate(stage.type(), command);
@@ -2312,7 +2314,7 @@ public class CalibrationEventStore {
 		CalibrationCommandValidator.requireVersion(detail, command.expectedEventVersion());
 		var current = requireCurrentStage(detail, command.calibrationStageId());
 		if (detail.event().status() != EventStatus.ACTIVE || !Set.of(CalibrationStageType.PREREQUISITES, CalibrationStageType.INITIAL_CHARGE,
-						CalibrationStageType.PRE_DISCHARGE_FLOAT).contains(current.type())
+						CalibrationStageType.PRE_DISCHARGE_FLOAT, CalibrationStageType.WAITING_FOR_LOAD).contains(current.type())
 				|| command.actionCode() != ActionCode.COMPLETE_STAGE) {
 			throw new IllegalArgumentException("R3 action is unavailable for this stage");
 		}
