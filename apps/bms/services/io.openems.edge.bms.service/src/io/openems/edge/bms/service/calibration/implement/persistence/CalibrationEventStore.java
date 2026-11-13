@@ -3595,7 +3595,9 @@ public class CalibrationEventStore {
 		}
 		boolean dischargeInProgress = detail.processes().stream().anyMatch(process ->
 				process.calibrationStageId() == current.id() && "CONTROLLED_DISCHARGE".equals(process.type())
-						&& (process.state() == ProcessState.ACTIVE || process.state() == ProcessState.BLOCKED));
+						&& (process.state() == ProcessState.ACTIVE || process.state() == ProcessState.BLOCKED)
+						&& (process.dischargeRuntime() == null || !process.dischargeRuntime().isJsonObject()
+								|| !"STOP_CONFIRMED".equals(string(process.dischargeRuntime().getAsJsonObject(), "safetyState"))));
 		if (dischargeInProgress) throw new IllegalArgumentException("Confirm discharge has stopped before redoing a stage");
 		var reason = requireText(command.reason(), "reason");
 		try (var redo = connection.prepareStatement("""
