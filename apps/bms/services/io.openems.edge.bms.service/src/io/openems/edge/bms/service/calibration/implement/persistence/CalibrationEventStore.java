@@ -416,7 +416,10 @@ public class CalibrationEventStore {
 				        JOIN bms.calibration_step ds ON ds.id=dr.step_id AND ds.current_run_id=dr.id
 				        WHERE dr.parent_stage_run_id=r.id AND dr.state='COMPLETED'
 				            AND ds.step_type='CONTROLLED_DISCHARGE' AND dr.report_selected_sample_id IS NOT NULL), r.id,
-				    rt.recommendation,rt.endpoint_sample_id
+				    rt.recommendation,rt.endpoint_sample_id,rt.quality, EXISTS (
+				        SELECT 1 FROM bms.calibration_run child
+				        JOIN bms.calibration_runtime discharge ON discharge.run_id=child.id
+				        WHERE child.parent_stage_run_id=r.id AND discharge.safety_confirmed_action_id IS NOT NULL)
 				FROM bms.calibration_step s
 				LEFT JOIN bms.calibration_step parent ON parent.id=s.parent_stage_id
 				LEFT JOIN bms.calibration_run r ON r.id=s.current_run_id
@@ -456,7 +459,7 @@ public class CalibrationEventStore {
 						}
 						stages.add(new Stage(id, eventId, rows.getInt(3), CalibrationStageType.valueOf(type),
 								state == null ? StageState.NOT_STARTED : StageState.valueOf(state),
-								properties, rows.getString(8), null, null, start, finish, null,
+								properties, rows.getString(8), rows.getBoolean(19) ? "SAFETY_FLOOR_REACHED" : null, null, start, finish, null,
 								null, null, null, null, List.of()));
 					} else {
 						var definition = CalibrationProcessDefinition.processes(config.eventType(),
@@ -473,6 +476,12 @@ public class CalibrationEventStore {
 								runtime.addProperty("recommendation", rows.getString(16));
 								runtime.addProperty("endpointSampleId", rows.getObject(17, Long.class));
 								dischargeRuntime = r3DischargeResult(checkpoint, config.cellCount());
+								dischargeRuntime.addProperty("canConfirmDischargeStopped",
+										checkpoint.effectiveSafetyState() == DischargeStageMonitor.SafetyState.LATCHED
+										&& "VALID".equals(rows.getString(18))
+										&& checkpoint.lastCurrentMeasuredAt() > System.currentTimeMillis()
+												- config.snapshotFreshnessSeconds() * 1000L
+										&& Math.abs(checkpoint.lastDomainCurrentA()) <= config.currentDeadbandA());
 							}
 						}
 						processes.add(new Process(id, eventId, rows.getLong(5), rows.getInt(3), type,
@@ -1577,6 +1586,7 @@ public class CalibrationEventStore {
 			throws SQLException {
 		try (var connection = this.database.getConnection()) {
 			return transaction(connection, c -> {
+				if (this.database.usesR3Schema()) return confirmR3DischargeStopped(c, command, actor);
 				var detail = loadDetail(c, command.calibrationEventId(), true);
 				CalibrationCommandValidator.requireVersion(detail, command.expectedEventVersion());
 				var stage = requireCurrentStage(detail, command.calibrationStageId());
@@ -1666,6 +1676,89 @@ public class CalibrationEventStore {
 				return loadDetail(c, detail.event().id(), false);
 			});
 		}
+	}
+
+	private EventDetail confirmR3DischargeStopped(Connection c, ConfirmDischargeStoppedCommand command,
+			AuthenticatedPrincipal actor) throws SQLException {
+		try (var lock = c.prepareStatement("SELECT id FROM bms.calibration_event WHERE id=? FOR UPDATE")) {
+			lock.setLong(1, command.calibrationEventId());
+			try (var row = lock.executeQuery()) {
+				if (!row.next()) throw new IllegalArgumentException("Calibration event was not found");
+			}
+		}
+		var detail = readR3Detail(c, command.calibrationEventId());
+		CalibrationCommandValidator.requireVersion(detail, command.expectedEventVersion());
+		var stage = requireCurrentStage(detail, command.calibrationStageId());
+		if (stage.type() != CalibrationStageType.DISCHARGE || stage.state() != StageState.ACTIVE
+				|| detail.event().status() != EventStatus.ACTIVE) {
+			throw new IllegalArgumentException("Only an active discharge can confirm a safety stop");
+		}
+		// Read the current publication as well as the persisted checkpoint. A new
+		// failed acquisition can leave the last accepted checkpoint unchanged.
+		var config = detail.configuration();
+		io.openems.edge.bms.service.calculation.model.BmsCalculationSnapshot snapshot;
+		try {
+			BmsStringCalculator calculator = this.componentManager.getComponent("ctrlBmsHuasuCalc-" + config.stringKey());
+			snapshot = calculator.latestSnapshot();
+		} catch (io.openems.common.exceptions.OpenemsError.OpenemsNamedException unavailable) {
+			throw new IllegalArgumentException("Wait for a fresh current reading", unavailable);
+		}
+		if (snapshot == null) throw new IllegalArgumentException("Wait for a fresh current reading");
+		var measurement = CalibrationMeasurement.fromSnapshot(snapshot, config);
+		if (measurement.currentQuality() != io.openems.edge.bms.service.calculation.model.BmsCalculationSnapshot.CurrentQuality.FRESH
+				|| measurement.currentMeasuredAt() == null
+				|| measurement.currentMeasuredAt() <= System.currentTimeMillis() - config.snapshotFreshnessSeconds() * 1000L
+				|| measurement.domainCurrentA() == null || !Double.isFinite(measurement.domainCurrentA())
+				|| Math.abs(measurement.domainCurrentA()) > config.currentDeadbandA()) {
+			throw new IllegalArgumentException("Wait for a fresh near-zero current reading after a safety stop");
+		}
+		try (var q = c.prepareStatement("""
+				WITH candidate AS (
+				    SELECT r.id,sr.id AS stage_run_id FROM bms.calibration_event e
+				    JOIN bms.calibration_run sr ON sr.id=e.current_stage_run_id
+				    JOIN bms.calibration_step p ON p.parent_stage_id=sr.step_id
+				    JOIN bms.calibration_run r ON r.id=p.current_run_id AND r.parent_stage_run_id=sr.id
+				    JOIN bms.calibration_runtime rt ON rt.run_id=r.id
+				    WHERE e.id=? AND p.id=? AND p.step_type='CONTROLLED_DISCHARGE' AND r.state='ACTIVE'
+				        AND rt.safety_frozen_used_ah IS NOT NULL AND rt.safety_confirmed_action_id IS NULL
+				        AND rt.quality='VALID' AND rt.accepted_current_measured_at > now()-(? * interval '1 second')
+				        AND abs(rt.accepted_domain_current_a)<=?
+				    FOR UPDATE OF r,rt
+				), event AS (
+				    UPDATE bms.calibration_event SET status='BLOCKED',event_version=event_version+1
+				    WHERE id=? AND EXISTS (SELECT 1 FROM candidate) RETURNING id,event_version
+				), audit AS (
+				    INSERT INTO bms.audit_action (recorded_at,actor_kind,actor_account_id,actor_name_at_action,
+				        actor_role_at_action,command_code,outcome,reason)
+				    SELECT now(),'ACCOUNT',a.id,a.display_name,a.bms_role,'CONFIRM_DISCHARGE_STOPPED','SUCCESS',
+				        'SAFETY_FLOOR_REACHED' FROM bms.account a CROSS JOIN event WHERE a.id=? AND a.enabled RETURNING id
+				), scope AS (
+				    INSERT INTO bms.calibration_action (action_id,event_id,step_id,run_id,event_action_order,
+				        resulting_event_version,event_state_before,event_state_after,run_state_before,run_state_after,
+				        safety_state_before,safety_state_after,scope_order,scope_kind,effect_kind)
+				    SELECT a.id,e.id,?,p.id,(SELECT COALESCE(max(event_action_order),-1)+1
+				        FROM bms.calibration_action WHERE event_id=e.id),e.event_version,'ACTIVE','BLOCKED',
+				        'ACTIVE','BLOCKED','LATCHED','STOP_CONFIRMED',0,'RUN','LIFECYCLE'
+				    FROM audit a CROSS JOIN event e CROSS JOIN candidate p RETURNING action_id,run_id
+				), runs AS (
+				    UPDATE bms.calibration_run r SET state='BLOCKED',execution_epoch=execution_epoch+1
+				    FROM candidate p CROSS JOIN scope a WHERE r.id IN (p.id,p.stage_run_id)
+				)
+				UPDATE bms.calibration_runtime rt SET safety_confirmed_action_id=a.action_id
+				FROM scope a WHERE rt.run_id=a.run_id
+				""")) {
+			q.setLong(1, command.calibrationEventId());
+			q.setLong(2, command.calibrationProcessId());
+			q.setInt(3, detail.configuration().snapshotFreshnessSeconds());
+			q.setDouble(4, detail.configuration().currentDeadbandA());
+			q.setLong(5, command.calibrationEventId());
+			q.setObject(6, actor.id());
+			q.setLong(7, command.calibrationProcessId());
+			if (q.executeUpdate() != 1) {
+				throw new IllegalArgumentException("Wait for a fresh near-zero current reading after a safety stop");
+			}
+		}
+		return readR3Detail(c, command.calibrationEventId());
 	}
 
 	/**

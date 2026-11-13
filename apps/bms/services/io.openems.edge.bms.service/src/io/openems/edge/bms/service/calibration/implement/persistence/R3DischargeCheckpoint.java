@@ -70,7 +70,8 @@ final class R3DischargeCheckpoint {
 						row.getDouble("accepted_domain_current_a"), row.getDouble("discharge_last_delta_ah"), raw,
 						raw / capacity * 100, row.getInt("discharge_last_dod_milestone_pct"),
 						row.getDouble("discharge_temperature_sum"), row.getInt("discharge_temperature_count"),
-						endpoint, cells, List.of(), frozen == null ? SafetyState.CLEAR : SafetyState.LATCHED, frozen,
+						endpoint, cells, List.of(), row.getObject("safety_confirmed_action_id") != null ? SafetyState.STOP_CONFIRMED
+								: frozen == null ? SafetyState.CLEAR : SafetyState.LATCHED, frozen,
 						triggers, List.of(), row.getInt("discharge_wrong_direction_count"));
 			}
 		}
