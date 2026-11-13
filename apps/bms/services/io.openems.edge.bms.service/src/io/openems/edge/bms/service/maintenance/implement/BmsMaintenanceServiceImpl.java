@@ -797,7 +797,7 @@ public class BmsMaintenanceServiceImpl implements BmsMaintenanceService {
 				try {
 					// Keep the normal TA register sequence: request three registers starting
 					// at register 1; the IR value is the third item in the response.
-					ir = read(id, 1, 3)[2];
+					ir = read(id, 1, 3, true)[2];
 				} catch (Exception e) {
 					if (this.stopRequested) break;
 					this.status.missing.add(id);
@@ -810,7 +810,7 @@ public class BmsMaintenanceServiceImpl implements BmsMaintenanceService {
 				this.status.notActivated.add(id); if (!activate) continue;
 				boolean ok=false; for (int attempt=1; attempt<=3 && !this.stopRequested; attempt++) try { write(id,0x000c,0xf0f0); ok=true; break; } catch (Exception e) { this.status.log("TA " + id + " activation write " + attempt + " failed: " + e.getMessage()); sleep(500); }
 				if (!ok) { this.status.log("TA " + id + " write unconfirmed; polling"); }
-				long deadline=System.currentTimeMillis()+30_000; boolean activated=false; while (!this.stopRequested && System.currentTimeMillis()<deadline) { try { int polledIr=read(id, 1, 3)[2]; this.status.log("TA " + id + " IR poll: " + polledIr); if (polledIr > 0) { this.status.activated.add(id); this.status.log("TA " + id + " activated"); activated=true; break; } } catch (Exception ignored) {} sleep(1000); }
+				long deadline=System.currentTimeMillis()+30_000; boolean activated=false; while (!this.stopRequested && System.currentTimeMillis()<deadline) { try { int polledIr=read(id, 1, 3, true)[2]; this.status.log("TA " + id + " IR poll: " + polledIr); if (polledIr > 0) { this.status.activated.add(id); this.status.log("TA " + id + " activated"); activated=true; break; } } catch (Exception ignored) {} sleep(1000); }
 				if (!activated && !this.stopRequested) this.status.log("TA " + id + " activation timeout after 30 seconds");
 				this.status.nextId=id+1; if (id<endId) sleep(20_000);
 			}

@@ -207,7 +207,8 @@ public class MonitoringAlarmProcessor implements MonitoringAlarmService {
 			throw new IllegalStateException("GPIO alarm output helper timed out for " + stringKey);
 		}
 		var response = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-		var json = JsonParser.parseString(response).getAsJsonObject();
+		var parsed = JsonParser.parseString(response);
+		var json = parsed.isJsonObject() ? parsed.getAsJsonObject() : new com.google.gson.JsonObject();
 		if (process.exitValue() != 0 || !json.has("confirmed") || !json.get("confirmed").getAsBoolean()) {
 			throw new IllegalStateException("GPIO alarm output was not confirmed for " + stringKey + ": "
 					+ (json.has("errorCode") ? json.get("errorCode") : "HELPER_FAILED"));
