@@ -2864,6 +2864,16 @@ public class CalibrationEventStore {
 		var detail = readR3Detail(connection, command.calibrationEventId());
 		CalibrationCommandValidator.requireVersion(detail, command.expectedEventVersion());
 		var current = requireCurrentStage(detail, command.calibrationStageId());
+		if (command.actionCode() == ActionCode.REVALIDATE_STAGE) {
+			var option = resolver.apply(detail).stream()
+					.filter(action -> action.code() == ActionCode.REVALIDATE_STAGE && action.enabled()).findFirst()
+					.orElseThrow(() -> new IllegalArgumentException("Stage does not require revalidation"));
+			CalibrationCommandValidator.validatePayload(option, command);
+			if (transitionR3Revalidation(connection, detail.event().id(), actor.id()) != 1) {
+				throw new SQLException("Unable to record stage revalidation");
+			}
+			return readR3Detail(connection, detail.event().id());
+		}
 		if (command.actionCode() == ActionCode.ABORT_EVENT || command.actionCode() == ActionCode.FAIL_STAGE) {
 			var option = resolver.apply(detail).stream()
 					.filter(action -> action.code() == command.actionCode() && action.enabled()).findFirst()
@@ -4392,6 +4402,7 @@ public class CalibrationEventStore {
 	public int requirePhysicalStageRevalidation() throws SQLException {
 		try (var connection = this.database.getConnection()) {
 			return transaction(connection, c -> {
+				if (this.database.usesR3Schema()) return transitionR3Revalidation(c, null, null);
 				var ids = new ArrayList<Long>();
 				try (var query = c.prepareStatement("""
 					SELECT e.id,s.id,e.event_version,s.state FROM bms.calibration_event e
@@ -4427,6 +4438,53 @@ public class CalibrationEventStore {
 				}
 				return ids.size();
 			});
+		}
+	}
+
+	private static int transitionR3Revalidation(Connection connection, Long eventId, UUID actor) throws SQLException {
+		boolean restarting = eventId == null;
+		var filter = restarting ? """
+				e.status IN ('ACTIVE','BLOCKED') AND r.state IN ('ACTIVE','BLOCKED')
+				AND s.step_type IN ('INITIAL_CHARGE','PRE_DISCHARGE_FLOAT','WAITING_FOR_LOAD','DISCHARGE',
+				    'LOAD_DISCONNECT','RECHARGE','POST_RECHARGE_FLOAT','BASELINE_CAPTURE')
+				""" : "e.id=? AND e.status='REVALIDATION_REQUIRED' AND r.state='REVALIDATION_REQUIRED'";
+		var target = restarting ? "REVALIDATION_REQUIRED" : "ACTIVE";
+		var action = restarting ? "EDGE_RESTART_REVALIDATION_REQUIRED" : "REVALIDATE_STAGE";
+		var auditActor = restarting ? "'SYSTEM',NULL,'Edge',NULL" : "'ACCOUNT',a.id,a.display_name,a.bms_role";
+		var auditJoin = restarting ? "" : "JOIN bms.account a ON a.id=? AND a.enabled";
+		try (var q = connection.prepareStatement("""
+				WITH candidates AS (
+				    SELECT e.id,e.status,r.id AS run_id,r.step_id,r.state
+				    FROM bms.calibration_event e JOIN bms.calibration_run r ON r.id=e.current_stage_run_id
+				    JOIN bms.calibration_step s ON s.id=r.step_id
+				    WHERE e.closed_at IS NULL AND %s FOR UPDATE OF e,r
+				), runs AS (
+				    UPDATE bms.calibration_run r SET state=?
+				    FROM candidates p WHERE r.id=p.run_id RETURNING r.id
+				), events AS (
+				    UPDATE bms.calibration_event e SET status=?,event_version=event_version+1
+				    FROM candidates p JOIN runs r ON r.id=p.run_id WHERE e.id=p.id RETURNING e.id,e.event_version
+				), audit AS (
+				    INSERT INTO bms.audit_action (recorded_at,actor_kind,actor_account_id,actor_name_at_action,
+				        actor_role_at_action,command_code,outcome,reason)
+				    SELECT now(),%s,?,'SUCCESS',e.id::text FROM events e %s RETURNING id,reason
+				)
+				INSERT INTO bms.calibration_action (action_id,event_id,step_id,run_id,event_action_order,
+				    resulting_event_version,event_state_before,event_state_after,run_state_before,run_state_after,
+				    scope_order,scope_kind,effect_kind)
+				SELECT a.id,e.id,p.step_id,p.run_id,(SELECT COALESCE(max(event_action_order),-1)+1
+				    FROM bms.calibration_action WHERE event_id=e.id),e.event_version,p.status,?,p.state,?,0,'RUN','LIFECYCLE'
+				FROM events e JOIN candidates p ON p.id=e.id JOIN audit a ON a.reason=e.id::text
+				""".formatted(filter, auditActor, auditJoin))) {
+			int i = 1;
+			if (!restarting) q.setLong(i++, eventId);
+			q.setString(i++, target);
+			q.setString(i++, target);
+			q.setString(i++, action);
+			if (!restarting) q.setObject(i++, actor);
+			q.setString(i++, target);
+			q.setString(i, target);
+			return q.executeUpdate();
 		}
 	}
 

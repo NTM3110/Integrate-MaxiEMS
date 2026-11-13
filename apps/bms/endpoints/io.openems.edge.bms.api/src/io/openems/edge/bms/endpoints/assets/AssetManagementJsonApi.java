@@ -1,6 +1,7 @@
 package io.openems.edge.bms.endpoints.assets;
 
 import java.time.Instant;
+import java.util.UUID;
 
 import org.osgi.service.component.annotations.Component;
 import org.osgi.service.component.annotations.Reference;
@@ -24,6 +25,13 @@ public class AssetManagementJsonApi implements JsonApi {
 	public static final String SAVE = "bms.assets.save";
 	public static final String LIST_HISTORY = "bms.assets.sohHistory.list";
 
+	private static final String EDIT_LEASE = "bms.assets.editLease";
+	private static final long LEASE_SECONDS = 60;
+	private EditLease editLease;
+
+	private record EditLease(String session, String id, Instant expiresAt) {
+	}
+
 	@Reference
 	private PlatformAuthenticationService authentication;
 	@Reference
@@ -41,6 +49,11 @@ public class AssetManagementJsonApi implements JsonApi {
 			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(),
 					this.assets.getString(requiredInt(params, "stringIndex")));
 		});
+		builder.handleRequest(EDIT_LEASE, call -> {
+			var params = call.getRequest().getParams();
+			this.authorize(params, PlatformRole.PLATFORM_ADMIN);
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), updateLease(params));
+		});
 		builder.handleRequest(SAVE, call -> {
 			var params = call.getRequest().getParams();
 			var principal = this.authorize(params, PlatformRole.PLATFORM_ADMIN);
@@ -48,8 +61,13 @@ public class AssetManagementJsonApi implements JsonApi {
 					? requiredInt(params, "stringIndex") : null;
 			var device = params.has("stringProfile") ? requiredObject(params, "stringProfile") : null;
 			if (index != null && device == null) throw new IllegalArgumentException("stringProfile is required");
-			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), this.assets.save(
-					requiredObject(params, "siteProfile"), index, device, principal.id()));
+			synchronized (this) {
+				if (!ownsLease(params, Instant.now())) {
+					throw new IllegalStateException("Asset edit session expired or is held by another editor. Reload the form.");
+				}
+				return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), this.assets.save(
+						requiredObject(params, "siteProfile"), index, device, principal.id()));
+			}
 		});
 		builder.handleRequest(LIST_HISTORY, call -> {
 			var params = call.getRequest().getParams();
@@ -60,6 +78,29 @@ public class AssetManagementJsonApi implements JsonApi {
 					this.assets.listSohHistory(requiredInt(params, "stringIndex"), optionalInstant(params, "from"),
 							optionalInstant(params, "to"), limit));
 		});
+	}
+
+	private synchronized JsonObject updateLease(JsonObject params) {
+		var now = Instant.now();
+		var owns = ownsLease(params, now);
+		var result = new JsonObject();
+		if ("release".equals(params.get("action").getAsString())) {
+			if (owns) this.editLease = null;
+		} else if (owns || !params.has("leaseId")
+				&& (this.editLease == null || !this.editLease.expiresAt().isAfter(now)
+						|| this.authentication.authenticateToken(this.editLease.session()).isEmpty())) {
+			var id = owns ? this.editLease.id() : UUID.randomUUID().toString();
+			this.editLease = new EditLease(params.get("token").getAsString(), id, now.plusSeconds(LEASE_SECONDS));
+			result.addProperty("leaseId", id);
+		}
+		return result;
+	}
+
+	private boolean ownsLease(JsonObject params, Instant now) {
+		return this.editLease != null && this.editLease.expiresAt().isAfter(now)
+				&& this.editLease.session().equals(params.get("token").getAsString())
+				&& params.has("leaseId") && !params.get("leaseId").isJsonNull()
+				&& this.editLease.id().equals(params.get("leaseId").getAsString());
 	}
 
 	private AuthenticatedPrincipal authorize(JsonObject params, PlatformRole role) {
