@@ -208,12 +208,16 @@ public class MonitoringAlarmProcessor implements MonitoringAlarmService {
 		}
 		var response = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
 		var json = JsonParser.parseString(response).getAsJsonObject();
-		var output = json.getAsJsonObject("strings").getAsJsonObject(Integer.toString(index));
-		if (process.exitValue() != 0 || !json.get("confirmed").getAsBoolean()
-				|| !output.get("synchronized").getAsBoolean()
-				|| output.get("alarm").getAsBoolean() != (state == SensorOutputState.ACTIVE)) {
+		if (process.exitValue() != 0 || !json.has("confirmed") || !json.get("confirmed").getAsBoolean()) {
 			throw new IllegalStateException("GPIO alarm output was not confirmed for " + stringKey + ": "
-					+ (json.has("errorCode") ? json.get("errorCode") : "READBACK_MISMATCH"));
+					+ (json.has("errorCode") ? json.get("errorCode") : "HELPER_FAILED"));
+		}
+		var strings = json.getAsJsonObject("strings");
+		var output = strings == null ? null : strings.getAsJsonObject(Integer.toString(index));
+		if (output == null || !output.has("synchronized") || !output.get("synchronized").getAsBoolean()
+				|| !output.has("alarm") || output.get("alarm").isJsonNull()
+				|| output.get("alarm").getAsBoolean() != (state == SensorOutputState.ACTIVE)) {
+			throw new IllegalStateException("GPIO alarm output readback did not match for " + stringKey);
 		}
 		this.lastOutputSync.put(stringKey, new OutputSync(state, now));
 		this.lastOutputFailure.remove(stringKey);
