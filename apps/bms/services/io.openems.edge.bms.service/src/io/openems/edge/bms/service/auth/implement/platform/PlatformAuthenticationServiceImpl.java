@@ -397,7 +397,8 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 	public List<Account> listAccounts(AuthenticatedPrincipal actor) throws SQLException {
 		requireAdministrator(actor);
 		try (var connection = this.database.getConnection(); var query = connection.prepareStatement(
-				"SELECT id,username,display_name,enabled FROM bms.auth_user ORDER BY username");
+				isR3(connection) ? "SELECT id,username,display_name,enabled FROM bms.account ORDER BY username"
+						: "SELECT id,username,display_name,enabled FROM bms.auth_user ORDER BY username");
 				var result = query.executeQuery()) {
 			var accounts = new ArrayList<Account>();
 			while (result.next()) {
@@ -426,17 +427,38 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 			var hashed = hash(password, salt);
 			try (var connection = this.database.getConnection()) {
 				connection.setAutoCommit(false);
-				try (var insert = connection.prepareStatement("""
-						INSERT INTO bms.auth_user(id,username,display_name,password_hash,salt) VALUES (?,?,?,?,?)
-						""")) {
-					insert.setObject(1, id);
-					insert.setString(2, username);
-					insert.setString(3, name);
-					insert.setBytes(4, hashed);
-					insert.setBytes(5, salt);
-					insert.executeUpdate();
-					saveRoles(connection, id, roles);
-					this.audit(connection, actor.id(), "ACCOUNT_CREATED", id + " roles=" + roleList(roles));
+				try {
+					if (isR3(connection)) {
+						var role = singleRole(roles);
+						try (var insert = connection.prepareStatement("""
+								INSERT INTO bms.account (id,username,credential_epoch,display_name,enabled,bms_role,
+								    password_hash,salt,algorithm,changed_at,row_epoch)
+								VALUES (?,?,1,?,true,?,?,?,'PBKDF2_SHA256_600000',now(),1)
+								""")) {
+							insert.setObject(1, id);
+							insert.setString(2, username);
+							insert.setString(3, name);
+							insert.setString(4, role.name());
+							insert.setBytes(5, hashed);
+							insert.setBytes(6, salt);
+							insert.executeUpdate();
+						}
+						auditAccountChangeR3(connection, actor, "ACCOUNT_CREATED", null,
+								new Account(id, username, name, true, roles), null, 1, 0);
+					} else {
+						try (var insert = connection.prepareStatement("""
+									INSERT INTO bms.auth_user(id,username,display_name,password_hash,salt) VALUES (?,?,?,?,?)
+									""")) {
+								insert.setObject(1, id);
+								insert.setString(2, username);
+								insert.setString(3, name);
+								insert.setBytes(4, hashed);
+								insert.setBytes(5, salt);
+								insert.executeUpdate();
+								saveRoles(connection, id, roles);
+								this.audit(connection, actor.id(), "ACCOUNT_CREATED", id + " roles=" + roleList(roles));
+						}
+					}
 					connection.commit();
 					return new Account(id, username, name, true, roles);
 				} catch (SQLException | RuntimeException error) {
@@ -463,6 +485,11 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 		try (var connection = this.database.getConnection()) {
 			connection.setAutoCommit(false);
 			try {
+				if (isR3(connection)) {
+					var updated = updateAccountR3(connection, actor, id, enabled, singleRole(roles));
+					connection.commit();
+					return updated;
+				}
 				// Serialize admin availability checks with account updates.
 				try (var lock = connection.createStatement()) {
 					lock.execute("LOCK TABLE bms.auth_user IN SHARE ROW EXCLUSIVE MODE");
@@ -495,6 +522,87 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 				connection.rollback();
 				throw error;
 			}
+		}
+	}
+
+	private static PlatformRole singleRole(Set<PlatformRole> roles) {
+		if (roles.size() != 1) throw new IllegalArgumentException("Select one role for the account");
+		return roles.iterator().next();
+	}
+
+	private static Account updateAccountR3(java.sql.Connection connection, AuthenticatedPrincipal actor, UUID id,
+			boolean enabled, PlatformRole role) throws SQLException {
+		try (var lock = connection.createStatement()) {
+			lock.execute("LOCK TABLE bms.account IN SHARE ROW EXCLUSIVE MODE");
+		}
+		Account before;
+		long epoch;
+		try (var query = connection.prepareStatement(
+				"SELECT username,display_name,enabled,bms_role,credential_epoch FROM bms.account WHERE id=?")) {
+			query.setObject(1, id);
+			try (var row = query.executeQuery()) {
+				if (!row.next()) throw new IllegalArgumentException("Account was not found");
+				before = new Account(id, row.getString(1), row.getString(2), row.getBoolean(3),
+						Set.of(PlatformRole.valueOf(row.getString(4))));
+				epoch = row.getLong(5);
+			}
+		}
+		if (before.enabled() && before.roles().contains(PlatformRole.PLATFORM_ADMIN)
+				&& (!enabled || role != PlatformRole.PLATFORM_ADMIN)) {
+			try (var query = connection.prepareStatement(
+					"SELECT 1 FROM bms.account WHERE enabled AND bms_role='PLATFORM_ADMIN' AND id<>? LIMIT 1")) {
+				query.setObject(1, id);
+				try (var row = query.executeQuery()) {
+					if (!row.next()) throw new IllegalArgumentException("The device must retain an active administrator");
+				}
+			}
+		}
+		var after = new Account(id, before.username(), before.name(), enabled, Set.of(role));
+		if (before.equals(after)) return before;
+		try (var update = connection.prepareStatement("""
+				UPDATE bms.account SET enabled=?,bms_role=?,credential_epoch=credential_epoch+1,
+				    row_epoch=row_epoch+1,changed_at=now() WHERE id=?
+				""")) {
+			update.setBoolean(1, enabled);
+			update.setString(2, role.name());
+			update.setObject(3, id);
+			update.executeUpdate();
+		}
+		int revoked;
+		try (var revoke = connection.prepareStatement(
+				"UPDATE bms.account_session SET revoked_at=now() WHERE account_id=? AND revoked_at IS NULL")) {
+			revoke.setObject(1, id);
+			revoked = revoke.executeUpdate();
+		}
+		auditAccountChangeR3(connection, actor, "ACCOUNT_UPDATED", before, after, epoch, epoch + 1, revoked);
+		return after;
+	}
+
+	private static void auditAccountChangeR3(java.sql.Connection connection, AuthenticatedPrincipal actor,
+			String command, Account before, Account after, Long priorEpoch, long epoch, int revoked) throws SQLException {
+		try (var insert = connection.prepareStatement("""
+				INSERT INTO bms.audit_action (recorded_at,actor_kind,actor_account_id,actor_name_at_action,
+				    actor_role_at_action,command_code,outcome,account_target_account_id,account_observation_state,
+				    account_credential_epoch_before,account_credential_epoch_after,account_revoked_session_count,
+				    account_before_display_name,account_before_enabled,account_before_bms_role,
+				    account_after_display_name,account_after_enabled,account_after_bms_role)
+				SELECT now(),'ACCOUNT',id,display_name,bms_role,?,'SUCCESS',?,?,?,?,?,?,?,?,?,?,?
+				FROM bms.account WHERE id=?
+				""")) {
+			insert.setString(1, command);
+			insert.setObject(2, after.id());
+			insert.setString(3, before == null ? "ABSENT" : "PRESENT");
+			insert.setObject(4, priorEpoch);
+			insert.setLong(5, epoch);
+			insert.setInt(6, revoked);
+			insert.setString(7, before == null ? null : before.name());
+			insert.setObject(8, before == null ? null : before.enabled());
+			insert.setString(9, before == null ? null : singleRole(before.roles()).name());
+			insert.setString(10, after.name());
+			insert.setBoolean(11, after.enabled());
+			insert.setString(12, singleRole(after.roles()).name());
+			insert.setObject(13, actor.id());
+			if (insert.executeUpdate() != 1) throw new SQLException("Unable to record the account change");
 		}
 	}
 

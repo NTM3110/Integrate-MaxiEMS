@@ -298,6 +298,19 @@ public class CalibrationEventStore {
 						row.getTimestamp("created_at").toInstant(), instant(row.getTimestamp("closed_at")),
 						instant(row.getTimestamp("approved_at")), row.getObject("approved_id", UUID.class),
 						row.getString("approved_name"));
+				var blockers = List.<String>of();
+				if (state == EventStatus.DRAFT) {
+					var version = currentStringVersion(connection, summary.stringId(), true);
+					if (version == null) {
+						blockers = List.of("STRING_CONFIGURATION_UNAVAILABLE");
+					} else {
+						try {
+							config = applyStringVersion(config, version);
+						} catch (IllegalArgumentException invalid) {
+							blockers = List.of("STRING_CONFIGURATION_INVALID");
+						}
+					}
+				}
 				var stages = new ArrayList<Stage>();
 				var processes = new ArrayList<Process>();
 				readR3Steps(connection, id, config, stages, processes);
@@ -313,7 +326,7 @@ public class CalibrationEventStore {
 						while (accepted.next()) missing.remove(accepted.getString(1));
 					}
 				}
-				return new EventDetail(summary, config, null, List.of(), missing, stages, processes, List.of());
+				return new EventDetail(summary, config, null, blockers, missing, stages, processes, List.of());
 			}
 		}
 	}
@@ -1750,7 +1763,7 @@ public class CalibrationEventStore {
 			try (var row = query.executeQuery()) {
 				if (!row.next()) return null;
 				return new DraftStringVersion(row.getLong(1), row.getInt(2), row.getDouble(3), row.getDouble(4),
-						row.getDouble(5), row.getDouble(6), row.getDouble(7), row.getDouble(8));
+						row.getDouble(5), row.getDouble(6), number(row, 7), number(row, 8));
 			}
 		}
 	}

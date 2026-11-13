@@ -317,11 +317,15 @@ public class R3StringRepositoryPostgresTest {
 		assertTrue(events.list(initial.id()).stream().anyMatch(event -> event.id() == draft.event().id()));
 		assertThrows(IllegalArgumentException.class, () -> events.start(draft.event().id(), 1, principal));
 		assertEquals(EventStatus.DRAFT, events.get(draft.event().id()).event().status());
-		store.synchronize(definition(560));
+		store.synchronize(definition(560, 120));
+		assertEquals(120, events.get(draft.event().id()).configuration().ratedCapacityAh(), 0);
 		var active = events.start(draft.event().id(), 1, principal);
 		assertEquals(EventStatus.ACTIVE, active.event().status());
 		assertEquals(2, active.event().eventVersion());
 		assertEquals(24, active.configuration().cellCount());
+		assertEquals(120, active.configuration().ratedCapacityAh(), 0);
+		store.synchronize(definition(570, 140));
+		assertEquals(120, events.get(active.event().id()).configuration().ratedCapacityAh(), 0);
 		assertEquals(active.stages().getFirst().id(), active.event().currentStageId().longValue());
 		assertEquals(active.event(), events.get(active.event().id()).event());
 		assertThrows(RuntimeException.class, () -> events.start(active.event().id(), 1, principal));
@@ -445,6 +449,18 @@ public class R3StringRepositoryPostgresTest {
 		assertEquals("Sensor signals unavailable", abortedHistory.transitions().getLast().reason());
 		assertTrue(abortedHistory.evidence().stream().anyMatch(item -> code.equals(item.evidenceType())));
 
+		var viewerPassword = UUID.randomUUID().toString();
+		var viewer = auth.createAccount(principal, "r3-viewer", "R3 viewer", viewerPassword.toCharArray(),
+				Set.of(PlatformRole.BMS_VIEWER));
+		var viewerLogin = auth.authenticate("r3-viewer", viewerPassword.toCharArray()).orElseThrow();
+		var viewerPrincipal = auth.authenticateToken(viewerLogin.token()).orElseThrow();
+		assertThrows(SecurityException.class, () -> auth.listAccounts(viewerPrincipal));
+		assertTrue(auth.listAccounts(principal).contains(viewer));
+		assertThrows(IllegalArgumentException.class,
+				() -> auth.updateAccount(principal, principal.id(), false, Set.of(PlatformRole.BMS_VIEWER)));
+		assertFalse(auth.updateAccount(principal, viewer.id(), false, viewer.roles()).enabled());
+		assertTrue(auth.authenticateToken(viewerLogin.token()).isEmpty());
+
 		assertTrue(auth.logout(login.token()));
 		assertTrue(auth.authenticateToken(login.token()).isEmpty());
 		var secondLogin = auth.authenticate("r3-test-admin", fixturePassword.toCharArray()).orElseThrow();
@@ -472,7 +488,11 @@ public class R3StringRepositoryPostgresTest {
 	}
 
 	private static Definition definition(double resistance) {
-		return new Definition(1, "R3 test string", 24, "Brand", "Model", 100, 1.8, 2.25, 2.35, resistance,
+		return definition(resistance, 100);
+	}
+
+	private static Definition definition(double resistance, double capacity) {
+		return new Definition(1, "R3 test string", 24, "Brand", "Model", capacity, 1.8, 2.25, 2.35, resistance,
 				0, 0, 0, 0, "bridge0", 1);
 	}
 }
