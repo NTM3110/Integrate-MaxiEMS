@@ -3096,6 +3096,10 @@ public class CalibrationEventStore {
 				}
 			}
 		}
+		try (var publishSoh = connection.prepareStatement("SELECT bms.publish_asset_event_soh(?)")) {
+			publishSoh.setLong(1, detail.event().id());
+			publishSoh.execute();
+		}
 		return readR3Detail(connection, detail.event().id());
 	}
 

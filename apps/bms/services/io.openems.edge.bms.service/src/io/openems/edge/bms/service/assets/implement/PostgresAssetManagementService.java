@@ -249,13 +249,14 @@ public class PostgresAssetManagementService implements AssetManagementService {
 			var stringId = findStringId(connection, stringIndex, r3);
 			var points = new JsonArray();
 			try (var statement = connection.prepareStatement("""
-					SELECT h.%s,h.measured_at,h.source FROM bms.%s h
+					SELECT h.%s,h.measured_at,h.source,%s FROM bms.%s h
 					JOIN bms.asset a ON a.id=h.asset_id
 					WHERE a.string_id=? AND a.asset_type=?
 					AND (CAST(? AS timestamptz) IS NULL OR h.measured_at >= ?)
 					AND (CAST(? AS timestamptz) IS NULL OR h.measured_at <= ?)
 					ORDER BY h.measured_at DESC,h.id DESC LIMIT ?
-					""".formatted(r3 ? "soh_pct" : "soh", r3 ? "asset_soh_entry" : "asset_soh_history"))) {
+					""".formatted(r3 ? "soh_pct" : "soh", r3 ? "h.source_event_id" : "NULL::bigint",
+							r3 ? "asset_soh_entry" : "asset_soh_history"))) {
 				statement.setObject(1, stringId);
 				statement.setString(2, TYPE);
 				for (int parameter : new int[] { 3, 4 }) {
@@ -273,6 +274,7 @@ public class PostgresAssetManagementService implements AssetManagementService {
 						point.addProperty("soh", rows.getBigDecimal(1));
 						point.addProperty("measuredAt", rows.getTimestamp(2).toInstant().toString());
 						point.addProperty("source", rows.getString(3));
+						point.addProperty("sourceEventId", rows.getObject(4, Long.class));
 						points.add(point);
 					}
 				}

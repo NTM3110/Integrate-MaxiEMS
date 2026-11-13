@@ -72,7 +72,7 @@ DECLARE
     approved record;
 BEGIN
     SELECT installed_schema_version INTO installed_version FROM bms.site WHERE id=1;
-    IF installed_version=4 THEN RETURN; END IF;
+    IF installed_version>=4 THEN RETURN; END IF;
     IF installed_version IS DISTINCT FROM 3 THEN
         RAISE EXCEPTION 'Expected R3 schema version 3' USING ERRCODE='55000';
     END IF;
