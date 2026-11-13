@@ -8,7 +8,9 @@ import java.sql.Types;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.Arrays;
 import java.util.List;
+import java.util.stream.Collectors;
 import java.util.UUID;
 
 import org.osgi.service.component.annotations.Component;
@@ -27,6 +29,8 @@ public class PostgresAssetManagementService implements AssetManagementService {
 	private static final String TYPE = "BMS_STRING_PROFILE";
 	private static final String[] SITE_FIELDS = { "owner", "operationalTeam", "substation", "coordinates",
 			"maxicomSerial" };
+	private static final String[] SITE_COLUMNS = { "owner", "operational_team", "substation", "coordinates",
+			"maxicom_serial" };
 	private static final String[] STRING_FIELDS = { "dcLevel", "batteryBankId", "manufacturer", "technology",
 			"normalVoltage", "batchLotNumber", "manufacturingDate", "commissioningDate", "installationDate",
 			"responsiblePerson", "sensorMapping", "sensorCalibrationStatus", "currentLimit", "testOcv",
@@ -48,14 +52,14 @@ public class PostgresAssetManagementService implements AssetManagementService {
 	@Override
 	public JsonObject getSite() throws SQLException {
 		try (var connection = this.database.getConnection()) {
-			return site(connection);
+			return site(connection, this.database.usesR3Schema());
 		}
 	}
 
 	@Override
 	public JsonObject getString(int stringIndex) throws SQLException {
 		try (var connection = this.database.getConnection()) {
-			return string(connection, stringIndex);
+			return string(connection, stringIndex, this.database.usesR3Schema());
 		}
 	}
 
@@ -80,7 +84,12 @@ public class PostgresAssetManagementService implements AssetManagementService {
 		try (var connection = this.database.getConnection()) {
 			connection.setAutoCommit(false);
 			try {
-				UUID stringId = stringIndex == null ? null : findStringId(connection, stringIndex);
+				if (this.database.usesR3Schema()) {
+					var result = saveR3(connection, site, stringIndex, device, updatedBy);
+					connection.commit();
+					return result;
+				}
+				UUID stringId = stringIndex == null ? null : findStringId(connection, stringIndex, false);
 				try (var statement = connection.prepareStatement("""
 						INSERT INTO bms.asset_site_profile(id,owner,operational_team,substation,coordinates,maxicom_serial,updated_at,updated_by)
 						VALUES (1,?,?,?,?,?,now(),?)
@@ -94,9 +103,9 @@ public class PostgresAssetManagementService implements AssetManagementService {
 					statement.executeUpdate();
 				}
 				if (device != null) upsertAsset(connection, stringId, device);
-				var result = site(connection);
+				var result = site(connection, false);
 				if (device != null) {
-					var saved = string(connection, stringIndex);
+					var saved = string(connection, stringIndex, false);
 					result.add("stringProfile", saved.get("profile"));
 					result.add("stringId", saved.get("stringId"));
 				}
@@ -110,21 +119,143 @@ public class PostgresAssetManagementService implements AssetManagementService {
 		}
 	}
 
+	private static JsonObject saveR3(Connection connection, JsonObject siteProfile, Integer stringIndex,
+			JsonObject stringProfile, UUID actor) throws SQLException {
+		// The form saves the singleton site and optionally a string profile together.
+		Object[] siteBefore;
+		try (var query = connection.prepareStatement("SELECT row_epoch," + String.join(",", SITE_COLUMNS)
+				+ " FROM bms.site WHERE id=1 FOR UPDATE"); var row = query.executeQuery()) {
+			if (!row.next()) throw new SQLException("R3 site is missing");
+			siteBefore = rowValues(row, SITE_COLUMNS.length + 1);
+		}
+		var siteAfter = Arrays.stream(SITE_FIELDS).map(field -> nullable(siteProfile, field)).toArray();
+		try (var update = connection.prepareStatement("UPDATE bms.site SET row_epoch=row_epoch+1,"
+				+ assignments(SITE_COLUMNS) + " WHERE id=1")) {
+			bind(update, 1, siteAfter);
+			update.executeUpdate();
+		}
+		Object[] assetBefore = new Object[STRING_COLUMNS.length + 2];
+		Object[] assetAfter = new Object[STRING_COLUMNS.length];
+		UUID assetId = null;
+		if (stringProfile != null) {
+			var stringId = findStringId(connection, stringIndex, true);
+			try (var query = connection.prepareStatement("SELECT id,row_epoch," + String.join(",", STRING_COLUMNS)
+					+ " FROM bms.asset WHERE string_id=? AND asset_type=? FOR UPDATE")) {
+				query.setObject(1, stringId);
+				query.setString(2, TYPE);
+				try (var row = query.executeQuery()) {
+					if (row.next()) assetBefore = rowValues(row, assetBefore.length);
+				}
+			}
+			assetAfter = Arrays.stream(STRING_FIELDS).map(field -> profileValue(stringProfile, field)).toArray();
+			assetId = (UUID) assetBefore[0];
+			if (assetId == null) {
+				assetId = UUID.randomUUID();
+				try (var insert = connection.prepareStatement("INSERT INTO bms.asset(id,string_id,asset_type,row_epoch,"
+						+ String.join(",", STRING_COLUMNS) + ") VALUES (?,?,?,1," + placeholders(STRING_COLUMNS.length)
+						+ ")")) {
+					insert.setObject(1, assetId);
+					insert.setObject(2, stringId);
+					insert.setString(3, TYPE);
+					bind(insert, 4, assetAfter);
+					insert.executeUpdate();
+				}
+			} else {
+				try (var update = connection.prepareStatement("UPDATE bms.asset SET row_epoch=row_epoch+1,"
+						+ assignments(STRING_COLUMNS) + " WHERE id=?")) {
+					bind(update, 1, assetAfter);
+					update.setObject(STRING_COLUMNS.length + 1, assetId);
+					update.executeUpdate();
+				}
+			}
+		}
+		long actionId;
+		try (var action = connection.prepareStatement("""
+				INSERT INTO bms.audit_action (recorded_at,actor_kind,actor_account_id,actor_name_at_action,
+				    actor_role_at_action,command_code,outcome)
+				SELECT now(),'ACCOUNT',id,display_name,bms_role,'SAVE_ASSET','SUCCESS'
+				FROM bms.account WHERE id=? AND enabled RETURNING id
+				""")) {
+			action.setObject(1, actor);
+			try (var row = action.executeQuery()) {
+				if (!row.next()) throw new SQLException("Unable to record Asset save actor");
+				actionId = row.getLong(1);
+			}
+		}
+		var columns = String.join(",", auditColumns("before_site_", SITE_COLUMNS),
+				auditColumns("before_asset_", STRING_COLUMNS), auditColumns("after_site_", SITE_COLUMNS),
+				auditColumns("after_asset_", STRING_COLUMNS));
+		try (var audit = connection.prepareStatement("""
+				INSERT INTO bms.asset_change (action_id,asset_id,site_observation,asset_observation,
+				    expected_site_epoch,expected_asset_epoch,%s) VALUES (%s)
+				""".formatted(columns, placeholders(6 + 2 * (SITE_COLUMNS.length + STRING_COLUMNS.length))))) {
+			audit.setLong(1, actionId);
+			audit.setObject(2, assetId);
+			audit.setString(3, "KNOWN");
+			audit.setString(4, stringProfile == null ? "NOT_READ" : assetBefore[0] == null ? "ABSENT" : "KNOWN");
+			audit.setObject(5, siteBefore[0]);
+			audit.setObject(6, assetBefore[1]);
+			int index = bind(audit, 7, Arrays.copyOfRange(siteBefore, 1, siteBefore.length));
+			index = bind(audit, index, Arrays.copyOfRange(assetBefore, 2, assetBefore.length));
+			index = bind(audit, index, siteAfter);
+			bind(audit, index, assetAfter);
+			audit.executeUpdate();
+		}
+		var result = site(connection, true);
+		result.add("siteProfile", result.remove("profile"));
+		if (stringIndex != null) {
+			var asset = string(connection, stringIndex, true);
+			result.add("stringProfile", asset.get("profile"));
+			result.add("stringId", asset.get("stringId"));
+		}
+		return result;
+	}
+
+	private static Object profileValue(JsonObject profile, String field) {
+		if (isDate(field)) return date(profile, field);
+		var value = nullable(profile, field);
+		return value != null && isNumeric(field) ? new BigDecimal(value) : value;
+	}
+
+	private static Object[] rowValues(java.sql.ResultSet row, int size) throws SQLException {
+		var values = new Object[size];
+		for (int i = 0; i < size; i++) values[i] = row.getObject(i + 1);
+		return values;
+	}
+
+	private static int bind(java.sql.PreparedStatement statement, int index, Object[] values) throws SQLException {
+		for (var value : values) statement.setObject(index++, value);
+		return index;
+	}
+
+	private static String assignments(String[] columns) {
+		return Arrays.stream(columns).map(column -> column + "=?").collect(Collectors.joining(","));
+	}
+
+	private static String auditColumns(String prefix, String[] columns) {
+		return Arrays.stream(columns).map(column -> prefix + column).collect(Collectors.joining(","));
+	}
+
+	private static String placeholders(int count) {
+		return String.join(",", java.util.Collections.nCopies(count, "?"));
+	}
+
 	@Override
 	public JsonObject listSohHistory(int stringIndex, Instant from, Instant to, int limit) throws SQLException {
 		if (limit < 1 || limit > 500) throw new IllegalArgumentException("limit must be between 1 and 500");
 		if (from != null && to != null && from.isAfter(to)) throw new IllegalArgumentException("from must not exceed to");
 		try (var connection = this.database.getConnection()) {
-			var stringId = findStringId(connection, stringIndex);
+			var r3 = this.database.usesR3Schema();
+			var stringId = findStringId(connection, stringIndex, r3);
 			var points = new JsonArray();
 			try (var statement = connection.prepareStatement("""
-					SELECT h.soh,h.measured_at,h.source FROM bms.asset_soh_history h
+					SELECT h.%s,h.measured_at,h.source FROM bms.%s h
 					JOIN bms.asset a ON a.id=h.asset_id
 					WHERE a.string_id=? AND a.asset_type=?
 					AND (CAST(? AS timestamptz) IS NULL OR h.measured_at >= ?)
 					AND (CAST(? AS timestamptz) IS NULL OR h.measured_at <= ?)
 					ORDER BY h.measured_at DESC,h.id DESC LIMIT ?
-					""")) {
+					""".formatted(r3 ? "soh_pct" : "soh", r3 ? "asset_soh_entry" : "asset_soh_history"))) {
 				statement.setObject(1, stringId);
 				statement.setString(2, TYPE);
 				for (int parameter : new int[] { 3, 4 }) {
@@ -152,11 +283,15 @@ public class PostgresAssetManagementService implements AssetManagementService {
 		}
 	}
 
-	private static JsonObject site(Connection connection) throws SQLException {
+	private static JsonObject site(Connection connection, boolean r3) throws SQLException {
 		var result = new JsonObject();
 		result.add("profile", JsonNull.INSTANCE);
 		result.add("updatedAt", JsonNull.INSTANCE);
-		try (var statement = connection.prepareStatement("""
+		try (var statement = connection.prepareStatement(r3 ? """
+				SELECT owner,operational_team,substation,coordinates,maxicom_serial,
+				    (SELECT max(a.recorded_at) FROM bms.asset_change c JOIN bms.audit_action a ON a.id=c.action_id)
+				FROM bms.site WHERE id=1
+				""" : """
 				SELECT owner,operational_team,substation,coordinates,maxicom_serial,updated_at
 				FROM bms.asset_site_profile WHERE id=1
 				""")) {
@@ -165,22 +300,27 @@ public class PostgresAssetManagementService implements AssetManagementService {
 					var profile = new JsonObject();
 					for (int i = 0; i < SITE_FIELDS.length; i++) addString(profile, SITE_FIELDS[i], rows.getString(i + 1));
 					result.add("profile", profile);
-					result.addProperty("updatedAt", rows.getTimestamp(6).toInstant().toString());
+					var timestamp = rows.getTimestamp(6);
+					if (timestamp != null) result.addProperty("updatedAt", timestamp.toInstant().toString());
 				}
 			}
 		}
 		return result;
 	}
 
-	private static JsonObject string(Connection connection, int stringIndex) throws SQLException {
-		var stringId = findStringId(connection, stringIndex);
+	private static JsonObject string(Connection connection, int stringIndex, boolean r3) throws SQLException {
+		var stringId = findStringId(connection, stringIndex, r3);
 		var result = new JsonObject();
 		result.addProperty("stringId", stringId.toString());
-		result.add("reference", testReference(connection, stringId));
+		result.add("reference", r3 ? testReferenceR3(connection, stringId) : testReference(connection, stringId));
 		result.add("profile", JsonNull.INSTANCE);
 		result.add("updatedAt", JsonNull.INSTANCE);
-		var query = "SELECT " + String.join(",", STRING_COLUMNS)
-				+ ",updated_at FROM bms.asset WHERE string_id=? AND asset_type=?";
+		var updatedAt = r3 ? """
+				(SELECT max(a.recorded_at) FROM bms.asset_change c JOIN bms.audit_action a ON a.id=c.action_id
+				    WHERE c.asset_id=asset.id)
+				""" : "updated_at";
+		var query = "SELECT " + String.join(",", STRING_COLUMNS) + "," + updatedAt
+				+ " FROM bms.asset WHERE string_id=? AND asset_type=?";
 		try (var statement = connection.prepareStatement(query)) {
 			statement.setObject(1, stringId);
 			statement.setString(2, TYPE);
@@ -193,7 +333,8 @@ public class PostgresAssetManagementService implements AssetManagementService {
 								? decimal.toPlainString() : value == null ? null : value.toString());
 					}
 					result.add("profile", profile);
-					result.addProperty("updatedAt", rows.getTimestamp(STRING_FIELDS.length + 1).toInstant().toString());
+					var timestamp = rows.getTimestamp(STRING_FIELDS.length + 1);
+					if (timestamp != null) result.addProperty("updatedAt", timestamp.toInstant().toString());
 				}
 			}
 		}
@@ -233,19 +374,62 @@ public class PostgresAssetManagementService implements AssetManagementService {
 				ORDER BY e.baseline_approved_at DESC,e.id DESC LIMIT 1
 				""")) {
 			query.setObject(1, stringId);
-			try (var row = query.executeQuery()) {
-				if (!row.next()) return JsonNull.INSTANCE;
-				var result = new JsonObject();
-				result.addProperty("eventId", row.getLong(1));
-				result.addProperty("eventType", row.getString(2));
-				result.addProperty("approvedAt", row.getTimestamp(3).toInstant().toString());
-				var keys = List.of("vocV", "floatVoltageV", "floatCurrentA", "averageResistanceUohm",
-						"averageCellTemperatureC", "socPct", "sohPct");
-				for (int index = 0; index < keys.size(); index++) {
-					result.addProperty(keys.get(index), row.getBigDecimal(index + 4));
-				}
-				return result;
+			return readReference(query);
+		}
+	}
+
+	private static com.google.gson.JsonElement readReference(java.sql.PreparedStatement query) throws SQLException {
+		try (var row = query.executeQuery()) {
+			if (!row.next()) return JsonNull.INSTANCE;
+			var result = new JsonObject();
+			result.addProperty("eventId", row.getLong(1));
+			result.addProperty("eventType", row.getString(2));
+			result.addProperty("approvedAt", row.getTimestamp(3).toInstant().toString());
+			var keys = List.of("vocV", "floatVoltageV", "floatCurrentA", "averageResistanceUohm",
+					"averageCellTemperatureC", "socPct", "sohPct");
+			for (int index = 0; index < keys.size(); index++) {
+				result.addProperty(keys.get(index), row.getBigDecimal(index + 4));
 			}
+			return result;
+		}
+	}
+
+	private static com.google.gson.JsonElement testReferenceR3(Connection connection, UUID stringId) throws SQLException {
+		try (var query = connection.prepareStatement("""
+				SELECT e.id,e.event_type,approved.approved_at,voc.battery_voltage_v,
+				    floated.battery_voltage_v,abs(floated.domain_current_a),floated.average_cell_resistance_uohm,
+				    floated.average_cell_temperature_c,floated.battery_soc_pct,floated.battery_soh_average_pct
+				FROM bms.calibration_event e
+				JOIN LATERAL (
+				    SELECT a.recorded_at AS approved_at FROM bms.calibration_action c
+				    JOIN bms.audit_action a ON a.id=c.action_id
+				    WHERE c.event_id=e.id AND c.effect_kind='BASELINE_APPROVAL'
+				    ORDER BY c.event_action_order DESC LIMIT 1
+				) approved ON true
+				LEFT JOIN LATERAL (
+				    SELECT m.battery_voltage_v FROM bms.calibration_step stage
+				    JOIN bms.calibration_step step ON step.parent_stage_id=stage.id
+				    JOIN bms.measurement_use u ON u.run_id=step.current_run_id AND u.purpose='CALIBRATION'
+				    JOIN bms.measurement m ON m.id=u.measurement_id
+				    JOIN bms.measurement_reason reason ON reason.use_id=u.id AND reason.reason_code='FINAL_SNAPSHOT'
+				    WHERE stage.event_id=e.id AND step.step_type='VOC_BASELINE_CAPTURE' AND u.quality='VALID'
+				    ORDER BY m.measured_at DESC,u.id DESC LIMIT 1
+				) voc ON true
+				LEFT JOIN LATERAL (
+				    SELECT m.* FROM bms.calibration_step stage
+				    JOIN bms.calibration_step step ON step.parent_stage_id=stage.id
+				    JOIN bms.measurement_use u ON u.run_id=step.current_run_id AND u.purpose='CALIBRATION'
+				    JOIN bms.measurement m ON m.id=u.measurement_id
+				    JOIN bms.measurement_reason reason ON reason.use_id=u.id AND reason.reason_code='FINAL_SNAPSHOT'
+				    WHERE stage.event_id=e.id AND step.step_type='RECOVERY_FLOAT_STABILIZATION' AND u.quality='VALID'
+				    ORDER BY m.measured_at DESC,u.id DESC LIMIT 1
+				) floated ON true
+				WHERE e.string_id=? AND e.status='COMPLETED'
+				    AND e.event_type IN ('INITIAL_BASELINE','SIX_MONTH_INSPECTION')
+				ORDER BY approved.approved_at DESC,e.id DESC LIMIT 1
+				""")) {
+			query.setObject(1, stringId);
+			return readReference(query);
 		}
 	}
 
@@ -253,10 +437,12 @@ public class PostgresAssetManagementService implements AssetManagementService {
 		json.addProperty(key, value == null ? "" : value);
 	}
 
-	private static UUID findStringId(Connection connection, int stringIndex) throws SQLException {
+	private static UUID findStringId(Connection connection, int stringIndex, boolean r3) throws SQLException {
 		if (stringIndex < 1) throw new IllegalArgumentException("Invalid stringIndex");
-		try (var statement = connection.prepareStatement("SELECT id FROM bms.bms_string WHERE string_index=?")) {
-			statement.setInt(1, stringIndex);
+		try (var statement = connection.prepareStatement(r3 ? "SELECT id FROM bms.battery_string WHERE string_key=? AND config_present"
+				: "SELECT id FROM bms.bms_string WHERE string_index=?")) {
+			if (r3) statement.setString(1, "str" + stringIndex);
+			else statement.setInt(1, stringIndex);
 			try (var rows = statement.executeQuery()) {
 				if (rows.next()) return (UUID) rows.getObject(1);
 			}
