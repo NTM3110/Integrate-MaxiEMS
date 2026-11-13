@@ -419,7 +419,8 @@ public class CalibrationEventStore {
 				    rt.recommendation,rt.endpoint_sample_id,rt.quality, EXISTS (
 				        SELECT 1 FROM bms.calibration_run child
 				        JOIN bms.calibration_runtime discharge ON discharge.run_id=child.id
-				        WHERE child.parent_stage_run_id=r.id AND discharge.safety_confirmed_action_id IS NOT NULL)
+				        WHERE child.parent_stage_run_id=r.id AND discharge.safety_confirmed_action_id IS NOT NULL),
+				    r.demo_time_scale_factor
 				FROM bms.calibration_step s
 				LEFT JOIN bms.calibration_step parent ON parent.id=s.parent_stage_id
 				LEFT JOIN bms.calibration_run r ON r.id=s.current_run_id
@@ -439,6 +440,9 @@ public class CalibrationEventStore {
 					if ("STAGE".equals(rows.getString(2))) {
 						var properties = new JsonObject();
 						properties.addProperty("attemptNumber", rows.getInt(6));
+						if (rows.getObject(20) != null) {
+							properties.addProperty(CalibrationDemoTimeScale.STAGE_PROPERTY, rows.getInt(20));
+						}
 						if (CalibrationStageType.INITIAL_CHARGE.name().equals(type) && rows.getInt(13) == 2
 								|| Set.of("RECHARGE", "POST_RECHARGE_FLOAT", "BASELINE_CAPTURE").contains(type)
 										&& rows.getInt(13) == 1
@@ -1772,6 +1776,7 @@ public class CalibrationEventStore {
 		CalibrationDemoTimeScale.requireSupported(command.demoTimeScaleFactor());
 		try (var connection = this.database.getConnection()) {
 			return transaction(connection, c -> {
+				if (this.database.usesR3Schema()) return configureR3DemoTimeScale(c, command, actor);
 				var detail = loadDetail(c, command.calibrationEventId(), true);
 				CalibrationCommandValidator.requireVersion(detail, command.expectedEventVersion());
 				var stage = requireCurrentStage(detail, command.calibrationStageId());
@@ -1805,6 +1810,53 @@ public class CalibrationEventStore {
 				return loadDetail(c, detail.event().id(), false);
 			});
 		}
+	}
+
+	private static EventDetail configureR3DemoTimeScale(Connection c, ConfigureDemoTimeScaleCommand command,
+			AuthenticatedPrincipal actor) throws SQLException {
+		try (var lock = c.prepareStatement("SELECT id FROM bms.calibration_event WHERE id=? FOR UPDATE")) {
+			lock.setLong(1, command.calibrationEventId());
+			try (var row = lock.executeQuery()) {
+				if (!row.next()) throw new IllegalArgumentException("Calibration event was not found");
+			}
+		}
+		var detail = readR3Detail(c, command.calibrationEventId());
+		CalibrationCommandValidator.requireVersion(detail, command.expectedEventVersion());
+		var stage = requireCurrentStage(detail, command.calibrationStageId());
+		if (detail.event().eventType() != CalibrationEventType.INITIAL_BASELINE
+				|| detail.event().status() != EventStatus.ACTIVE || stage.type() != CalibrationStageType.PREREQUISITES
+				|| stage.state() != StageState.ACTIVE) {
+			throw new IllegalArgumentException("Demo speed can change only on active Initial Baseline Prerequisites");
+		}
+		try (var q = c.prepareStatement("""
+				WITH current AS (
+				    SELECT id,current_stage_run_id FROM bms.calibration_event WHERE id=?
+				), updated AS (
+				    UPDATE bms.calibration_run r SET demo_time_scale_factor=?
+				    FROM current e WHERE r.id=e.current_stage_run_id RETURNING r.id,r.step_id
+				), event AS (
+				    UPDATE bms.calibration_event e SET event_version=event_version+1
+				    WHERE e.id=? AND EXISTS (SELECT 1 FROM updated) RETURNING e.id,e.event_version
+				), audit AS (
+				    INSERT INTO bms.audit_action (recorded_at,actor_kind,actor_account_id,actor_name_at_action,
+				        actor_role_at_action,command_code,outcome,reason)
+				    SELECT now(),'ACCOUNT',a.id,a.display_name,a.bms_role,'CONFIGURE_DEMO_TIME_SCALE','SUCCESS',?
+				    FROM bms.account a CROSS JOIN event WHERE a.id=? AND a.enabled RETURNING id
+				)
+				INSERT INTO bms.calibration_action (action_id,event_id,step_id,run_id,event_action_order,
+				    resulting_event_version,run_state_before,run_state_after,scope_order,scope_kind,effect_kind)
+				SELECT a.id,e.id,u.step_id,u.id,(SELECT COALESCE(max(event_action_order),-1)+1
+				    FROM bms.calibration_action WHERE event_id=e.id),e.event_version,'ACTIVE','ACTIVE',0,'RUN','LIFECYCLE'
+				FROM audit a CROSS JOIN event e CROSS JOIN updated u
+				""")) {
+			q.setLong(1, command.calibrationEventId());
+			q.setInt(2, command.demoTimeScaleFactor());
+			q.setLong(3, command.calibrationEventId());
+			q.setString(4, Integer.toString(command.demoTimeScaleFactor()));
+			q.setObject(5, actor.id());
+			if (q.executeUpdate() != 1) throw new SQLException("Unable to save R3 demo speed");
+		}
+		return readR3Detail(c, command.calibrationEventId());
 	}
 
 	/**
@@ -3562,7 +3614,10 @@ public class CalibrationEventStore {
 	private static List<WorkerEvent> activeR3DischargeRuns(Connection connection) throws SQLException {
 		var result = new ArrayList<WorkerEvent>();
 		try (var q = connection.prepareStatement("""
-				SELECT e.id,sr.step_id,p.id,r.id,r.attempt_number
+				SELECT e.id,sr.step_id,p.id,r.id,r.attempt_number,
+				    COALESCE((SELECT x.demo_time_scale_factor FROM bms.calibration_step prerequisite
+				        JOIN bms.calibration_run x ON x.id=prerequisite.current_run_id
+				        WHERE prerequisite.event_id=e.id AND prerequisite.step_type='PREREQUISITES'),1)
 				FROM bms.calibration_event e JOIN bms.calibration_run sr ON sr.id=e.current_stage_run_id
 				JOIN bms.calibration_step p ON p.parent_stage_id=sr.step_id AND p.step_type='CONTROLLED_DISCHARGE'
 				JOIN bms.calibration_run r ON r.id=p.current_run_id AND r.parent_stage_run_id=sr.id
@@ -3573,7 +3628,7 @@ public class CalibrationEventStore {
 				var config = detail.configuration();
 				var checkpoint = R3DischargeCheckpoint.load(connection, rows.getLong(4), config.capacityReferenceAh());
 				result.add(new WorkerEvent(detail.event().id(), rows.getLong(2), detail.event().stringId(),
-						config.stringKey(), config, 1, CalibrationStageType.DISCHARGE, StageState.ACTIVE,
+						config.stringKey(), config, rows.getInt(6), CalibrationStageType.DISCHARGE, StageState.ACTIVE,
 						null, null, null, null, rows.getLong(3), rows.getInt(5), "CONTROLLED_DISCHARGE",
 						ProcessState.ACTIVE, "PERIODIC", new JsonObject(), GSON.toJsonTree(checkpoint)));
 			}
@@ -4570,6 +4625,9 @@ public class CalibrationEventStore {
 		boolean restarting = eventId == null;
 		var filter = restarting ? """
 				e.status IN ('ACTIVE','BLOCKED') AND r.state IN ('ACTIVE','BLOCKED')
+				AND NOT EXISTS (
+				    SELECT 1 FROM bms.calibration_run child JOIN bms.calibration_runtime rt ON rt.run_id=child.id
+				    WHERE child.parent_stage_run_id=r.id AND rt.safety_confirmed_action_id IS NOT NULL)
 				AND s.step_type IN ('INITIAL_CHARGE','PRE_DISCHARGE_FLOAT','WAITING_FOR_LOAD','DISCHARGE',
 				    'LOAD_DISCONNECT','RECHARGE','POST_RECHARGE_FLOAT','BASELINE_CAPTURE')
 				""" : "e.id=? AND e.status='REVALIDATION_REQUIRED' AND r.state='REVALIDATION_REQUIRED'";
