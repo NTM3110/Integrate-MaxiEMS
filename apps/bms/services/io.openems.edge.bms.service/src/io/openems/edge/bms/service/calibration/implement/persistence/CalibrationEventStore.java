@@ -369,6 +369,7 @@ public class CalibrationEventStore {
 					var finish = instant(rows.getTimestamp(10));
 					if ("STAGE".equals(rows.getString(2))) {
 						var properties = new JsonObject();
+						properties.addProperty("attemptNumber", rows.getInt(6));
 						if (CalibrationStageType.INITIAL_CHARGE.name().equals(type) && rows.getInt(13) == 2
 								|| Set.of("RECHARGE", "POST_RECHARGE_FLOAT", "BASELINE_CAPTURE").contains(type)
 										&& rows.getInt(13) == 1
@@ -1129,7 +1130,8 @@ public class CalibrationEventStore {
 				    INSERT INTO bms.calibration_run (step_id,parent_stage_run_id,attempt_number,state,
 				        execution_epoch,started_at,included_in_report,policy_boost_target_v,policy_float_target_v,
 				        policy_float_tolerance_string_v,policy_float_min_a,policy_float_max_a,policy_charge_limit_a)
-				    VALUES (?,?,1,'ACTIVE',1,now(),false,?,?,?,?,?,?) RETURNING id
+				    SELECT ?,?,COALESCE(max(attempt_number),0)+1,'ACTIVE',1,now(),false,?,?,?,?,?,?
+				    FROM bms.calibration_run WHERE step_id=? RETURNING id
 				), step AS (
 				    UPDATE bms.calibration_step SET current_run_id=(SELECT id FROM run) WHERE id=?
 				), event AS (
@@ -1156,9 +1158,10 @@ public class CalibrationEventStore {
 			statement.setDouble(7, config.floatCurrentMaxA());
 			statement.setDouble(8, config.chargeCurrentLimitA());
 			statement.setLong(9, process.id());
-			statement.setLong(10, command.calibrationEventId());
-			statement.setObject(11, actor.id());
-			statement.setLong(12, process.id());
+			statement.setLong(10, process.id());
+			statement.setLong(11, command.calibrationEventId());
+			statement.setObject(12, actor.id());
+			statement.setLong(13, process.id());
 			if (statement.executeUpdate() != 1) throw new SQLException("Unable to commit R3 process start");
 		}
 		return readR3Detail(connection, command.calibrationEventId());
@@ -1373,7 +1376,7 @@ public class CalibrationEventStore {
 				    INSERT INTO bms.calibration_run (step_id,parent_stage_run_id,attempt_number,state,execution_epoch,
 				        started_at,included_in_report,policy_float_target_v,policy_float_tolerance_string_v,
 				        policy_float_min_a,policy_float_max_a,policy_charge_limit_a)
-				    SELECT p.id,c.parent_stage_run_id,1,'ACTIVE',1,now(),false,c.policy_float_target_v,
+				    SELECT p.id,c.parent_stage_run_id,(SELECT COALESCE(max(attempt_number),0)+1 FROM bms.calibration_run WHERE step_id=p.id),'ACTIVE',1,now(),false,c.policy_float_target_v,
 				        c.policy_float_tolerance_string_v,c.policy_float_min_a,c.policy_float_max_a,c.policy_charge_limit_a
 				    FROM completed c JOIN bms.calibration_step p ON p.parent_stage_id=?
 				    WHERE ? AND p.step_type='FLOAT_SETTLEMENT_TO_VFLOAT' AND p.current_run_id IS NULL RETURNING id,step_id
@@ -2407,7 +2410,7 @@ public class CalibrationEventStore {
 					WITH created AS (
 					    INSERT INTO bms.calibration_run (step_id,parent_stage_run_id,attempt_number,state,
 					        execution_epoch,started_at,included_in_report,policy_voc_deadband_a)
-					    SELECT id,?,1,'ACTIVE',1,now(),false,? FROM bms.calibration_step
+					    SELECT id,?,(SELECT COALESCE(max(attempt_number),0)+1 FROM bms.calibration_run WHERE step_id=calibration_step.id),'ACTIVE',1,now(),false,? FROM bms.calibration_step
 					    WHERE parent_stage_id=? AND step_type='VOC_BASELINE_CAPTURE' AND current_run_id IS NULL
 					    RETURNING id,step_id
 					)
@@ -2761,14 +2764,15 @@ public class CalibrationEventStore {
 				), started AS (
 				    INSERT INTO bms.calibration_run
 				        (step_id,attempt_number,state,execution_epoch,started_at,included_in_report)
-				    SELECT ?,1,'ACTIVE',1,now(),false FROM completed RETURNING id
+				    SELECT n.id,(SELECT COALESCE(max(attempt_number),0)+1 FROM bms.calibration_run WHERE step_id=n.id),'ACTIVE',1,now(),false
+				    FROM completed CROSS JOIN bms.calibration_step n WHERE n.id=? RETURNING id
 				), updated_step AS (
 				    UPDATE bms.calibration_step s SET current_run_id=started.id FROM started WHERE s.id=?
 				), started_float AS (
 				    INSERT INTO bms.calibration_run (step_id,parent_stage_run_id,attempt_number,state,execution_epoch,
 				        started_at,included_in_report,policy_float_target_v,policy_float_tolerance_string_v,
 				        policy_float_min_a,policy_float_max_a)
-				    SELECT p.id,started.id,1,'ACTIVE',1,now(),false,e.float_cell_v*e.cell_count,
+				    SELECT p.id,started.id,(SELECT COALESCE(max(attempt_number),0)+1 FROM bms.calibration_run WHERE step_id=p.id),'ACTIVE',1,now(),false,e.float_cell_v*e.cell_count,
 				        e.float_tolerance_string_v,e.float_current_min_a,e.float_current_max_a
 				    FROM started CROSS JOIN bms.calibration_step p JOIN bms.calibration_event e ON e.id=?
 				    WHERE p.parent_stage_id=? AND p.step_type='RECOVERY_FLOAT_STABILIZATION' RETURNING id,step_id
@@ -2996,9 +3000,78 @@ public class CalibrationEventStore {
 		}
 	}
 
+	private static EventDetail redoR3Stage(Connection connection, RedoStageCommand command, AuthenticatedPrincipal actor)
+			throws SQLException {
+		try (var lock = connection.prepareStatement("SELECT id FROM bms.calibration_event WHERE id=? FOR UPDATE")) {
+			lock.setLong(1, command.calibrationEventId());
+			try (var row = lock.executeQuery()) {
+				if (!row.next()) throw new IllegalArgumentException("Calibration event was not found");
+			}
+		}
+		var detail = readR3Detail(connection, command.calibrationEventId());
+		CalibrationCommandValidator.requireVersion(detail, command.expectedEventVersion());
+		if (detail.event().closedAt() != null || !isOpenForRedo(detail.event().status())
+				|| detail.event().currentStageId() == null) {
+			throw new CalibrationConflictException("Only open calibration events can redo a stage");
+		}
+		var current = requireCurrentStage(detail, detail.event().currentStageId());
+		var target = detail.stages().stream().filter(stage -> stage.id() == command.calibrationStageId())
+				.findFirst().orElseThrow(() -> new IllegalArgumentException("Unknown calibration stage"));
+		if (target.state() != StageState.COMPLETED || target.order() >= current.order()) {
+			throw new IllegalArgumentException("Only an earlier completed stage can be redone");
+		}
+		boolean dischargeInProgress = detail.processes().stream().anyMatch(process ->
+				process.calibrationStageId() == current.id() && "CONTROLLED_DISCHARGE".equals(process.type())
+						&& (process.state() == ProcessState.ACTIVE || process.state() == ProcessState.BLOCKED));
+		if (dischargeInProgress) throw new IllegalArgumentException("Confirm discharge has stopped before redoing a stage");
+		var reason = requireText(command.reason(), "reason");
+		try (var redo = connection.prepareStatement("""
+				WITH affected AS (
+				    SELECT step.id,step.current_run_id FROM bms.calibration_step step
+				    LEFT JOIN bms.calibration_step parent ON parent.id=step.parent_stage_id
+				    WHERE COALESCE(parent.event_id,step.event_id)=? AND COALESCE(parent.step_order,step.step_order)>=?
+				), stopped AS (
+				    UPDATE bms.calibration_run run SET state='FAILED',finished_at=now(),execution_epoch=execution_epoch+1
+				    FROM affected a WHERE run.id=a.current_run_id AND run.state IN ('ACTIVE','BLOCKED','READY','REVALIDATION_REQUIRED')
+				), new_run AS (
+				    INSERT INTO bms.calibration_run (step_id,attempt_number,state,execution_epoch,started_at,included_in_report)
+				    SELECT ?,COALESCE(max(attempt_number),0)+1,'ACTIVE',1,now(),false
+				    FROM bms.calibration_run WHERE step_id=? RETURNING id,step_id
+				), reset AS (
+				    UPDATE bms.calibration_step s SET current_run_id=CASE WHEN s.id=r.step_id THEN r.id END
+				    FROM affected a CROSS JOIN new_run r WHERE s.id=a.id
+				), event AS (
+				    UPDATE bms.calibration_event e SET status='ACTIVE',current_stage_run_id=r.id,event_version=event_version+1
+				    FROM new_run r WHERE e.id=? RETURNING e.id,e.event_version
+				), action AS (
+				    INSERT INTO bms.audit_action (recorded_at,actor_kind,actor_account_id,actor_name_at_action,
+				        actor_role_at_action,command_code,outcome,reason)
+				    SELECT now(),'ACCOUNT',id,display_name,bms_role,'REDO_STAGE','SUCCESS',?
+				    FROM bms.account WHERE id=? AND enabled RETURNING id
+				)
+				INSERT INTO bms.calibration_action (action_id,event_id,step_id,run_id,event_action_order,resulting_event_version,
+				    event_state_before,event_state_after,run_state_before,run_state_after,scope_order,scope_kind,effect_kind)
+				SELECT a.id,e.id,r.step_id,r.id,(SELECT COALESCE(max(event_action_order),-1)+1
+				    FROM bms.calibration_action WHERE event_id=e.id),e.event_version,?,'ACTIVE',
+				    'COMPLETED','ACTIVE',0,'RUN','LIFECYCLE' FROM action a CROSS JOIN event e CROSS JOIN new_run r
+				""")) {
+			redo.setLong(1, detail.event().id());
+			redo.setInt(2, target.order());
+			redo.setLong(3, target.id());
+			redo.setLong(4, target.id());
+			redo.setLong(5, detail.event().id());
+			redo.setString(6, reason);
+			redo.setObject(7, actor.id());
+			redo.setString(8, detail.event().status().name());
+			if (redo.executeUpdate() != 1) throw new SQLException("Unable to record R3 stage redo");
+		}
+		return readR3Detail(connection, detail.event().id());
+	}
+
 	public EventDetail redoStage(RedoStageCommand command, AuthenticatedPrincipal actor) throws SQLException {
 		try (var connection = this.database.getConnection()) {
 			return transaction(connection, c -> {
+				if (this.database.usesR3Schema()) return redoR3Stage(c, command, actor);
 				var detail = loadDetail(c, command.calibrationEventId(), true);
 				CalibrationCommandValidator.requireVersion(detail, command.expectedEventVersion());
 				if (detail.event().closedAt() != null || !isOpenForRedo(detail.event().status())) {
