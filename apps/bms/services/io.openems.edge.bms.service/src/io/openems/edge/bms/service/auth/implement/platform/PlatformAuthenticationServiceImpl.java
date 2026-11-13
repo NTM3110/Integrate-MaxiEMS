@@ -38,7 +38,7 @@ import com.google.gson.JsonParser;
 
 import io.openems.edge.bms.service.persistence.implement.BmsDatabase;
 
-@Component(name = "io.openems.edge.bms.platform.auth.PlatformAuthenticationServiceImpl", service = { PlatformAuthenticationService.class, PlatformAccountAdminService.class }, immediate = true)
+@Component(name = "io.openems.edge.bms.platform.auth.PlatformAuthenticationServiceImpl", service = { PlatformAuthenticationService.class, PlatformAccountAdminService.class, PlatformAuthenticationServiceImpl.class }, immediate = true)
 @Designate(ocd = Config.class)
 public class PlatformAuthenticationServiceImpl implements PlatformAuthenticationService, PlatformAccountAdminService {
 
@@ -187,6 +187,93 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 			return false;
 		} finally {
 			Arrays.fill(tokenHash, (byte) 0);
+		}
+	}
+
+
+	void recoverAdministrator(String consoleAdministrator, String username, char[] password) throws SQLException {
+		try {
+			if (username == null || username.isBlank() || username.trim().length() > 128) {
+				throw new IllegalArgumentException("Enter the administrator username.");
+			}
+			if (password.length < this.minimumPasswordLength || java.nio.CharBuffer.wrap(password).chars()
+					.allMatch(Character::isWhitespace)) {
+				throw new IllegalArgumentException("Enter a password of at least " + this.minimumPasswordLength
+						+ " characters.");
+			}
+			if (!this.database.isAvailable() || !this.database.usesR3Schema()) {
+				throw new SQLException("R3 account storage is unavailable");
+			}
+			try (var connection = this.database.getConnection()) {
+				connection.setAutoCommit(false);
+				try (var select = connection.prepareStatement("""
+						SELECT id,display_name,credential_epoch FROM bms.account
+						WHERE username=? AND enabled AND bms_role='PLATFORM_ADMIN' FOR UPDATE
+						""")) {
+					select.setString(1, username.trim());
+					try (var row = select.executeQuery()) {
+						if (!row.next()) {
+							throw new IllegalArgumentException("Enter an active BMS administrator username.");
+						}
+						var id = row.getObject("id", UUID.class);
+						var name = row.getString("display_name");
+						var epoch = row.getLong("credential_epoch");
+						var revoked = replaceR3Credential(connection, id, password);
+						recordRecovery(connection, consoleAdministrator, id, name, epoch, revoked);
+						connection.commit();
+					}
+				} catch (SQLException | RuntimeException e) {
+					connection.rollback();
+					throw e;
+				}
+			}
+		} finally {
+			Arrays.fill(password, '\0');
+		}
+	}
+
+	private static int replaceR3Credential(Connection connection, UUID id, char[] password) throws SQLException {
+		var salt = newSalt();
+		var credential = hash(password, salt);
+		try (var update = connection.prepareStatement("""
+				UPDATE bms.account SET password_hash=?,salt=?,algorithm='PBKDF2_SHA256_600000',
+				    credential_epoch=credential_epoch+1,row_epoch=row_epoch+1,changed_at=now() WHERE id=?
+				""")) {
+			update.setBytes(1, credential);
+			update.setBytes(2, salt);
+			update.setObject(3, id);
+			update.executeUpdate();
+		} finally {
+			Arrays.fill(credential, (byte) 0);
+			Arrays.fill(salt, (byte) 0);
+		}
+		try (var revoke = connection.prepareStatement("""
+				UPDATE bms.account_session SET revoked_at=now() WHERE account_id=? AND revoked_at IS NULL
+				""")) {
+			revoke.setObject(1, id);
+			return revoke.executeUpdate();
+		}
+	}
+
+	private static void recordRecovery(Connection connection, String consoleAdministrator, UUID id, String name,
+			long epoch, int revoked) throws SQLException {
+		try (var insert = connection.prepareStatement("""
+				INSERT INTO bms.audit_action (recorded_at,actor_kind,actor_name_at_action,command_code,outcome,reason,
+				    account_target_account_id,account_observation_state,account_credential_epoch_before,
+				    account_credential_epoch_after,account_revoked_session_count,account_before_display_name,
+				    account_before_enabled,account_before_bms_role,account_after_display_name,
+				    account_after_enabled,account_after_bms_role)
+				VALUES (now(),'SYSTEM',?,'ADMINISTRATOR_RECOVERED','SUCCESS','Felix Web Console',?,'PRESENT',
+				    ?,?,?,?,true,'PLATFORM_ADMIN',?,true,'PLATFORM_ADMIN')
+				""")) {
+			insert.setString(1, consoleAdministrator);
+			insert.setObject(2, id);
+			insert.setLong(3, epoch);
+			insert.setLong(4, epoch + 1);
+			insert.setInt(5, revoked);
+			insert.setString(6, name);
+			insert.setString(7, name);
+			insert.executeUpdate();
 		}
 	}
 

@@ -22,7 +22,9 @@ Private-Package: io.openems.edge.bms.service.*.implement,io.openems.edge.bms.ser
 	io.openems.edge.modem.4g,\
 	io.openems.j2mod,\
 	io.openems.edge.shared.postgresql,\
-	org.postgresql.jdbc,
+	org.postgresql.jdbc,\
+	org.apache.felix.http.servlet-api,\
+	org.apache.felix.webconsole
 
 -testpath: \
 	${testpath}
