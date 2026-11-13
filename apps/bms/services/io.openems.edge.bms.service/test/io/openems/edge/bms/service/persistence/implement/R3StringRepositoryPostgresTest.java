@@ -217,7 +217,7 @@ public class R3StringRepositoryPostgresTest {
 					    voltage_floor_policy, float_stable_minutes, float_tolerance_string_v, float_current_min_a,
 					    float_current_max_a, safety_floor_cell_v)
 					SELECT id,'INITIAL_BASELINE','ACTIVE',1,0,now(),string_key,24,100,100,1.8,2.25,2.35,0,0,
-					    'POSITIVE',1,.2,1,1,1,10,1,60,'CELL_MINIMUM',10,1,0,1,1.7 FROM bms.battery_string;
+					    'POSITIVE',1,.2,.1,.2,.3,10,1,60,'CELL_MINIMUM',10,1,0,1,1.7 FROM bms.battery_string;
 					INSERT INTO bms.calibration_step (step_kind,event_id,step_type,step_order)
 					SELECT 'STAGE',id,'DISCHARGE',1 FROM bms.calibration_event;
 					INSERT INTO bms.calibration_run (step_id,attempt_number,state,execution_epoch,included_in_report)
@@ -377,6 +377,57 @@ public class R3StringRepositoryPostgresTest {
 		var reloaded = events.activeWorkerEvents().getFirst();
 		assertEquals(worker.processId(), reloaded.processId());
 		assertEquals(tick, reloaded.runtimeCheckpoint().getAsJsonObject().get("startedAt").getAsLong());
+
+		try (var connection = source.getConnection(); var setupDischarge = connection.createStatement()) {
+			setupDischarge.execute("""
+					UPDATE bms.calibration_event SET current_stage_run_id=1, discharge_method='C10', endpoint_mode='FULL_CUTOFF' WHERE id=1;
+					UPDATE bms.calibration_step SET current_run_id=1 WHERE id=1;
+					INSERT INTO bms.calibration_step (step_kind,parent_stage_id,step_type,step_order)
+					VALUES ('PROCESS',1,'CONTROLLED_DISCHARGE',0);
+					INSERT INTO bms.calibration_run (step_id,parent_stage_run_id,attempt_number,state,execution_epoch,included_in_report)
+					SELECT id,1,1,'ACTIVE',1,false FROM bms.calibration_step WHERE parent_stage_id=1;
+					UPDATE bms.calibration_step p SET current_run_id=r.id FROM bms.calibration_run r
+					WHERE r.step_id=p.id AND p.parent_stage_id=1;
+					""");
+		}
+		var dischargeMonitor = new io.openems.edge.bms.service.calibration.implement.monitors.DischargeStageMonitor();
+		var gson = new com.google.gson.Gson();
+		for (int n = 1; n <= 3; n++) {
+			var expected = events.activeWorkerEvents().stream().filter(item -> item.eventId() == 1).findFirst().orElseThrow();
+			var atDischarge = tick + n * 10_000;
+			var dischargeVolts = new double[24];
+			java.util.Arrays.fill(dischargeVolts, n == 3 ? 1.79 : 2.1);
+			var fixture = CalibrationTestFixtures.measurement(expected.configuration(), n, atDischarge, expected.configuration().currentDirection() == DischargeCurrentDirection.NEGATIVE ? -936 : 936, 25, dischargeVolts);
+			var versioned = gson.toJsonTree(fixture).getAsJsonObject();
+			versioned.addProperty("configVersionId", oldVersion);
+			var actual = gson.fromJson(versioned, fixture.getClass());
+			var checkpoint = gson.fromJson(expected.runtimeCheckpoint(),
+					io.openems.edge.bms.service.calibration.implement.monitors.DischargeStageMonitor.Checkpoint.class);
+			var outcome = dischargeMonitor.evaluate(expected.configuration(), expected.stageType(), actual, checkpoint, atDischarge);
+			assertTrue(events.persistWorkerEvaluation(expected,
+					new io.openems.edge.bms.service.calibration.model.CalibrationEventModels.SampleWrite(
+							actual, outcome, "VALID", null, atDischarge)));
+		}
+		try (var connection = source.getConnection(); var query = connection.createStatement();
+				var row = query.executeQuery("""
+						SELECT u.raw_used_ah,r.milestone_value FROM bms.measurement_use u
+						JOIN bms.measurement_reason r ON r.use_id=u.id WHERE r.reason_code='DOD_MILESTONE_5_PERCENT'
+						""")) {
+			assertTrue(row.next());
+			assertEquals(5.2, row.getDouble(1), 1e-9);
+			assertEquals(5, row.getInt(2));
+		}
+		try (var connection = source.getConnection(); var query = connection.createStatement();
+				var row = query.executeQuery("SELECT count(*) FROM bms.calibration_cell WHERE cutoff_initialized")) {
+			assertTrue(row.next());
+			assertEquals(24, row.getInt(1));
+		}
+
+		var cutoff = events.samples(1).stream().filter(sample -> "CUTOFF".equals(sample.persistenceReason()))
+				.findFirst().orElseThrow();
+		assertEquals(24, cutoff.cells().size());
+		assertEquals(5.2, cutoff.rawUsedAh(), 1e-9);
+		assertEquals(500, ((Number) cutoff.usedConfig().get("rated_resistance_uohm")).doubleValue(), 0);
 
 		assertTrue(auth.logout(login.token()));
 		assertTrue(auth.authenticateToken(login.token()).isEmpty());
