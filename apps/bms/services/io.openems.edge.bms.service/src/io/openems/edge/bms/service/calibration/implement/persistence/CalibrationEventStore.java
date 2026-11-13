@@ -442,6 +442,10 @@ public class CalibrationEventStore {
 								|| CalibrationStageType.DISCHARGE.name().equals(type) && rows.getBoolean(14)) {
 							properties.addProperty("recommendation", "READY_TO_COMPLETE");
 						}
+						if (CalibrationStageType.MONTHLY_INSPECTION.name().equals(type) && rows.getObject(15) != null) {
+							readR3MonthlyAssessment(connection, rows.getLong(15), properties,
+									config.snapshotFreshnessSeconds(), "ACTIVE".equals(state));
+						}
 						var accepted = rows.getArray(12);
 						try {
 							var types = (Object[]) accepted.getArray();
@@ -476,6 +480,37 @@ public class CalibrationEventStore {
 								definition.samplingPolicy().name(), settings, runtime, dischargeRuntime, settings, start, finish));
 					}
 				}
+			}
+		}
+	}
+
+	private static void readR3MonthlyAssessment(Connection connection, long runId, JsonObject properties,
+			int freshnessSeconds, boolean active) throws SQLException {
+		try (var q = connection.prepareStatement("""
+				SELECT evaluated_sequence,inspection_string_voltage_v,inspection_midpoint_voltage_v,
+				    inspection_float_current_a,inspection_float_current_pass,inspection_ambient_temp_c,
+				    inspection_ambient_temp_pass,comparison_previous_float_current_a,comparison_previous_measured_at,
+				    comparison_relative_deviation_pct,comparison_comparison_result,recommendation,evaluated_captured_at
+				FROM bms.calibration_runtime WHERE run_id=?
+				""")) {
+			q.setLong(1, runId);
+			try (var row = q.executeQuery()) {
+				if (!row.next()) return;
+				properties.addProperty("snapshotSequence", row.getLong(1));
+				properties.addProperty("stringVoltageV", number(row, 2));
+				properties.addProperty("midpointVoltageV", number(row, 3));
+				properties.addProperty("floatCurrentA", number(row, 4));
+				properties.addProperty("floatCurrentPass", row.getObject(5, Boolean.class));
+				properties.addProperty("ambientTemperatureC", number(row, 6));
+				properties.addProperty("ambientTemperaturePass", row.getObject(7, Boolean.class));
+				properties.addProperty("previousMonthlyFloatCurrentA", number(row, 8));
+				var prior = row.getTimestamp(9);
+				if (prior != null) properties.addProperty("previousMonthlyMeasuredAt", prior.getTime());
+				properties.addProperty("relativeDeviationPercent", number(row, 10));
+				properties.addProperty("comparisonResult", row.getString(11));
+				var captured = row.getTimestamp(13).toInstant();
+				properties.addProperty("recommendation", active && captured.plusSeconds(freshnessSeconds).isBefore(Instant.now())
+						? "BLOCKED" : row.getString(12));
 			}
 		}
 	}
@@ -659,7 +694,9 @@ public class CalibrationEventStore {
 			}
 		}
 		Report report = null;
-		if (detail.event().baselineApprovedAt() != null) {
+		boolean monthly = detail.event().eventType() == CalibrationEventType.MONTHLY_INSPECTION
+				&& detail.event().status() == EventStatus.COMPLETED;
+		if (detail.event().baselineApprovedAt() != null || monthly) {
 			var data = new JsonObject();
 			data.addProperty("reportSchemaVersion", 2);
 			data.addProperty("calibrationEventId", eventId);
@@ -669,10 +706,13 @@ public class CalibrationEventStore {
 			data.add("configuration", R3_REPORT_GSON.toJsonTree(detail.configuration()));
 			data.add("stages", R3_REPORT_GSON.toJsonTree(detail.stages()));
 			var samples = samplesR3(connection, eventId);
-			var endpoint = approvedR3DischargeSample(connection, eventId, samples);
-			data.add("dischargeResult", R3_REPORT_GSON.toJsonTree(endpoint));
+			if (!monthly) {
+				var endpoint = approvedR3DischargeSample(connection, eventId, samples);
+				data.add("dischargeResult", R3_REPORT_GSON.toJsonTree(endpoint));
+			}
 			data.add("samples", R3_REPORT_GSON.toJsonTree(samples));
-			report = new Report(2, data, detail.event().baselineApprovedAt(), detail.event().baselineApprovedBy(), null);
+			report = new Report(2, data, monthly ? detail.event().closedAt() : detail.event().baselineApprovedAt(),
+					monthly ? transitions.getLast().actorId() : detail.event().baselineApprovedBy(), null);
 		}
 		return new EventHistory(transitions, evidence, report);
 	}
@@ -2417,6 +2457,9 @@ public class CalibrationEventStore {
 								&& Set.of("LOAD_CONNECTED_CONFIRMATION","RIPPLE_AFTER_LOAD",
 										"CHARGER_MCB_OPEN_CONFIRMATION","VOC_BASELINE_CONFIRMATION")
 										.contains(command.evidenceType())
+						|| stage.type() == CalibrationStageType.MONTHLY_INSPECTION
+							&& Set.of("HVAC_INSPECTION", "CONNECTOR_INSPECTION", "CORROSION_INSPECTION",
+									"CASE_INSPECTION", "GROUND_IMBALANCE_INSPECTION").contains(command.evidenceType())
 						|| stage.type() == CalibrationStageType.COMPLETION
 								&& Set.of("BASELINE_SUMMARY_REVIEWED","RETURN_TO_SERVICE_CONFIRMATION")
 										.contains(command.evidenceType()))) {
@@ -2832,7 +2875,7 @@ public class CalibrationEventStore {
 						CalibrationStageType.PRE_DISCHARGE_FLOAT, CalibrationStageType.WAITING_FOR_LOAD,
 						CalibrationStageType.DISCHARGE, CalibrationStageType.LOAD_DISCONNECT, CalibrationStageType.RECHARGE,
 						CalibrationStageType.POST_RECHARGE_FLOAT, CalibrationStageType.BASELINE_CAPTURE,
-						CalibrationStageType.COMPLETION).contains(current.type())
+						CalibrationStageType.MONTHLY_INSPECTION, CalibrationStageType.COMPLETION).contains(current.type())
 				|| command.actionCode() != ActionCode.COMPLETE_STAGE) {
 			throw new IllegalArgumentException("R3 action is unavailable for this stage");
 		}
@@ -2841,7 +2884,8 @@ public class CalibrationEventStore {
 		if (!option.enabled()) throw new IllegalArgumentException(option.disabledReason());
 		CalibrationCommandValidator.validatePayload(option, command);
 		if (current.type() == CalibrationStageType.COMPLETION) {
-			return approveR3Baseline(connection, detail, actor);
+			return detail.event().eventType() == CalibrationEventType.MONTHLY_INSPECTION
+					? closeR3Monthly(connection, detail.event().id(), actor) : approveR3Baseline(connection, detail, actor);
 		}
 		var next = detail.stages().get(current.order() + 1);
 		try (var statement = connection.prepareStatement("""
@@ -2949,6 +2993,38 @@ public class CalibrationEventStore {
 			if (q.executeUpdate() != 1) throw new SQLException("Unable to record R3 stage stop");
 		}
 		return readR3Detail(connection, detail.event().id());
+	}
+
+	private static EventDetail closeR3Monthly(Connection connection, long eventId, AuthenticatedPrincipal actor)
+			throws SQLException {
+		try (var q = connection.prepareStatement("""
+				WITH finished AS (
+				    UPDATE bms.calibration_run r SET state='COMPLETED',result='PASS',finished_at=now(),included_in_report=true
+				    FROM bms.calibration_event e WHERE e.id=? AND r.id=e.current_stage_run_id AND r.state='ACTIVE'
+				    RETURNING r.id,r.step_id
+				), closed AS (
+				    UPDATE bms.calibration_event e SET status='COMPLETED',closed_at=now(),current_stage_run_id=NULL,
+				        event_version=event_version+1,report_final_event_version=event_version+1,
+				        report_report_schema_version=2,report_final_status='COMPLETED'
+				    FROM finished WHERE e.id=? RETURNING e.id,e.event_version
+				), audit AS (
+				    INSERT INTO bms.audit_action (recorded_at,actor_kind,actor_account_id,actor_name_at_action,
+				        actor_role_at_action,command_code,outcome)
+				    SELECT now(),'ACCOUNT',a.id,a.display_name,a.bms_role,'CLOSE_EVENT','SUCCESS'
+				    FROM bms.account a CROSS JOIN closed WHERE a.id=? AND a.enabled RETURNING id
+				)
+				INSERT INTO bms.calibration_action (action_id,event_id,step_id,run_id,event_action_order,
+				    resulting_event_version,event_state_before,event_state_after,scope_order,scope_kind,effect_kind)
+				SELECT a.id,e.id,f.step_id,f.id,(SELECT COALESCE(max(event_action_order),-1)+1
+				    FROM bms.calibration_action WHERE event_id=e.id),e.event_version,
+				    'ACTIVE','COMPLETED',0,'EVENT','LIFECYCLE' FROM audit a CROSS JOIN closed e CROSS JOIN finished f
+				""")) {
+			q.setLong(1, eventId);
+			q.setLong(2, eventId);
+			q.setObject(3, actor.id());
+			if (q.executeUpdate() != 1) throw new SQLException("Unable to close R3 Monthly Inspection");
+		}
+		return readR3Detail(connection, eventId);
 	}
 
 	private static EventDetail approveR3Baseline(Connection connection, EventDetail detail, AuthenticatedPrincipal actor)
@@ -3257,6 +3333,7 @@ public class CalibrationEventStore {
 				connection.setAutoCommit(false);
 				var events = new ArrayList<>(activeR3BoostRuns(connection));
 				events.addAll(activeR3DischargeRuns(connection));
+				events.addAll(activeR3MonthlyRuns(connection));
 				connection.commit();
 				return events;
 			}
@@ -3264,6 +3341,86 @@ public class CalibrationEventStore {
 		var incompatibleEventIds = incompatibleActiveWorkerEventIds();
 		try (var connection = this.database.getConnection()) {
 			return activeWorkerEvents(connection, incompatibleEventIds);
+		}
+	}
+
+	private static List<WorkerEvent> activeR3MonthlyRuns(Connection connection) throws SQLException {
+		var result = new ArrayList<WorkerEvent>();
+		try (var q = connection.prepareStatement("""
+				SELECT e.id,s.id,previous.event_id,previous.current_a,previous.measured_at
+				FROM bms.calibration_event e JOIN bms.calibration_run r ON r.id=e.current_stage_run_id
+				JOIN bms.calibration_step s ON s.id=r.step_id
+				LEFT JOIN LATERAL (
+				    SELECT old.id AS event_id,rt.inspection_float_current_a AS current_a,
+				        rt.evaluated_captured_at AS measured_at
+				    FROM bms.calibration_event old JOIN bms.calibration_step step ON step.event_id=old.id
+				    JOIN bms.calibration_runtime rt ON rt.run_id=step.current_run_id
+				    WHERE old.string_id=e.string_id AND old.status='COMPLETED' AND old.event_type='MONTHLY_INSPECTION'
+				        AND step.step_type='MONTHLY_INSPECTION' AND rt.quality='VALID'
+				    ORDER BY old.closed_at DESC,old.id DESC LIMIT 1
+				) previous ON true
+				WHERE e.status='ACTIVE' AND r.state='ACTIVE' AND s.step_type='MONTHLY_INSPECTION'
+				"""); var rows = q.executeQuery()) {
+			while (rows.next()) {
+				var detail = readR3Detail(connection, rows.getLong(1));
+				var at = rows.getTimestamp(5);
+				result.add(new WorkerEvent(detail.event().id(), rows.getLong(2), detail.event().stringId(),
+						detail.configuration().stringKey(), detail.configuration(), 1, CalibrationStageType.MONTHLY_INSPECTION,
+						StageState.ACTIVE, null, rows.getObject(3, Long.class), number(rows, 4),
+						at == null ? null : at.getTime(), null, null, null, null, null));
+			}
+		}
+		return result;
+	}
+
+	private static boolean persistR3Monthly(Connection connection, WorkerEvent expected, SampleWrite write)
+			throws SQLException {
+		var measurement = write.measurement();
+		if (measurement == null) return false;
+		var assessment = write.evaluation().checkpoint() instanceof InspectionStageMonitor.Checkpoint value ? value : null;
+		try (var q = connection.prepareStatement("""
+				WITH active AS (
+				    SELECT r.id,r.execution_epoch FROM bms.calibration_event e
+				    JOIN bms.calibration_run r ON r.id=e.current_stage_run_id
+				    WHERE e.id=? AND e.status='ACTIVE' AND r.state='ACTIVE' AND r.step_id=?
+				        AND r.started_at<=? FOR UPDATE OF e
+				)
+				INSERT INTO bms.calibration_runtime AS rt (run_id,monitor_kind,execution_epoch,checkpoint_revision,
+				    evaluated_generation,evaluated_sequence,evaluated_captured_at,quality,recommendation,
+				    targets_initialized,comparison_initialized,frame_initialized,
+				    inspection_string_voltage_v,inspection_midpoint_voltage_v,inspection_float_current_a,
+				    inspection_float_current_pass,inspection_ambient_temp_c,inspection_ambient_temp_pass,
+				    comparison_previous_float_current_a,comparison_previous_measured_at,
+				    comparison_relative_deviation_pct,comparison_comparison_result)
+				SELECT id,'INSPECTION',execution_epoch,1,?,?,?,?,?,false,true,false,?,?,?,?,?,?,?,?,?,? FROM active
+				ON CONFLICT (run_id) DO UPDATE SET checkpoint_revision=rt.checkpoint_revision+1,
+				    evaluated_generation=excluded.evaluated_generation,evaluated_sequence=excluded.evaluated_sequence,
+				    evaluated_captured_at=excluded.evaluated_captured_at,quality=excluded.quality,
+				    recommendation=excluded.recommendation,inspection_string_voltage_v=excluded.inspection_string_voltage_v,
+				    inspection_midpoint_voltage_v=excluded.inspection_midpoint_voltage_v,
+				    inspection_float_current_a=excluded.inspection_float_current_a,
+				    inspection_float_current_pass=excluded.inspection_float_current_pass,
+				    inspection_ambient_temp_c=excluded.inspection_ambient_temp_c,
+				    inspection_ambient_temp_pass=excluded.inspection_ambient_temp_pass,
+				    comparison_previous_float_current_a=excluded.comparison_previous_float_current_a,
+				    comparison_previous_measured_at=excluded.comparison_previous_measured_at,
+				    comparison_relative_deviation_pct=excluded.comparison_relative_deviation_pct,
+				    comparison_comparison_result=excluded.comparison_comparison_result
+				WHERE rt.evaluated_captured_at<excluded.evaluated_captured_at
+				    OR (rt.evaluated_captured_at=excluded.evaluated_captured_at AND rt.quality<>excluded.quality)
+				""")) {
+			var captured = new Timestamp(measurement.capturedAt());
+			var previousAt = expected.previousMonthlyMeasuredAt();
+			Object[] args = { expected.eventId(), expected.stageId(), captured, measurement.snapshotGeneration(),
+					measurement.snapshotSequence(), captured, write.quality(), write.evaluation().recommendation().name(),
+					assessment == null ? null : assessment.stringVoltageV(), assessment == null ? null : assessment.midpointVoltageV(),
+					assessment == null ? null : assessment.floatCurrentA(), assessment == null ? null : assessment.floatCurrentPass(),
+					assessment == null ? null : assessment.ambientTemperatureC(), assessment == null ? null : assessment.ambientTemperaturePass(),
+					expected.previousMonthlyFloatCurrentA(), previousAt == null ? null : new Timestamp(previousAt),
+					assessment == null ? null : assessment.relativeDeviationPercent(),
+					assessment == null ? "UNAVAILABLE" : assessment.comparisonResult().name() };
+			for (int j = 0; j < args.length; j++) q.setObject(j + 1, args[j]);
+			return q.executeUpdate() == 1;
 		}
 	}
 
@@ -3493,8 +3650,11 @@ public class CalibrationEventStore {
 		try (var connection = this.database.getConnection()) {
 			return transaction(connection, c -> {
 				if (this.database.usesR3Schema()) {
-					return expected.stageType() == CalibrationStageType.DISCHARGE
-							? R3DischargeCheckpoint.save(c, expected, write) : persistR3BoostEvaluation(c, expected, write);
+					return switch (expected.stageType()) {
+					case DISCHARGE -> R3DischargeCheckpoint.save(c, expected, write);
+					case MONTHLY_INSPECTION -> persistR3Monthly(c, expected, write);
+					default -> persistR3BoostEvaluation(c, expected, write);
+					};
 				}
 				lockString(c, expected.stringId());
 				try (var lock = c.prepareStatement("SELECT current_stage_id,status FROM bms.calibration_event WHERE id=? FOR UPDATE")) {
