@@ -241,7 +241,7 @@ public class BridgeBmsModbusSerialImpl extends AbstractModbusBridge implements B
 	}
 
 	@Override
-	public ModbusTransaction getNewModbusTransaction() throws OpenemsException {
+	public synchronized ModbusTransaction getNewModbusTransaction() throws OpenemsException {
 		if (this.isStopped()) {
 			this.closeModbusConnection();
 			return null;
