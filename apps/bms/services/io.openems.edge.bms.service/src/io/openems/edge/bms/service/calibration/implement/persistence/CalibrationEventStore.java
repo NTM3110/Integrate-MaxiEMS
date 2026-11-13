@@ -44,6 +44,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -377,6 +378,7 @@ public class CalibrationEventStore {
 								CalibrationStageType.valueOf(rows.getString(11))).get(rows.getInt(3));
 						var settings = initialProcessProperties(type, config);
 						JsonObject runtime = null;
+						JsonObject dischargeRuntime = null;
 						var run = rows.getObject(15, Long.class);
 						if ("CONTROLLED_DISCHARGE".equals(type) && run != null) {
 							var checkpoint = R3DischargeCheckpoint.load(connection, run, config.capacityReferenceAh());
@@ -385,15 +387,39 @@ public class CalibrationEventStore {
 								runtime.add("checkpoint", GSON.toJsonTree(checkpoint));
 								runtime.addProperty("recommendation", rows.getString(16));
 								runtime.addProperty("endpointSampleId", rows.getObject(17, Long.class));
+								dischargeRuntime = r3DischargeResult(checkpoint, config.cellCount());
 							}
 						}
 						processes.add(new Process(id, eventId, rows.getLong(5), rows.getInt(3), type,
 								rows.getInt(6), state == null ? ProcessState.NOT_STARTED : ProcessState.valueOf(state),
-								definition.samplingPolicy().name(), settings, runtime, null, settings, start, finish));
+								definition.samplingPolicy().name(), settings, runtime, dischargeRuntime, settings, start, finish));
 					}
 				}
 			}
 		}
+	}
+
+	private static JsonObject r3DischargeResult(DischargeStageMonitor.Checkpoint checkpoint, int cellCount) {
+		var result = new JsonObject();
+		result.addProperty("lastDeltaAh", checkpoint.lastDeltaAh());
+		result.addProperty("rawUsedAh", checkpoint.rawUsedAh());
+		result.addProperty("officialUsedAh",
+				checkpoint.frozenUsedAh() == null ? checkpoint.rawUsedAh() : checkpoint.frozenUsedAh());
+		result.addProperty("nextDodMilestonePercent", checkpoint.lastDodMilestonePercent() + 5);
+		result.add("perCellState", GSON.toJsonTree(checkpoint.perCellState()));
+		var capacities = checkpoint.perCellState().values().stream()
+				.filter(cell -> Boolean.TRUE.equals(cell.cutoffReached()))
+				.map(DischargeStageMonitor.PerCellState::cellUsableCapacityAh).filter(Objects::nonNull).toList();
+		result.addProperty("crossedCellCount", capacities.size());
+		result.addProperty("configuredCellCount", cellCount);
+		result.addProperty("stringSafeUsableCapacityAh", capacities.stream().min(Double::compareTo).orElse(null));
+		result.addProperty("allCellsEndpointAh", capacities.size() == cellCount
+				? capacities.stream().max(Double::compareTo).orElse(null) : null);
+		result.addProperty("safetyState", checkpoint.effectiveSafetyState().name());
+		result.addProperty("frozenUsedAh", checkpoint.frozenUsedAh());
+		result.add("safetyTriggerCells", GSON.toJsonTree(checkpoint.safetyTriggers()));
+		result.addProperty("canConfirmDischargeStopped", false);
+		return result;
 	}
 
 	private static EventDetail startR3(Connection connection, long eventId, long expectedVersion,
