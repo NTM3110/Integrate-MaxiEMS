@@ -27,8 +27,8 @@ final class SchemaContractGuard {
 				    to_regclass('bms.schema_version') IS NULL
 				FROM bms.site WHERE id=1
 				"""); var result = query.executeQuery()) {
-			if (!result.next() || result.getInt(1) != 3 || result.getInt(2) != 29 || !result.getBoolean(3)) {
-				throw new SQLException("Expected pre-provisioned BMS R3 schema version 3 with 29 tables", "55000");
+			if (!result.next() || result.getInt(1) != 4 || result.getInt(2) != 29 || !result.getBoolean(3)) {
+				throw new SQLException("Expected pre-provisioned BMS R3 schema version 4 with 29 tables", "55000");
 			}
 		}
 	}

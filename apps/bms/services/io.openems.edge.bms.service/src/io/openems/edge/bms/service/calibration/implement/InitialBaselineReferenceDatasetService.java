@@ -26,6 +26,7 @@ import io.openems.edge.bms.service.calibration.model.InitialBaselineReferenceDat
 import io.openems.edge.bms.service.calibration.model.InitialBaselineReferenceDataset.Evidence;
 import io.openems.edge.bms.service.calibration.model.InitialBaselineReferenceDataset.PersistedSnapshot;
 import io.openems.edge.bms.service.persistence.implement.BmsDatabase;
+import io.openems.edge.bms.service.calibration.implement.persistence.R3BaselineDatasetReader;
 
 /** Loads one coherent, approved Initial Baseline reference from PostgreSQL. */
 @Component(name = "io.openems.edge.bms.platform.calibration.InitialBaselineReferenceDatasetService", service = InitialBaselineReferenceDatasetService.class)
@@ -41,7 +42,8 @@ public class InitialBaselineReferenceDatasetService {
 		if (eventId <= 0) {
 			throw new IllegalArgumentException("eventId must be positive");
 		}
-		return this.read(connection -> load(connection, eventId, null, null, null));
+		return this.read(connection -> this.database.usesR3Schema()
+				? R3BaselineDatasetReader.load(connection, eventId) : load(connection, eventId, null, null, null));
 	}
 
 	public Optional<InitialBaselineReferenceDataset> loadActiveByStringId(UUID stringId) {
@@ -49,6 +51,9 @@ public class InitialBaselineReferenceDatasetService {
 			throw new IllegalArgumentException("stringId is required");
 		}
 		return this.read(connection -> {
+			if (this.database.usesR3Schema()) {
+				return R3BaselineDatasetReader.active(connection, stringId).stream().findFirst();
+			}
 			try (var query = connection.prepareStatement("""
 				SELECT calibration_event_id,process_id,process_attempt_number,activated_at
 				FROM bms.calibration_active_baseline WHERE string_id=?
@@ -69,6 +74,9 @@ public class InitialBaselineReferenceDatasetService {
 			throw new IllegalArgumentException("stringKey is required");
 		}
 		return this.read(connection -> {
+			if (this.database.usesR3Schema()) {
+				return R3BaselineDatasetReader.active(connection, stringKey).stream().findFirst();
+			}
 			try (var query = connection.prepareStatement("""
 				SELECT active.calibration_event_id,active.process_id,active.process_attempt_number,active.activated_at
 				FROM bms.calibration_active_baseline active
@@ -86,6 +94,7 @@ public class InitialBaselineReferenceDatasetService {
 
 	public List<InitialBaselineReferenceDataset> loadAllActive() {
 		return this.read(connection -> {
+			if (this.database.usesR3Schema()) return R3BaselineDatasetReader.active(connection, null);
 			var values = new ArrayList<InitialBaselineReferenceDataset>();
 			try (var query = connection.prepareStatement("""
 				SELECT calibration_event_id,process_id,process_attempt_number,activated_at

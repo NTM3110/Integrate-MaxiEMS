@@ -120,7 +120,7 @@ public final class DischargeStageMonitor implements CalibrationStageMonitor<Disc
 				+ averageCellTemperature(measurement);
 		int temperatureSampleCount = (checkpoint == null ? 0 : checkpoint.temperatureSampleCount()) + 1;
 		int previousMilestone = checkpoint == null ? 0 : checkpoint.lastDodMilestonePercent();
-		int currentMilestone = Math.min(100, ((int) Math.floor(dodPercent / 5.0)) * 5);
+		int currentMilestone = Math.min(100, ((int) Math.floor(rawUsedAh / configuration.ratedCapacityAh() * 20.0)) * 5);
 		var milestones = new ArrayList<Milestone>();
 		var persistence = new ArrayList<PersistenceReason>();
 		persistence.add(PersistenceReason.PERIODIC_SAMPLE);

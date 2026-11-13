@@ -216,6 +216,13 @@ public class CalibrationJsonApi implements JsonApi {
 			result.add("samples", array);
 			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), result);
 		});
+		builder.handleRequest("bms.calibration.selectBaseline", call -> {
+			var params = call.getRequest().getParams();
+			var principal = authenticate(params);
+			var value = this.service.selectBaseline(requiredInt(params, "stringIndex"),
+					requiredLong(params, "calibrationEventId"), principal);
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), detail(value));
+		});
 		builder.handleRequest(CURVE_POINTS, call -> {
 			var params = call.getRequest().getParams();
 			var principal = authenticate(params);

@@ -249,7 +249,7 @@ public class CalibrationEventStore {
 		return List.copyOf(events);
 	}
 
-	private static EventDetail readR3Detail(Connection connection, long id) throws SQLException {
+	static EventDetail readR3Detail(Connection connection, long id) throws SQLException {
 		try (var query = connection.prepareStatement("""
 				SELECT e.*,r.step_id AS current_step_id,created.actor_account_id,created.actor_name_at_action,
 				    approved.recorded_at AS approved_at,approved.actor_account_id AS approved_id,approved.actor_name_at_action AS approved_name
@@ -326,7 +326,8 @@ public class CalibrationEventStore {
 						while (accepted.next()) missing.remove(accepted.getString(1));
 					}
 				}
-				return new EventDetail(summary, config, null, blockers, missing, stages, processes, List.of());
+				var curve = state == EventStatus.COMPLETED ? loadR3ReferenceCurve(connection, id, null, null) : null;
+				return new EventDetail(summary, config, null, blockers, missing, stages, processes, curve, List.of());
 			}
 		}
 	}
@@ -546,7 +547,7 @@ public class CalibrationEventStore {
 		}
 	}
 
-	private static EventHistory historyR3(Connection connection, long eventId) throws SQLException {
+	static EventHistory historyR3(Connection connection, long eventId) throws SQLException {
 		var detail = readR3Detail(connection, eventId);
 		var transitions = new ArrayList<Transition>();
 		var evidence = new ArrayList<ManualEvidence>();
@@ -665,7 +666,7 @@ public class CalibrationEventStore {
 		}
 	}
 
-	private static List<Sample> samplesR3(Connection connection, long eventId) throws SQLException {
+	static List<Sample> samplesR3(Connection connection, long eventId) throws SQLException {
 		var result = new ArrayList<Sample>();
 		try (var q = connection.prepareStatement("""
 				SELECT u.id,u.measurement_id,COALESCE(s.parent_stage_id,s.id),s.parent_stage_id,s.id,r.attempt_number,
@@ -775,6 +776,9 @@ public class CalibrationEventStore {
 		if (limit < 1 || limit > 2_000) throw new IllegalArgumentException("limit must be between 1 and 2000");
 		if (cellIndex != null && cellIndex < 1) throw new IllegalArgumentException("cellIndex must be positive");
 		try (var connection = this.database.getConnection()) {
+			if (this.database.usesR3Schema()) {
+				return r3CurvePoints(connection, eventId, processId, attempt, cellIndex, offset, limit);
+			}
 			loadDetail(connection, eventId, false);
 			var curve = loadReferenceCurve(connection, eventId, processId,attempt);
 			if (curve == null) throw new IllegalArgumentException("Published reference curve was not found");
@@ -798,6 +802,83 @@ public class CalibrationEventStore {
 				try(var row=query.executeQuery()){while(row.next())points.add(new CurvePoint(row.getInt(1),row.getInt(2),row.getLong(3),row.getDouble(4),row.getDouble(5),row.getDouble(6),row.getDouble(7),number(row,8),row.getObject(9,Integer.class),number(row,10),number(row,11),number(row,12),number(row,13),row.getString(14),row.getBoolean(15)));}
 			}
 			return new CurvePointPage(curve, offset, limit, total, points);
+		}
+	}
+
+	private static ReferenceCurve loadR3ReferenceCurve(Connection connection, long eventId, Long processId,
+			Integer attempt) throws SQLException {
+		try (var query = connection.prepareStatement("""
+				SELECT e.string_id,s.id,p.id,r.attempt_number,e.rated_capacity_ah,
+				    min(c.discharged_ah) FILTER (WHERE c.normalized_actual_dod_pct=100),
+				    max(c.discharged_ah) FILTER (WHERE c.normalized_actual_dod_pct=100),
+				    e.cell_count,count(c.cell_index),r.result_published_at,b.active_baseline_run_id=r.id,
+				    (SELECT max(a.recorded_at) FROM bms.string_change change
+				     JOIN bms.audit_action a ON a.id=change.action_id
+				     WHERE change.string_id=e.string_id AND change.after_baseline_run_id=r.id)
+				FROM bms.calibration_event e JOIN bms.battery_string b ON b.id=e.string_id
+				JOIN bms.calibration_step s ON s.event_id=e.id AND s.step_type='DISCHARGE'
+				JOIN bms.calibration_step p ON p.parent_stage_id=s.id AND p.step_type='CONTROLLED_DISCHARGE'
+				JOIN bms.calibration_run r ON r.step_id=p.id AND r.approved_at IS NOT NULL
+				JOIN bms.calibration_curve_point c ON c.run_id=r.id
+				WHERE e.id=? AND e.status='COMPLETED' AND r.result_published_at IS NOT NULL
+				    AND (?::bigint IS NULL OR p.id=?) AND (?::integer IS NULL OR r.attempt_number=?)
+				GROUP BY e.id,s.id,p.id,r.id,b.id ORDER BY r.approved_at DESC,r.id DESC LIMIT 1
+				""")) {
+			query.setLong(1, eventId);
+			query.setObject(2, processId);
+			query.setObject(3, processId);
+			query.setObject(4, attempt);
+			query.setObject(5, attempt);
+			try (var row = query.executeQuery()) {
+				if (!row.next()) return null;
+				return new ReferenceCurve(eventId, row.getObject(1, UUID.class), row.getLong(2), row.getLong(3),
+						row.getInt(4), 1, row.getDouble(5), row.getDouble(6), row.getDouble(7), row.getInt(8),
+						row.getInt(9), row.getTimestamp(10).toInstant(), row.getBoolean(11), instant(row.getTimestamp(12)));
+			}
+		}
+	}
+
+	static CurvePointPage r3CurvePoints(Connection connection, long eventId, Long processId, Integer attempt,
+			Integer cellIndex, int offset, int limit) throws SQLException {
+		var curve = loadR3ReferenceCurve(connection, eventId, processId, attempt);
+		if (curve == null) throw new IllegalArgumentException("Published reference curve was not found");
+		try (var query = connection.prepareStatement("""
+				WITH points AS (
+				    SELECT c.*,m.battery_voltage_v,m.average_cell_voltage_v
+				    FROM bms.calibration_curve_point c
+				    JOIN bms.calibration_run r ON r.id=c.run_id
+				    JOIN bms.measurement_use u ON u.id=c.sample_id
+				    JOIN bms.measurement m ON m.id=u.measurement_id
+				    WHERE r.step_id=? AND r.attempt_number=? AND (?::integer IS NULL OR c.cell_index=?)
+				)
+				SELECT (SELECT count(*) FROM points),page.*
+				FROM (VALUES (1)) anchor(n) LEFT JOIN LATERAL (
+				    SELECT * FROM points ORDER BY cell_index,point_order LIMIT ? OFFSET ?
+				) page ON true ORDER BY page.cell_index,page.point_order
+				""")) {
+			query.setLong(1, curve.calibrationProcessId());
+			query.setInt(2, curve.processAttemptNumber());
+			query.setObject(3, cellIndex);
+			query.setObject(4, cellIndex);
+			query.setInt(5, limit);
+			query.setInt(6, offset);
+			var points = new ArrayList<CurvePoint>();
+			try (var row = query.executeQuery()) {
+				long total = 0;
+				while (row.next()) {
+					total = row.getLong(1);
+					if (row.getObject("run_id") == null) continue;
+					var resistance = number(row, row.findColumn("cell_resistance_uohm"));
+					points.add(new CurvePoint(row.getInt("cell_index"), row.getInt("point_order"),
+							row.getLong("sample_id"), row.getDouble("milestone_pct"),
+							row.getDouble("normalized_actual_dod_pct"), row.getDouble("discharged_ah"),
+							row.getDouble("cell_voltage_v"), number(row, row.findColumn("cell_temperature_c")),
+							resistance == null ? null : resistance.intValue(), null, null,
+							number(row, row.findColumn("battery_voltage_v")),
+							number(row, row.findColumn("average_cell_voltage_v")), "VALID", true));
+				}
+				return new CurvePointPage(curve, offset, limit, total, points);
+			}
 		}
 	}
 
@@ -2631,6 +2712,15 @@ public class CalibrationEventStore {
 
 	private static EventDetail completeR3InitialStage(Connection connection, ExecuteActionCommand command,
 			AuthenticatedPrincipal actor, Function<EventDetail, List<AllowedAction>> resolver) throws SQLException {
+		try (var owner = connection.prepareStatement("""
+				SELECT s.id FROM bms.battery_string s JOIN bms.calibration_event e ON e.string_id=s.id
+				WHERE e.id=? FOR UPDATE OF s
+				""")) {
+			owner.setLong(1, command.calibrationEventId());
+			try (var row = owner.executeQuery()) {
+				if (!row.next()) throw new IllegalArgumentException("Calibration event was not found");
+			}
+		}
 		try (var lock = connection.prepareStatement("SELECT id FROM bms.calibration_event WHERE id=? FOR UPDATE")) {
 			lock.setLong(1, command.calibrationEventId());
 			try (var row = lock.executeQuery()) {
@@ -2810,14 +2900,100 @@ public class CalibrationEventStore {
 				    FROM bms.calibration_action WHERE event_id=e.id),e.event_version,
 				    'ACTIVE','COMPLETED',0,'EVENT','BASELINE_APPROVAL'
 				FROM action a CROSS JOIN event e CROSS JOIN finish f CROSS JOIN result
+				RETURNING run_id,action_id
 				""")) {
 			q.setLong(1, detail.event().id());
 			q.setLong(2, detail.event().id());
 			q.setLong(3, detail.event().id());
 			q.setObject(4, actor.id());
-			if (q.executeUpdate() != 1) throw new IllegalArgumentException("A valid full-cutoff result is required for approval");
+			try (var result = q.executeQuery()) {
+				if (!result.next()) throw new IllegalArgumentException("A valid full-cutoff result is required for approval");
+				publishR3Baseline(connection, detail.event().stringId(), result.getLong("run_id"), result.getLong("action_id"));
+			}
 		}
 		return readR3Detail(connection, detail.event().id());
+	}
+
+	private static void publishR3Baseline(Connection connection, UUID stringId, long runId, long actionId)
+			throws SQLException {
+		try (var publish = connection.prepareStatement("SELECT bms.publish_initial_baseline_curve(?)")) {
+			publish.setLong(1, runId);
+			publish.execute();
+		}
+		try (var select = connection.prepareStatement("""
+				WITH selected AS (
+				    UPDATE bms.battery_string SET active_baseline_run_id=?,baseline_selection_epoch=baseline_selection_epoch+1
+				    WHERE id=? AND active_baseline_run_id IS NULL RETURNING id,baseline_selection_epoch
+				)
+				INSERT INTO bms.string_change (action_id,string_id,change_kind,observation_state,
+				    after_baseline_run_id,before_selection_epoch,after_selection_epoch)
+				SELECT ?,id,'BASELINE','KNOWN',?,baseline_selection_epoch-1,baseline_selection_epoch FROM selected
+				""")) {
+			select.setLong(1, runId);
+			select.setObject(2, stringId);
+			select.setLong(3, actionId);
+			select.setLong(4, runId);
+			select.executeUpdate();
+		}
+	}
+
+	public EventDetail selectR3Baseline(UUID stringId, long eventId, AuthenticatedPrincipal actor) throws SQLException {
+		if (!this.database.usesR3Schema()) throw new UnsupportedOperationException("Baseline selection requires R3");
+		try (var connection = this.database.getConnection()) {
+			return transaction(connection, c -> {
+				try (var lock = c.prepareStatement("SELECT id FROM bms.battery_string WHERE id=? AND config_present FOR UPDATE")) {
+					lock.setObject(1, stringId);
+					try (var row = lock.executeQuery()) {
+						if (!row.next()) throw new IllegalArgumentException("Battery string does not exist");
+					}
+				}
+				var detail = readR3Detail(c, eventId);
+				var curve = detail.referenceCurve();
+				if (!stringId.equals(detail.event().stringId()) || curve == null) {
+					throw new IllegalArgumentException("Select an approved Initial Baseline for this battery string");
+				}
+				if (curve.activeBaseline()) return detail;
+				try (var open = c.prepareStatement("""
+						SELECT 1 FROM bms.calibration_event WHERE string_id=? AND closed_at IS NULL
+						    AND event_type IN ('SIX_MONTH_INSPECTION','PERIODIC_DISCHARGE') LIMIT 1
+						""")) {
+					open.setObject(1, stringId);
+					try (var row = open.executeQuery()) {
+						if (row.next()) throw new CalibrationConflictException("A six-month inspection is still open");
+					}
+				}
+				try (var update = c.prepareStatement("""
+						WITH previous AS (
+						    SELECT id,active_baseline_run_id,baseline_selection_epoch
+						    FROM bms.battery_string WHERE id=?
+						), changed AS (
+						    UPDATE bms.battery_string b SET active_baseline_run_id=r.id,
+						        baseline_selection_epoch=b.baseline_selection_epoch+1
+						    FROM previous p CROSS JOIN bms.calibration_run r
+						    WHERE b.id=p.id AND r.step_id=? AND r.attempt_number=? AND r.result_published_at IS NOT NULL
+						    RETURNING b.id,b.active_baseline_run_id,b.baseline_selection_epoch
+						), audit AS (
+						    INSERT INTO bms.audit_action (recorded_at,actor_kind,actor_account_id,actor_name_at_action,
+						        actor_role_at_action,command_code,outcome)
+						    SELECT now(),'ACCOUNT',a.id,a.display_name,a.bms_role,'SELECT_BASELINE','SUCCESS'
+						    FROM bms.account a CROSS JOIN changed WHERE a.id=? AND a.enabled AND a.bms_role='PLATFORM_ADMIN'
+						    RETURNING id
+						)
+						INSERT INTO bms.string_change (action_id,string_id,change_kind,observation_state,
+						    before_baseline_run_id,after_baseline_run_id,before_selection_epoch,after_selection_epoch)
+						SELECT a.id,p.id,'BASELINE','KNOWN',p.active_baseline_run_id,ch.active_baseline_run_id,
+						    p.baseline_selection_epoch,ch.baseline_selection_epoch
+						FROM audit a CROSS JOIN previous p CROSS JOIN changed ch
+						""")) {
+					update.setObject(1, stringId);
+					update.setLong(2, curve.calibrationProcessId());
+					update.setInt(3, curve.processAttemptNumber());
+					update.setObject(4, actor.id());
+					if (update.executeUpdate() != 1) throw new SQLException("Unable to record baseline selection");
+				}
+				return readR3Detail(c, eventId);
+			});
+		}
 	}
 
 	public EventDetail redoStage(RedoStageCommand command, AuthenticatedPrincipal actor) throws SQLException {

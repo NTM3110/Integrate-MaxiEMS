@@ -10,6 +10,7 @@ import java.util.UUID;
 
 import io.openems.edge.bms.service.calibration.implement.monitors.DischargeStageMonitor.*;
 import io.openems.edge.bms.service.calibration.model.CalibrationEventModels.SampleWrite;
+import io.openems.edge.bms.service.calibration.model.CalibrationStageEvaluation.PersistenceReason;
 import io.openems.edge.bms.service.calibration.model.CalibrationEventModels.WorkerEvent;
 import io.openems.edge.bms.service.measurement.implement.persistence.MeasurementSampleStore;
 import io.openems.edge.bms.service.measurement.implement.persistence.MeasurementSampleStore.R3Context;
@@ -108,11 +109,17 @@ final class R3DischargeCheckpoint {
 				|| seen.getAsJsonObject().get("lastCapturedAt").getAsLong() != prior.lastCapturedAt())) return false;
 
 		var reasons = write.evaluation().persistenceReasons();
+		boolean firstAccepted = "VALID".equals(write.quality()) && next.lastDomainCurrentA() > expected.configuration().currentDeadbandA()
+				&& (prior == null || prior.temperatureSampleCount() == 0);
+		if (firstAccepted && !reasons.contains(PersistenceReason.START_SNAPSHOT)) {
+			reasons = new java.util.ArrayList<>(reasons);
+			reasons.add(PersistenceReason.START_SNAPSHOT);
+		}
 		Long use = null;
 		if (!write.evaluation().milestones().isEmpty() || !next.newCutoffEndpoints().isEmpty()
 				|| !next.newSafetyTriggers().isEmpty() || next.endpoint() != null && (prior == null || prior.endpoint() == null)
-				|| reasons.contains(io.openems.edge.bms.service.calibration.model.CalibrationStageEvaluation.PersistenceReason.START_SNAPSHOT)) {
-			use = saveEvidence(c, expected, write, run, next);
+				|| reasons.contains(PersistenceReason.START_SNAPSHOT)) {
+			use = saveEvidence(c, expected, write, run, next, reasons);
 		}
 		saveRuntime(c, write, run, epoch, next, use);
 		saveCells(c, expected, run, next, use);
@@ -130,7 +137,8 @@ final class R3DischargeCheckpoint {
 		return true;
 	}
 
-	private static long saveEvidence(Connection c, WorkerEvent event, SampleWrite write, long run, Checkpoint checkpoint)
+	private static long saveEvidence(Connection c, WorkerEvent event, SampleWrite write, long run, Checkpoint checkpoint,
+			List<PersistenceReason> reasons)
 			throws SQLException {
 		var measurement = write.measurement();
 		long configEpoch;
@@ -180,7 +188,7 @@ final class R3DischargeCheckpoint {
 					VALUES (?,?,?,?,?)
 					""", use, ordinal++, code, milestone.type().name(), milestone.value());
 		}
-		for (var reason : write.evaluation().persistenceReasons()) {
+		for (var reason : reasons) {
 			if (reason.name().equals("DOD_MILESTONE_5_PERCENT") && !write.evaluation().milestones().isEmpty()) continue;
 			execute(c, "INSERT INTO bms.measurement_reason (use_id,ordinal,reason_code) VALUES (?,?,?)",
 					use, ordinal++, reason.name());

@@ -68,6 +68,11 @@ public interface CalibrationEventOperations {
 
 	EventDetail get(long eventId, AuthenticatedPrincipal principal) throws SQLException;
 
+	default EventDetail selectBaseline(int stringIndex, long eventId, AuthenticatedPrincipal principal)
+			throws SQLException {
+		throw new UnsupportedOperationException("Baseline selection is unavailable");
+	}
+
 	EventHistory history(long eventId, AuthenticatedPrincipal principal) throws SQLException;
 
 	List<Sample> samples(long eventId, AuthenticatedPrincipal principal) throws SQLException;

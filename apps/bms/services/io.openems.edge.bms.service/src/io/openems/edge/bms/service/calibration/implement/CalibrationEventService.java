@@ -166,6 +166,15 @@ public class CalibrationEventService implements CalibrationEventOperations {
 		return withActions(this.store.get(eventId));
 	}
 
+	@Override
+	public EventDetail selectBaseline(int stringIndex, long eventId, AuthenticatedPrincipal principal)
+			throws SQLException {
+		if (principal == null || !principal.hasRole(PlatformRole.PLATFORM_ADMIN)) {
+			throw new SecurityException("Administrator permission is required to select a baseline");
+		}
+		return withActions(this.store.selectR3Baseline(definition(stringIndex).id(), eventId, principal));
+	}
+
 	public EventHistory history(long eventId, AuthenticatedPrincipal principal) throws SQLException {
 		requireViewer(principal);
 		return this.store.history(eventId);

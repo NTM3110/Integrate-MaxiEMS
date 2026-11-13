@@ -454,6 +454,33 @@ public class R3StringRepositoryPostgresTest {
 		assertEquals(5.2, cutoff.rawUsedAh(), 1e-9);
 		assertEquals(500, ((Number) cutoff.usedConfig().get("rated_resistance_uohm")).doubleValue(), 0);
 
+		try (var connection = source.getConnection(); var sql = connection.createStatement()) {
+			sql.execute("""
+					UPDATE bms.calibration_event SET status='COMPLETED',closed_at=now(),current_stage_run_id=NULL WHERE id=1;
+					UPDATE bms.calibration_run r SET state='COMPLETED',approved_at=now()
+					FROM bms.calibration_step p WHERE p.id=r.step_id AND p.parent_stage_id=1;
+					SELECT bms.publish_initial_baseline_curve(current_run_id) FROM bms.calibration_step WHERE parent_stage_id=1;
+					SELECT bms.publish_initial_baseline_curve(current_run_id) FROM bms.calibration_step WHERE parent_stage_id=1;
+					""");
+		}
+		var curve = events.get(1).referenceCurve();
+		assertEquals(48, curve.pointCount());
+		var points = events.curvePoints(1, curve.calibrationProcessId(), curve.processAttemptNumber(), 1, 0, 2);
+		assertEquals(2, points.total());
+		assertEquals(0, points.points().getFirst().milestonePercent(), 0);
+		assertEquals(100, points.points().getLast().normalizedActualDodPercent(), 0);
+		assertTrue(events.curvePoints(1, curve.calibrationProcessId(), curve.processAttemptNumber(), 1, 2, 2)
+				.points().isEmpty());
+
+		var selected = events.selectR3Baseline(initial.id(), 1, principal);
+		assertTrue(selected.referenceCurve().activeBaseline());
+		assertTrue(events.selectR3Baseline(initial.id(), 1, principal).referenceCurve().activeBaseline());
+		try (var connection = source.getConnection(); var query = connection.createStatement();
+				var row = query.executeQuery("SELECT count(*) FROM bms.audit_action WHERE command_code='SELECT_BASELINE'")) {
+			assertTrue(row.next());
+			assertEquals(1, row.getInt(1));
+		}
+
 		var failed = events.executeAction(new ExecuteActionCommand(running.event().id(), chargeStage,
 				ActionCode.FAIL_STAGE, running.event().eventVersion(), "No valid measurements",
 				List.of("FAIL_BLOCKS_EVENT")), principal, CalibrationActionPolicy::derive);
