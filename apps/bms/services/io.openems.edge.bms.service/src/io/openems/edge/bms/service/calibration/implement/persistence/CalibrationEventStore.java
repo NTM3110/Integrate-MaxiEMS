@@ -106,6 +106,10 @@ import io.openems.edge.bms.service.persistence.implement.StringConfigVersionStor
 public class CalibrationEventStore {
 
 	private static final Gson GSON = new GsonBuilder().serializeNulls().create();
+	private static final Gson R3_REPORT_GSON = new GsonBuilder().serializeNulls()
+			.registerTypeAdapter(Instant.class, (com.google.gson.JsonSerializer<Instant>)
+					(value, type, context) -> new com.google.gson.JsonPrimitive(value.toString()))
+			.create();
 	private static final Logger LOG = LoggerFactory.getLogger(CalibrationEventStore.class);
 
 	@Reference
@@ -246,7 +250,8 @@ public class CalibrationEventStore {
 
 	private static EventDetail readR3Detail(Connection connection, long id) throws SQLException {
 		try (var query = connection.prepareStatement("""
-				SELECT e.*,r.step_id AS current_step_id,created.actor_account_id,created.actor_name_at_action
+				SELECT e.*,r.step_id AS current_step_id,created.actor_account_id,created.actor_name_at_action,
+				    approved.recorded_at AS approved_at,approved.actor_account_id AS approved_id,approved.actor_name_at_action AS approved_name
 				FROM bms.calibration_event e
 				LEFT JOIN bms.calibration_run r ON r.id=e.current_stage_run_id
 				LEFT JOIN LATERAL (
@@ -254,7 +259,13 @@ public class CalibrationEventStore {
 				    JOIN bms.audit_action a ON a.id=c.action_id
 				    WHERE c.event_id=e.id AND c.scope_kind='EVENT' AND a.command_code='CREATE_EVENT'
 				    ORDER BY c.event_action_order LIMIT 1
-				) created ON true WHERE e.id=?
+				) created ON true
+				LEFT JOIN LATERAL (
+				    SELECT a.recorded_at,a.actor_account_id,a.actor_name_at_action FROM bms.calibration_action c
+				    JOIN bms.audit_action a ON a.id=c.action_id
+				    WHERE c.event_id=e.id AND c.effect_kind='BASELINE_APPROVAL'
+				    ORDER BY c.event_action_order DESC LIMIT 1
+				) approved ON true WHERE e.id=?
 				""")) {
 			query.setLong(1, id);
 			try (var row = query.executeQuery()) {
@@ -283,7 +294,9 @@ public class CalibrationEventStore {
 				var summary = new EventSummary(id, row.getObject("string_id", UUID.class), type, state, row.getObject("current_step_id", Long.class),
 						row.getLong("event_version"), row.getLong("measurement_revision"),
 						row.getObject("actor_account_id", UUID.class), row.getString("actor_name_at_action"),
-						row.getTimestamp("created_at").toInstant(), null, null, null, null);
+						row.getTimestamp("created_at").toInstant(), instant(row.getTimestamp("closed_at")),
+						instant(row.getTimestamp("approved_at")), row.getObject("approved_id", UUID.class),
+						row.getString("approved_name"));
 				var stages = new ArrayList<Stage>();
 				var processes = new ArrayList<Process>();
 				readR3Steps(connection, id, config, stages, processes);
@@ -494,9 +507,73 @@ public class CalibrationEventStore {
 		}
 	}
 
+	private static EventHistory historyR3(Connection connection, long eventId) throws SQLException {
+		var detail = readR3Detail(connection, eventId);
+		var transitions = new ArrayList<Transition>();
+		var evidence = new ArrayList<ManualEvidence>();
+		try (var q = connection.prepareStatement("""
+				SELECT a.id,COALESCE(p.parent_stage_id,c.step_id,0),
+				    COALESCE(c.run_state_before,c.event_state_before),COALESCE(c.run_state_after,c.event_state_after),
+				    a.command_code,a.reason,a.actor_account_id,a.actor_name_at_action,c.resulting_event_version,
+				    c.event_action_order,a.recorded_at,d.id,d.manual_evidence_type,d.manual_status,d.manual_numeric_value,
+				    d.manual_text_value,d.manual_unit,d.manual_instrument_id,d.manual_instrument_resolution,
+				    d.manual_instrument_accuracy,d.manual_calibration_reference,d.manual_note,d.manual_external_reference,
+				    d.measurement_use_id
+				FROM bms.calibration_action c JOIN bms.audit_action a ON a.id=c.action_id
+				LEFT JOIN bms.calibration_step p ON p.id=c.step_id
+				LEFT JOIN bms.calibration_detail d ON d.action_id=a.id AND d.kind='MANUAL'
+				WHERE c.event_id=? ORDER BY c.event_action_order,c.scope_order
+				""")) {
+			q.setLong(1, eventId);
+			try (var rows = q.executeQuery()) {
+				while (rows.next()) {
+					var actor = rows.getObject(7, UUID.class);
+					var at = rows.getTimestamp(11).toInstant();
+					var stage = rows.getLong(2);
+					if (rows.getObject(12) != null) {
+						evidence.add(new ManualEvidence(rows.getLong(12), eventId, stage, rows.getString(13),
+								rows.getString(14), number(rows, 15), rows.getString(16), rows.getString(17),
+								rows.getString(18), number(rows, 19), number(rows, 20), rows.getString(21),
+								actor, rows.getString(8), rows.getString(22), rows.getString(23),
+								rows.getObject(24, Long.class), at));
+					}
+					transitions.add(new Transition(rows.getLong(1), eventId, stage, rows.getString(3),
+							rows.getString(4), rows.getString(5), rows.getString(6), actor, rows.getString(8),
+							new JsonObject(), rows.getLong(9), rows.getInt(10), at));
+				}
+			}
+		}
+		Report report = null;
+		if (detail.event().baselineApprovedAt() != null) {
+			var data = new JsonObject();
+			data.addProperty("reportSchemaVersion", 2);
+			data.addProperty("calibrationEventId", eventId);
+			data.addProperty("eventType", detail.event().eventType().name());
+			data.addProperty("finalStatus", detail.event().status().name());
+			data.addProperty("resultingEventVersion", detail.event().eventVersion());
+			data.add("configuration", R3_REPORT_GSON.toJsonTree(detail.configuration()));
+			data.add("stages", R3_REPORT_GSON.toJsonTree(detail.stages()));
+			var samples = samplesR3(connection, eventId);
+			var endpoint = samples.stream().filter(sample -> "CUTOFF".equals(sample.persistenceReason())
+					&& sample.correctedUsedAh() != null).reduce((earlier, later) -> later).orElseThrow();
+			data.add("dischargeResult", R3_REPORT_GSON.toJsonTree(endpoint));
+			data.add("samples", R3_REPORT_GSON.toJsonTree(samples));
+			report = new Report(2, data, detail.event().baselineApprovedAt(), detail.event().baselineApprovedBy(), null);
+		}
+		return new EventHistory(transitions, evidence, report);
+	}
+
 	public EventHistory history(long eventId) throws SQLException {
 		try (var connection = this.database.getConnection()) {
 			// Also provides a consistent not-found contract for empty history.
+			if (this.database.usesR3Schema()) {
+				connection.setReadOnly(true);
+				connection.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+				connection.setAutoCommit(false);
+				var result = historyR3(connection, eventId);
+				connection.commit();
+				return result;
+			}
 			loadDetail(connection, eventId, false);
 			var transitions = new ArrayList<Transition>();
 			try (var query = connection.prepareStatement("""
@@ -1104,7 +1181,8 @@ public class CalibrationEventStore {
 						|| stage.type() == CalibrationStageType.PRE_DISCHARGE_FLOAT
 								&& process.type().equals("COOL_DOWN_TO_AMBIENT")
 						|| stage.type() == CalibrationStageType.RECHARGE && process.type().equals("RECOVERY_CHARGE_TO_VBOOST")
-						|| stage.type() == CalibrationStageType.POST_RECHARGE_FLOAT && process.type().equals("RECOVERY_FLOAT_STABILIZATION"))) {
+						|| stage.type() == CalibrationStageType.POST_RECHARGE_FLOAT && process.type().equals("RECOVERY_FLOAT_STABILIZATION")
+						|| stage.type() == CalibrationStageType.BASELINE_CAPTURE && process.type().equals("VOC_BASELINE_CAPTURE"))) {
 			throw new IllegalArgumentException("Only an active charge or cooldown process can be confirmed");
 		}
 		var config = detail.configuration();
@@ -1126,6 +1204,10 @@ public class CalibrationEventStore {
 		var measurement = CalibrationMeasurement.fromSnapshot(snapshot, expected.configuration());
 		var now = System.currentTimeMillis();
 		var evaluation = CalibrationEventWorker.evaluateManualCompletion(expected, measurement, now);
+		if (stage.type() == CalibrationStageType.BASELINE_CAPTURE
+				&& evaluation.recommendation() != CalibrationStageEvaluation.Recommendation.READY_TO_COMPLETE) {
+			throw new IllegalArgumentException("Wait for a valid VOC reading within the configured current deadband");
+		}
 		if (!evaluation.blockers().isEmpty()) {
 			throw new IllegalArgumentException("Wait for a new valid measurement before completing this process: "
 					+ evaluation.blockers().getFirst());
@@ -2116,11 +2198,28 @@ public class CalibrationEventStore {
 						|| stage.type() == CalibrationStageType.POST_RECHARGE_FLOAT
 								&& Set.of("RECOVERY_FLOAT_STABILITY_REVIEWED","CELL_RESISTANCE_SAMPLE_REVIEWED",
 										"CHARGER_OUTPUT_CURRENT","MIDPOINT_VOLTAGE","RIPPLE_BEFORE_LOAD")
+										.contains(command.evidenceType())
+						|| stage.type() == CalibrationStageType.BASELINE_CAPTURE
+								&& Set.of("LOAD_CONNECTED_CONFIRMATION","RIPPLE_AFTER_LOAD",
+										"CHARGER_MCB_OPEN_CONFIRMATION","VOC_BASELINE_CONFIRMATION")
+										.contains(command.evidenceType())
+						|| stage.type() == CalibrationStageType.COMPLETION
+								&& Set.of("BASELINE_SUMMARY_REVIEWED","RETURN_TO_SERVICE_CONFIRMATION")
 										.contains(command.evidenceType()))) {
 			throw new IllegalArgumentException("R3 evidence is unavailable for this stage and evidence type");
 		}
 		CalibrationManualEvidencePolicy.validate(stage.type(), command);
 		validateInitialBaselineReviewEvidence(detail, stage, command);
+		if (stage.type() == CalibrationStageType.BASELINE_CAPTURE) {
+			var accepted = manualEvidenceTypes(stage.properties());
+			var sequence = List.of("LOAD_CONNECTED_CONFIRMATION", "RIPPLE_AFTER_LOAD",
+					"CHARGER_MCB_OPEN_CONFIRMATION", "VOC_BASELINE_CONFIRMATION");
+			int index = sequence.indexOf(command.evidenceType());
+			if (!Set.of("PASS", "RECORDED").contains(command.status()) || accepted.contains(command.evidenceType())
+					|| !accepted.containsAll(sequence.subList(0, index))) {
+				throw new IllegalArgumentException("VOC evidence is duplicated or out of order");
+			}
+		}
 		var reviewedUse = command.calibrationSampleId();
 		if ("DISCHARGE_CUTOFF_REVIEWED".equals(command.evidenceType())) {
 			try (var q = connection.prepareStatement("""
@@ -2134,6 +2233,21 @@ public class CalibrationEventStore {
 				q.setObject(3, reviewedUse);
 				try (var row = q.executeQuery()) {
 					if (!row.next()) throw new IllegalArgumentException("Select the saved cutoff sample for this discharge run");
+				}
+			}
+		} else if ("VOC_BASELINE_CONFIRMATION".equals(command.evidenceType())) {
+			try (var q = connection.prepareStatement("""
+					SELECT 1 FROM bms.measurement_use u JOIN bms.calibration_run r ON r.id=u.run_id
+					JOIN bms.calibration_step p ON p.current_run_id=r.id
+					WHERE u.id=? AND u.quality='VALID' AND r.parent_stage_run_id=?
+					    AND p.step_type='VOC_BASELINE_CAPTURE' AND r.state='COMPLETED'
+					    AND EXISTS (SELECT 1 FROM bms.measurement_reason reason
+					        WHERE reason.use_id=u.id AND reason.reason_code='FINAL_SNAPSHOT')
+					""")) {
+				q.setObject(1, reviewedUse);
+				q.setLong(2, run);
+				try (var row = q.executeQuery()) {
+					if (!row.next()) throw new IllegalArgumentException("Select the valid VOC sample for this run");
 				}
 			}
 		} else if (reviewedUse != null) {
@@ -2165,6 +2279,24 @@ public class CalibrationEventStore {
 			for (int i=0; i<values.length; i++) insert.setObject(i+1, values[i]);
 			if (insert.executeUpdate() != 1) throw new SQLException("Unable to record R3 evidence actor");
 		}
+		if ("CHARGER_MCB_OPEN_CONFIRMATION".equals(command.evidenceType())) {
+			try (var start = connection.prepareStatement("""
+					WITH created AS (
+					    INSERT INTO bms.calibration_run (step_id,parent_stage_run_id,attempt_number,state,
+					        execution_epoch,started_at,included_in_report,policy_voc_deadband_a)
+					    SELECT id,?,1,'ACTIVE',1,now(),false,? FROM bms.calibration_step
+					    WHERE parent_stage_id=? AND step_type='VOC_BASELINE_CAPTURE' AND current_run_id IS NULL
+					    RETURNING id,step_id
+					)
+					UPDATE bms.calibration_step p SET current_run_id=created.id FROM created WHERE p.id=created.step_id
+					""")) {
+				start.setLong(1, run);
+				start.setDouble(2, detail.configuration().currentDeadbandA());
+				start.setLong(3, stage.id());
+				if (start.executeUpdate() != 1) throw new SQLException("Unable to start R3 VOC capture");
+			}
+		}
+
 		try (var update = connection.prepareStatement("UPDATE bms.calibration_event SET event_version=event_version+1 WHERE id=?")) {
 			update.setLong(1, command.calibrationEventId());
 			update.executeUpdate();
@@ -2469,7 +2601,8 @@ public class CalibrationEventStore {
 		if (detail.event().status() != EventStatus.ACTIVE || !Set.of(CalibrationStageType.PREREQUISITES, CalibrationStageType.INITIAL_CHARGE,
 						CalibrationStageType.PRE_DISCHARGE_FLOAT, CalibrationStageType.WAITING_FOR_LOAD,
 						CalibrationStageType.DISCHARGE, CalibrationStageType.LOAD_DISCONNECT, CalibrationStageType.RECHARGE,
-						CalibrationStageType.POST_RECHARGE_FLOAT).contains(current.type())
+						CalibrationStageType.POST_RECHARGE_FLOAT, CalibrationStageType.BASELINE_CAPTURE,
+						CalibrationStageType.COMPLETION).contains(current.type())
 				|| command.actionCode() != ActionCode.COMPLETE_STAGE) {
 			throw new IllegalArgumentException("R3 action is unavailable for this stage");
 		}
@@ -2477,6 +2610,9 @@ public class CalibrationEventStore {
 				.findFirst().orElseThrow(() -> new IllegalArgumentException("Stage cannot be completed"));
 		if (!option.enabled()) throw new IllegalArgumentException(option.disabledReason());
 		CalibrationCommandValidator.validatePayload(option, command);
+		if (current.type() == CalibrationStageType.COMPLETION) {
+			return approveR3Baseline(connection, detail, actor);
+		}
 		var next = detail.stages().get(current.order() + 1);
 		try (var statement = connection.prepareStatement("""
 				WITH completed AS (
@@ -2526,6 +2662,57 @@ public class CalibrationEventStore {
 			if (statement.executeUpdate() != 1) throw new SQLException("Unable to commit R3 stage completion");
 		}
 		return readR3Detail(connection, command.calibrationEventId());
+	}
+
+	private static EventDetail approveR3Baseline(Connection connection, EventDetail detail, AuthenticatedPrincipal actor)
+			throws SQLException {
+		if (detail.processes().stream().anyMatch(process -> process.state() != ProcessState.COMPLETED)
+				|| detail.stages().stream().anyMatch(stage -> stage.type() != CalibrationStageType.COMPLETION
+						&& stage.state() != StageState.COMPLETED)) {
+			throw new IllegalArgumentException("All Initial Baseline stages and processes must be completed");
+		}
+		try (var q = connection.prepareStatement("""
+				WITH result AS (
+				    SELECT r.id FROM bms.calibration_step s
+				    JOIN bms.calibration_step p ON p.parent_stage_id=s.id AND p.step_type='CONTROLLED_DISCHARGE'
+				    JOIN bms.calibration_run r ON r.id=p.current_run_id AND r.parent_stage_run_id=s.current_run_id
+				    JOIN bms.calibration_runtime rt ON rt.run_id=r.id AND rt.endpoint_sample_id=r.report_selected_sample_id
+				    WHERE s.event_id=? AND s.step_type='DISCHARGE' AND r.state='COMPLETED'
+				        AND rt.endpoint_endpoint_type='CUTOFF' AND rt.endpoint_corrected_ah>0
+				        AND rt.safety_frozen_used_ah IS NULL
+				), finish AS (
+				    UPDATE bms.calibration_run r SET state='COMPLETED',finished_at=now(),result='PASS',
+				        report_result_run_id=result.id,included_in_report=true
+				    FROM result WHERE r.id=(SELECT current_stage_run_id FROM bms.calibration_event WHERE id=?)
+				    RETURNING r.id,r.step_id
+				), event AS (
+				    UPDATE bms.calibration_event e SET status='COMPLETED',closed_at=now(),
+				        current_stage_run_id=NULL,event_version=event_version+1,
+				        report_final_event_version=event_version+1,report_report_schema_version=2,report_final_status='COMPLETED'
+				    FROM finish WHERE e.id=? RETURNING e.id,e.event_version
+				), approve AS (
+				    UPDATE bms.calibration_run r SET approved_at=now(),approval_completed_event_version=e.event_version,
+				        included_in_report=true FROM event e CROSS JOIN result WHERE r.id=result.id
+				), action AS (
+				    INSERT INTO bms.audit_action (recorded_at,actor_kind,actor_account_id,actor_name_at_action,
+				        actor_role_at_action,command_code,outcome)
+				    SELECT now(),'ACCOUNT',a.id,a.display_name,a.bms_role,'CLOSE_EVENT','SUCCESS'
+				    FROM bms.account a CROSS JOIN event WHERE a.id=? AND a.enabled RETURNING id
+				)
+				INSERT INTO bms.calibration_action (action_id,event_id,step_id,run_id,event_action_order,
+				    resulting_event_version,event_state_before,event_state_after,scope_order,scope_kind,effect_kind)
+				SELECT a.id,e.id,f.step_id,result.id,(SELECT COALESCE(max(event_action_order),-1)+1
+				    FROM bms.calibration_action WHERE event_id=e.id),e.event_version,
+				    'ACTIVE','COMPLETED',0,'EVENT','BASELINE_APPROVAL'
+				FROM action a CROSS JOIN event e CROSS JOIN finish f CROSS JOIN result
+				""")) {
+			q.setLong(1, detail.event().id());
+			q.setLong(2, detail.event().id());
+			q.setLong(3, detail.event().id());
+			q.setObject(4, actor.id());
+			if (q.executeUpdate() != 1) throw new IllegalArgumentException("A valid full-cutoff result is required for approval");
+		}
+		return readR3Detail(connection, detail.event().id());
 	}
 
 	public EventDetail redoStage(RedoStageCommand command, AuthenticatedPrincipal actor) throws SQLException {
