@@ -158,12 +158,16 @@ public class EmailAlertServiceImpl implements EmailAlertService {
     }
 
 	static void validate(Settings value, String password) {
-		if (!host(value.host())) throw new IllegalArgumentException("SMTP host is invalid");
+		if ((value.enabled() || !value.host().isBlank()) && !host(value.host())) throw new IllegalArgumentException("SMTP host is invalid");
 		if (value.port() < 1 || value.port() > 65535) throw new IllegalArgumentException("SMTP port must be between 1 and 65535");
 		if (!List.of("plain", "starttls", "tls").contains(value.security())) throw new IllegalArgumentException("SMTP security mode is invalid");
 		if (!value.username().isBlank() && password.isEmpty()) throw new IllegalArgumentException("SMTP password is required when a username is configured");
 		if (!value.username().isBlank() && "plain".equals(value.security())) throw new IllegalArgumentException("SMTP authentication requires TLS or STARTTLS");
-		if (!email(value.senderAddress()) || value.recipients().isEmpty() || value.recipients().size() > 50 || value.recipients().stream().anyMatch(address -> !email(address))) throw new IllegalArgumentException("Sender or recipient address is invalid");
+		if (((value.enabled() || !value.senderAddress().isBlank()) && !email(value.senderAddress()))
+				|| (value.enabled() && value.recipients().isEmpty()) || value.recipients().size() > 50
+				|| value.recipients().stream().anyMatch(address -> !email(address))) {
+			throw new IllegalArgumentException("Sender or recipient address is invalid");
+		}
 		if (value.senderName().contains("\r") || value.senderName().contains("\n") || value.senderName().length() > 120) throw new IllegalArgumentException("Sender name is invalid");
 		if (value.categories().stream().anyMatch(category -> !SUPPORTED_CATEGORIES.contains(category))) throw new IllegalArgumentException("One or more email event categories are unavailable");
 		if (value.reminderMinutes() < 5 || value.reminderMinutes() > 10080) throw new IllegalArgumentException("Reminder interval must be between 5 minutes and 7 days");

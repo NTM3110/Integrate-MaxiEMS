@@ -33,6 +33,15 @@ public class EmailAlertServiceImplTest {
 	}
 
 	@Test
+	public void disabledEmailCanBeRestoredToUnconfiguredDefaults() {
+		EmailAlertServiceImpl.validate(new EmailAlertService.Settings(false, "", 25, "plain", "", false,
+				"", "", List.of(), List.of(), true, 60), "");
+		assertThrows(IllegalArgumentException.class, () -> EmailAlertServiceImpl.validate(
+				new EmailAlertService.Settings(true, "", 25, "plain", "", false, "", "", List.of(),
+						List.of(), true, 60), ""));
+	}
+
+	@Test
 	public void rejectsUnsafeAndInconsistentSmtpSettingsBeforeDelivery() {
 		EmailAlertServiceImpl.validate(new EmailAlertService.Settings(true, "mail.example.com", 25, "plain", "", false,
 				"bms@example.com", "MaxiEMS", List.of("team@example.com"), List.of("high-resistance", "high-temperature", "low-voltage", "high-voltage", "missing-stale-data"), true, 60), "");
