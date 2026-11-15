@@ -329,6 +329,21 @@ public class R3StringRepositoryPostgresTest {
 		mail.complete(secondClear, true, nextReminderAt);
 		assertNull(mail.claim(nextReminderAt));
 
+		var lowCell = BmsMonitoringSnapshot.Alarm.LOW_CELL_VOLTAGE;
+		for (int i = 1; i <= 3; i++) {
+			var capturedAt = nextReminderAt.plusSeconds(i);
+			var low = frame(generation, 20 + i, capturedAt, oldVersion);
+			var observation = new BmsMonitoringSnapshot(low.stringKey(), low.snapshotGeneration(), low.snapshotSequence(),
+					capturedAt, capturedAt.toEpochMilli(), CurrentQuality.FRESH, false, null, low.string(), low.cells(),
+					low.thresholds(), ActiveCalibrationContext.none(), low.operatingMode(), low.currentDirectionMapping(),
+					Set.of(lowCell), 1, List.of(new BmsMonitoringSnapshot.AlarmDetail(lowCell, 1, 1.875, 2.0, "Low cell")), null);
+			alarms.process(observation, lifecycle, capturedAt);
+		}
+		var lowFilter = new AlarmFilter(lowCell.name(), null, null, null, null, null, null);
+		var percentageRule = alarms.listR3("str1", false, 0, 10, lowFilter).alarms().getFirst();
+		assertEquals("THRESHOLD_FRACTION", percentageRule.hysteresisUnit());
+		assertEquals("RAISED", percentageRule.transitions().getFirst().type());
+
 		store.delete(updated);
 		assertFalse(store.findByIndex(1).isPresent());
 		assertTrue(store.list().isEmpty());

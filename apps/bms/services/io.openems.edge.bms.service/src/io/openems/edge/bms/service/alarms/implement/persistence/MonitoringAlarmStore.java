@@ -170,7 +170,8 @@ public final class MonitoringAlarmStore {
 				e.id,stage.id,CASE WHEN step.step_kind='PROCESS' THEN step.id END,
 				e.event_type,stage.step_type,CASE WHEN step.step_kind='PROCESS' THEN step.step_type END,
 				o.trigger_charge_current_limit_a::float8,o.trigger_lifecycle_rule_version,
-				o.trigger_raise_samples,o.trigger_clear_samples,o.trigger_hysteresis_value,o.trigger_hysteresis_unit,
+				o.trigger_raise_samples,o.trigger_clear_samples,o.trigger_hysteresis_value,
+				CASE o.trigger_hysteresis_unit WHEN 'FRACTION' THEN 'THRESHOLD_FRACTION' ELSE o.trigger_hysteresis_unit END,
 				o.trigger_latching,o.trigger_policy_epoch,o.trigger_reference_kind,
 				o.trigger_reference_value::float8,o.trigger_unit
 			FROM bms.alarm_occurrence o
@@ -576,7 +577,7 @@ public final class MonitoringAlarmStore {
 			insert.setObject(i++, frame.snapshotGeneration());
 			insert.setLong(i++, frame.snapshotSequence());
 			insert.setTimestamp(i++, Timestamp.from(frame.capturedAt()));
-			i = setRule(insert, i, rule);
+			i = setRule(insert, i, rule, true);
 			insert.setLong(i++, frame.thresholds() == null ? 0 : frame.thresholds().policyVersion());
 			var facts = triggerFacts(frame, key.alarm(), observation);
 			insert.setString(i++, facts.referenceKind());
@@ -627,7 +628,7 @@ public final class MonitoringAlarmStore {
 			setDouble(insert, i++, observation.observed());
 			setDouble(insert, i++, observation.threshold());
 			insert.setString(i++, observation.reason());
-			i = setRule(insert, i, rule);
+			i = setRule(insert, i, rule, true);
 			insert.setLong(i, occurrenceId);
 			if (insert.executeUpdate() != 1) {
 				throw new SQLException("Missing R3 alarm occurrence for transition");
@@ -860,11 +861,18 @@ public final class MonitoringAlarmStore {
 
 	private static int setRule(PreparedStatement statement, int index, AlarmLifecyclePolicy.Rule rule)
 			throws SQLException {
+		return setRule(statement, index, rule, false);
+	}
+
+	private static int setRule(PreparedStatement statement, int index, AlarmLifecyclePolicy.Rule rule, boolean r3)
+			throws SQLException {
 		statement.setInt(index++, AlarmLifecyclePolicy.VERSION);
 		statement.setInt(index++, rule.raiseSamples());
 		statement.setInt(index++, rule.clearSamples());
 		statement.setDouble(index++, rule.hysteresis());
-		statement.setString(index++, rule.hysteresisUnit().name());
+		// R3 stores this unit in VARCHAR(16). The history API exposes the public name.
+		statement.setString(index++, r3 && rule.hysteresisUnit() == AlarmLifecyclePolicy.HysteresisUnit.THRESHOLD_FRACTION
+				? "FRACTION" : rule.hysteresisUnit().name());
 		statement.setBoolean(index++, rule.latching());
 		return index;
 	}
