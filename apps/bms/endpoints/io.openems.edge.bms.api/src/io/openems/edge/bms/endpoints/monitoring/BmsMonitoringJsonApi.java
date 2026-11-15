@@ -170,6 +170,10 @@ public class BmsMonitoringJsonApi implements JsonApi {
 		var evaluations = new JsonObject();
 		value.alarmEvaluations().forEach((alarm, evaluation) -> evaluations.addProperty(alarm.name(), evaluation.name()));
 		json.add("alarmEvaluations", evaluations);
+		var cellResistanceEvaluations = new JsonObject();
+		value.cells().forEach((index, cell) -> cellResistanceEvaluations.addProperty(index.toString(),
+				cell.resistanceAlarmEvaluation().name()));
+		json.add("cellResistanceEvaluations", cellResistanceEvaluations);
 		json.add("socEstimator", estimator(value.socEstimator()));
 		json.add("sohEstimator", estimator(value.sohEstimator()));
 		json.addProperty("capturedAt", value.capturedAt().toString());
@@ -276,6 +280,7 @@ public class BmsMonitoringJsonApi implements JsonApi {
 		add(json, "calibrationEventId", value.calibrationEventId());
 		add(json, "calibrationStageId", value.calibrationStageId());
 		add(json, "calibrationProcessId", value.calibrationProcessId());
+		add(json, "processAttemptNumber", value.processAttemptNumber());
 		add(json, "eventType", value.eventType());
 		add(json, "stageType", value.stageType());
 		add(json, "processType", value.processType());

@@ -25,6 +25,19 @@ public class Section14SelectorTest {
         var next=Section14Selector.select(frame(2,AT.plusSeconds(300),1.,CurrentQuality.FRESH),first.nextState(),CONTEXT,AT.plusSeconds(300));
         assertTrue(codes(next).isEmpty());
     }
+    @Test
+    public void belowThresholdDischargeWaitsForPeriodicBoundary() {
+        var context = new Section14Selector.Context(100, 54, .2, 1, 60);
+        var at13 = AT.plusSeconds(13 * 60);
+        var entered = Section14Selector.select(frame(1, at13, 2., CurrentQuality.FRESH, 54.),
+                State.empty(), context, at13);
+        assertTrue(entered.reasons().isEmpty());
+        var at30 = AT.plusSeconds(30 * 60);
+        var periodic = Section14Selector.select(frame(2, at30, 2., CurrentQuality.FRESH, 54.),
+                entered.nextState(), context, at30);
+        assertEquals(Set.of(Code.PERIODIC_30M, Code.DISCHARGING_30M), codes(periodic));
+        assertTrue(periodic.dischargeEligible());
+    }
     @Test public void fastSamplesUseClockBoundariesAndPeriodicSamplesKeepExceededReasonAfterLimit() {
         var start = AT.plusSeconds(13 * 60);
         var first = Section14Selector.select(frame(1,start,20.,CurrentQuality.FRESH),State.empty(),CONTEXT,start);

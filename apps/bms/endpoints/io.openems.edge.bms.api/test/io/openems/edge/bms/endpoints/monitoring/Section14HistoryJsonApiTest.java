@@ -1,15 +1,90 @@
 package io.openems.edge.bms.endpoints.monitoring;
 
 import static org.junit.Assert.*;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+
 import org.junit.Test;
+
+import com.google.gson.JsonObject;
+
+import io.openems.common.jsonrpc.base.GenericJsonrpcRequest;
+import io.openems.common.jsonrpc.base.JsonrpcRequest;
+import io.openems.common.jsonrpc.base.JsonrpcResponse;
+import io.openems.edge.bms.service.auth.contracts.PlatformAuthenticationService;
+import io.openems.edge.bms.service.auth.model.AuthenticatedPrincipal;
+import io.openems.edge.bms.service.auth.model.PlatformRole;
 import io.openems.edge.bms.service.history.contracts.Section14HistoryService;
+import io.openems.edge.bms.service.history.contracts.Section14HistoryService.Detail;
+import io.openems.edge.bms.service.history.contracts.Section14HistoryService.Filter;
+import io.openems.edge.bms.service.history.contracts.Section14HistoryService.Page;
+import io.openems.edge.bms.service.history.contracts.Section14HistoryService.Row;
 import io.openems.edge.bms.service.history.model.Section14Selection.Code;
 import io.openems.edge.bms.service.history.model.Section14Selection.Reason;
 import io.openems.edge.bms.service.measurement.model.CanonicalMeasurement;
+import io.openems.edge.common.jsonapi.Call;
+import io.openems.edge.common.jsonapi.JsonApiBuilder;
 
 public class Section14HistoryJsonApiTest {
+    @Test
+    public void historyRoutesKeepTheAppliedFiltersAndReportTheSettingsUsed() throws Exception {
+        var measuredAt = Instant.parse("2026-11-13T02:30:00Z");
+        var values = new CanonicalMeasurement.Values(45., 22.5, 20., 900., null, 1.875, 1.875, 1.875,
+                1000., 1000., 25., 25., 25., 70., 20., null, null, 1, 1, 1, 1, null, 24);
+        var row = new Row(7, "str1", measuredAt, values, "FRESH", 24, 24, "CURRENT_INFERRED", List.of(
+                new Reason(Code.PERIODIC_30M, 1, measuredAt, null, null, null, null),
+                new Reason(Code.VOLTAGE_OUTSIDE_FLOAT_BAND, 1, measuredAt, 45.9, 45., 54., null)));
+        var history = mock(Section14HistoryService.class);
+        var filter = new Filter("str1", measuredAt.minusSeconds(60), measuredAt, "VOLTAGE_OUTSIDE_FLOAT_BAND",
+                "FRESH", null, 50, null);
+        when(history.list(filter)).thenReturn(new Page(List.of(row), null));
+        when(history.get(7)).thenReturn(new Detail(row, List.of(), Map.of("rated_resistance_uohm", 500)));
+        var auth = mock(PlatformAuthenticationService.class);
+        when(auth.authenticateToken("viewer")).thenReturn(Optional.of(new AuthenticatedPrincipal(
+                UUID.randomUUID(), "viewer", "Viewer", Set.of(PlatformRole.BMS_VIEWER))));
+        var api = new Section14HistoryJsonApi();
+        set(api, "history", history);
+        set(api, "authentication", auth);
+        var routes = new JsonApiBuilder();
+        api.buildJsonApiRoutes(routes);
+
+        var query = new JsonObject();
+        query.addProperty("stringKey", filter.stringKey());
+        query.addProperty("from", filter.from().toString());
+        query.addProperty("to", filter.to().toString());
+        query.addProperty("reason", filter.reason());
+        query.addProperty("quality", filter.quality());
+        query.addProperty("limit", filter.limit());
+        assertTrue(call(routes, Section14HistoryJsonApi.EXPORT, query).has("error"));
+        query.addProperty("token", "viewer");
+        var listed = call(routes, Section14HistoryJsonApi.LIST, query).getAsJsonObject("result")
+                .getAsJsonArray("records");
+        assertEquals(1, listed.size());
+        var entry = listed.get(0).getAsJsonObject();
+        assertEquals(7, entry.get("id").getAsLong());
+        assertEquals(2, entry.getAsJsonArray("reasons").size());
+        var download = call(routes, Section14HistoryJsonApi.EXPORT, query).getAsJsonObject("result");
+        var csv = download.get("content").getAsString();
+        assertTrue(csv.contains("\"7\",\"str1\",\"2026-11-13T02:30:00Z\""));
+        assertTrue(csv.contains("\"PERIODIC_30M\""));
+        assertTrue(csv.contains("\"VOLTAGE_OUTSIDE_FLOAT_BAND\""));
+
+        var selected = new JsonObject();
+        selected.addProperty("token", "viewer");
+        selected.addProperty("recordId", 7);
+        var details = call(routes, Section14HistoryJsonApi.GET, selected).getAsJsonObject("result");
+        assertEquals(entry, details.getAsJsonObject("record"));
+        assertEquals(500, details.getAsJsonObject("usedConfig").get("rated_resistance_uohm").getAsInt());
+        assertEquals(0, details.getAsJsonArray("cells").size());
+    }
+
     @Test public void csvPreservesMultipleMilestonesAndReasonFactsWithoutJsonCells(){
         var values=new CanonicalMeasurement.Values(240.,120.,10.,2400.,null,2.1,2.3,2.2,1800.,1700.,25.,27.,26.,70.,10.,90.,80.,1,2,2,2,1,2);
         var reasons=List.of(new Reason(Code.DISCHARGE_10AH,1,Instant.EPOCH,15.,16.,150.,10.),
@@ -36,4 +111,15 @@ public class Section14HistoryJsonApiTest {
         assertTrue(json.get("minimumCellSohPct").isJsonNull());
     }
 
+    private static JsonObject call(JsonApiBuilder routes, String method, JsonObject params) throws Exception {
+        var call = new Call<JsonrpcRequest, JsonrpcResponse>(new GenericJsonrpcRequest(method, params));
+        routes.handle(call);
+        return call.getResponse().toJsonObject();
+    }
+
+    private static void set(Section14HistoryJsonApi api, String name, Object value) throws Exception {
+        var field = Section14HistoryJsonApi.class.getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(api, value);
+    }
 }

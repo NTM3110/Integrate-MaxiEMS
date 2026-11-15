@@ -21,6 +21,9 @@ import org.osgi.service.metatype.annotations.ObjectClassDefinition;
 	@AttributeDefinition(name = "Calculator Component-ID")
 	String calculatorId() default "ctrlBmsHuasuCalc-str1";
 
+	@AttributeDefinition(name = "Configured cell count")
+	int configuredCellCount() default 0;
+
 	@AttributeDefinition(name = "Discharge current direction",
 			description = "POSITIVE when positive raw current means discharge; otherwise NEGATIVE")
 	String dischargeCurrentDirection() default "POSITIVE";

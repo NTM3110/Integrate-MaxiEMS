@@ -70,6 +70,14 @@ public final class BmsMonitoringEvaluator {
 		var alarms = EnumSet.noneOf(Alarm.class);
 		var details = new ArrayList<AlarmDetail>();
 		var cells = new LinkedHashMap<Integer, BmsMonitoringSnapshot.CellMeasurements>();
+		var resistanceReferences = new LinkedHashMap<Integer, Integer>();
+		if (baseline != null && baseline.recoveryFloatSnapshot() != null) {
+			for (var referenceCell : baseline.recoveryFloatSnapshot().cells()) {
+				if (referenceCell.resistanceUohm() != null) {
+					resistanceReferences.put(referenceCell.cellIndex(), referenceCell.resistanceUohm());
+				}
+			}
+		}
 		long freshnessMillis = policy.snapshotFreshnessSeconds() * 1_000L;
 		boolean completeCells = snapshot.cells().size() == snapshot.configuredCellCount()
 				&& !snapshot.cells().isEmpty()
@@ -83,11 +91,8 @@ public final class BmsMonitoringEvaluator {
 			Long ageMs = measuredAt == null ? null : Math.max(0L, nowMillis - measuredAt);
 			var quality = cellQuality(value.quality(), ageMs, freshnessMillis);
 			var expose = quality == CellMeasurementQuality.FRESH || quality == CellMeasurementQuality.RETAINED;
-			Double resistanceThreshold = null;
-			if (baseline != null && entry.getKey() > 0 && entry.getKey() <= baseline.recoveryFloatSnapshot().cells().size()) {
-				var resistance = baseline.recoveryFloatSnapshot().cells().get(entry.getKey() - 1).resistanceUohm();
-				if (finite(resistance)) resistanceThreshold = resistance * policy.resistanceBaselineMultiplier();
-			}
+			var resistance = resistanceReferences.get(entry.getKey());
+			Double resistanceThreshold = resistance == null ? null : resistance * policy.resistanceBaselineMultiplier();
 			cells.put(entry.getKey(), new BmsMonitoringSnapshot.CellMeasurements(entry.getKey(),
 					expose ? value.voltage() : null,
 					expose && value.internalResistance() != null ? value.internalResistance().doubleValue() : null,
@@ -115,12 +120,6 @@ public final class BmsMonitoringEvaluator {
 		var averageVoltage = partialCells ? voltages.average() : snapshot.averageVoltage();
 		var averageTemperature = partialCells ? temperatures.average() : snapshot.averageTemperature();
 		var averageResistance = partialCells ? resistances.average() : snapshot.averageResistance();
-        if (baseline == null && finite(averageResistance)) {
-            final double fallbackThreshold = averageResistance * policy.resistanceBaselineMultiplier();
-            cells.replaceAll((index, cell) -> new BmsMonitoringSnapshot.CellMeasurements(cell.cellIndex(), cell.voltageV(),
-                    cell.resistanceUohm(), cell.temperatureC(), cell.socPct(), cell.sohPct(), cell.availabilityWarning(),
-                    fallbackThreshold, cell.socEstimator(), cell.sohEstimator(), cell.measuredAtEpochMs(), cell.ageMs(), cell.quality()));
-        }
 		Double stringSoc = partialCells ? socs.average() : snapshot.stringSoc();
 		Double stringSoh = partialCells ? aggregateEstimate(sohs, snapshot.sohEstimator()) : snapshot.stringSoh();
 		var ambient = snapshot.ambientTemperature();
@@ -135,11 +134,10 @@ public final class BmsMonitoringEvaluator {
 				if (cell.voltageV() > high) add(alarms, details, Alarm.HIGH_CELL_VOLTAGE, entry.getKey(), cell.voltageV(), high,
 						"Cell voltage is above the live-average deviation limit");
 			}
-			var resistanceThreshold = cells.get(entry.getKey()).resistanceAlarmThresholdUohm();
-            if (baseline == null && finite(averageResistance)) resistanceThreshold = averageResistance * policy.resistanceBaselineMultiplier();
+			var resistanceThreshold = cell.resistanceAlarmThresholdUohm();
 			if (finite(cell.resistanceUohm()) && resistanceThreshold != null && cell.resistanceUohm() > resistanceThreshold) {
 				add(alarms, details, Alarm.CELL_RESISTANCE, entry.getKey(), cell.resistanceUohm(),
-						resistanceThreshold, baseline == null ? "Cell resistance exceeds live-average multiplier before Initial Baseline" : "Cell resistance exceeds its Initial Baseline");
+						resistanceThreshold, "Cell resistance exceeds its Initial Baseline");
 			}
 			if (finite(cell.temperatureC())) {
 				if (finite(averageTemperature)
@@ -216,17 +214,23 @@ public final class BmsMonitoringEvaluator {
 		}
 		var evaluations = new EnumMap<Alarm, AlarmEvaluation>(Alarm.class);
 		for (var alarm : Alarm.values()) evaluations.put(alarm, AlarmEvaluation.AVAILABLE);
-		boolean resistanceAvailable = cells.values().stream().anyMatch(cell ->
-				cell.quality() == CellMeasurementQuality.FRESH && finite(cell.resistanceUohm())
-						&& finite(cell.resistanceAlarmThresholdUohm()));
+		boolean resistanceAvailable = cells.values().stream()
+				.anyMatch(cell -> cell.resistanceAlarmEvaluation() == AlarmEvaluation.AVAILABLE);
 		unavailableUnless(evaluations, Alarm.LOW_CELL_VOLTAGE, finite(averageVoltage));
 		unavailableUnless(evaluations, Alarm.HIGH_CELL_VOLTAGE, finite(averageVoltage));
 		unavailableUnless(evaluations, Alarm.BATTERY_VOLTAGE_LOW, finite(voltage));
 		unavailableUnless(evaluations, Alarm.BATTERY_VOLTAGE_HIGH, finite(voltage));
-		unavailableUnless(evaluations, Alarm.CELL_RESISTANCE, resistanceAvailable);
+		if (!resistanceReferences.isEmpty()) {
+			unavailableUnless(evaluations, Alarm.CELL_RESISTANCE, resistanceAvailable);
+		} else {
+			evaluations.put(Alarm.CELL_RESISTANCE, AlarmEvaluation.INVALID);
+		}
 		unavailableUnless(evaluations, Alarm.CELL_TEMPERATURE, finite(averageTemperature) || finite(ambient));
-		unavailableUnless(evaluations, Alarm.FLOAT_CHARGE_OVERCURRENT,
-				validMode && currentAvailable && finite(floatThreshold));
+		if (finite(floatThreshold)) {
+			unavailableUnless(evaluations, Alarm.FLOAT_CHARGE_OVERCURRENT, validMode && currentAvailable);
+		} else {
+			evaluations.put(Alarm.FLOAT_CHARGE_OVERCURRENT, AlarmEvaluation.INVALID);
+		}
 		unavailableUnless(evaluations, Alarm.CHARGE_OVERCURRENT,
 				validMode && currentAvailable && finite(chargeThreshold));
 		unavailableUnless(evaluations, Alarm.LOW_SOC, socAvailable);
@@ -237,8 +241,8 @@ public final class BmsMonitoringEvaluator {
 				if (alarm != Alarm.SENSOR_MODULE_FAILURE) evaluations.put(alarm, AlarmEvaluation.UNAVAILABLE);
 			}
 		}
-		alarms.removeIf(alarm -> evaluations.get(alarm) == AlarmEvaluation.UNAVAILABLE);
-		details.removeIf(detail -> evaluations.get(detail.alarm()) == AlarmEvaluation.UNAVAILABLE);
+		alarms.removeIf(alarm -> evaluations.get(alarm) != AlarmEvaluation.AVAILABLE);
+		details.removeIf(detail -> evaluations.get(detail.alarm()) != AlarmEvaluation.AVAILABLE);
 		int alarmMask = alarms.stream().mapToInt(Alarm::mask).reduce(0, (left, right) -> left | right);
 		Double current = currentAvailable ? domainCurrent : null;
 		Double power = finite(voltage) && finite(current) ? voltage * current : null;

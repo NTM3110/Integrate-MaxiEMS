@@ -138,8 +138,13 @@ public class PostgresStringRepository implements StringRepository {
 
 	@Override
 	public void delete(Definition definition) throws SQLException {
+		this.delete(definition, null);
+	}
+
+	@Override
+	public void delete(Definition definition, UUID actor) throws SQLException {
 		if (this.database.usesR3Schema()) {
-			new R3StringRepository(this.database).delete(definition);
+			new R3StringRepository(this.database).delete(definition, actor);
 			return;
 		}
 		try (var connection = this.database.getConnection(); var statement = connection.prepareStatement("""

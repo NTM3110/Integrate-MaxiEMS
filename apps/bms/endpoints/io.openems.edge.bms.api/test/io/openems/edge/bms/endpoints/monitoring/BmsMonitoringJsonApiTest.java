@@ -7,6 +7,7 @@ import static org.junit.Assert.assertTrue;
 import java.lang.reflect.Proxy;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -29,6 +30,7 @@ import io.openems.edge.bms.service.monitoring.model.BmsCurrentDirectionMapping;
 import io.openems.edge.bms.service.monitoring.contracts.BmsMonitoringSnapshotProvider;
 import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot;
 import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot.Alarm;
+import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot.AlarmEvaluation;
 import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot.ModeEvidence;
 import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot.ModeQuality;
 import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot.ModeSource;
@@ -64,6 +66,8 @@ public class BmsMonitoringJsonApiTest {
 		assertEquals(frame.publicationRevision(), json.get("publicationRevision").getAsLong());
 		assertTrue(json.get("referenceAvailable").getAsBoolean());
 		assertEquals(12, json.getAsJsonObject("alarmEvaluations").size());
+		assertEquals("INVALID", json.getAsJsonObject("alarmEvaluations").get("CELL_RESISTANCE").getAsString());
+		assertEquals(0, registers.get(BmsMonitoringModbusMap.ALARM_VALIDITY_MASK_ADDRESS) & Alarm.CELL_RESISTANCE.mask());
 		var measurementFields = new String[] { "batteryVoltageV", "midpointVoltageV", "batteryCurrentA",
 				"batteryPowerW", "floatCurrentA", "minCellVoltageV", "maxCellVoltageV",
 				"averageCellVoltageV", "maxCellResistanceUohm", "averageCellResistanceUohm",
@@ -200,6 +204,8 @@ public class BmsMonitoringJsonApiTest {
 		var result = invoke(api, BmsMonitoringJsonApi.LIST_ALARMS, params);
 		var alarm = result.getAsJsonArray("alarms").get(0).getAsJsonObject();
 		assertEquals("CELL:7", alarm.get("subjectKey").getAsString());
+		assertEquals(43, alarm.getAsJsonObject("activeCalibration").get("calibrationEventId").getAsInt());
+		assertEquals(2, alarm.getAsJsonObject("activeCalibration").get("processAttemptNumber").getAsInt());
 		assertFalse(alarm.has("reference"));
 		assertEquals("RAISED", alarm.getAsJsonArray("transitions").get(0).getAsJsonObject()
 				.get("type").getAsString());
@@ -283,10 +289,13 @@ public class BmsMonitoringJsonApiTest {
 				2.309, 2.302, 1901, 1800.4, 25.1, 26.0, 25.4, 65.0, 6.5, 87.56, 80.01);
 		var reference = new BmsMonitoringSnapshot.ReferenceIdentity(42, 2, 100, 1, 200, 201, "curve-hash");
 		var active = new ActiveCalibrationContext(43L, 500L, 600L, "INITIAL_BASELINE", "DISCHARGE",
-				"CONTROLLED_DISCHARGE", 40.0);
+				"CONTROLLED_DISCHARGE", 40.0, 2);
 		var mode = new ModeEvidence(OperatingMode.DISCHARGING, ModeSource.ACTIVE_CALIBRATION, at, generation, 77,
 				ModeQuality.VALID, "Active discharge");
 		var alarmMask = Alarm.LOW_SOC.mask() | Alarm.CELL_TEMPERATURE.mask();
+		var evaluations = new EnumMap<Alarm, AlarmEvaluation>(Alarm.class);
+		for (var alarm : Alarm.values()) evaluations.put(alarm, AlarmEvaluation.AVAILABLE);
+		evaluations.put(Alarm.CELL_RESISTANCE, AlarmEvaluation.INVALID);
 		return new BmsMonitoringSnapshot("str1", generation, 77, at, at.toEpochMilli(), CurrentQuality.FRESH,
 				false, reference, values,
 				Map.of(7, new BmsMonitoringSnapshot.CellMeasurements(7, 2.291, 1901.0, 26.0, 64.0, 80.01,
@@ -295,7 +304,8 @@ public class BmsMonitoringJsonApiTest {
 				new BmsMonitoringSnapshot.AppliedThresholds(0.15, 0.15, 200, 242, 1.25, 4, 6, 3, 0.3, 40,
 						70, 40, 2), active, mode, BmsCurrentDirectionMapping.POSITIVE,
 				Set.of(Alarm.LOW_SOC, Alarm.CELL_TEMPERATURE), alarmMask,
-				List.of(new BmsMonitoringSnapshot.AlarmDetail(Alarm.LOW_SOC, null, 65.0, 70.0, "Low SOC")), null);
+				List.of(new BmsMonitoringSnapshot.AlarmDetail(Alarm.LOW_SOC, null, 65.0, 70.0, "Low SOC")), null,
+				null, generation, 77, evaluations);
 	}
 
 	private static MonitoringAlarmService.AlarmOccurrence occurrence() {

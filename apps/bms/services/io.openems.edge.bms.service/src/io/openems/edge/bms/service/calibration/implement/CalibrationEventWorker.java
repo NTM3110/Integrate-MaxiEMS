@@ -111,7 +111,7 @@ public class CalibrationEventWorker implements ActiveCalibrationContextProvider 
 			if (event.processState() != CalibrationEventModels.ProcessState.ACTIVE) continue;
 			values.put(event.stringKey(), new ActiveCalibrationContext(event.eventId(), event.stageId(),
 					event.processId(), event.configuration().eventType().name(), event.stageType().name(),
-					event.processType(), event.configuration().chargeCurrentLimitA()));
+					event.processType(), event.configuration().chargeCurrentLimitA(), event.processAttemptNumber()));
 			var estimatorContext = estimatorContext(event, publishedAt);
 			if (estimatorContext != null) estimatorValues.put(event.stringKey(), estimatorContext);
 		}

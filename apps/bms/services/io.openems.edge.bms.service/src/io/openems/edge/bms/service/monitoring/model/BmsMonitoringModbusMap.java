@@ -192,6 +192,12 @@ public final class BmsMonitoringModbusMap {
 
 	/** Projects the requested cell blocks from the same frame as the string prefix. */
 	public static Map<Integer, Integer> registers(BmsMonitoringSnapshot frame, int firstAddress, int lastAddress) {
+		return registers(frame, firstAddress, lastAddress, 0);
+	}
+
+	/** Uses the configured cell count while a provider waits for its first frame. */
+	public static Map<Integer, Integer> registers(BmsMonitoringSnapshot frame, int firstAddress, int lastAddress,
+			int configuredCellCount) {
 		var result = new LinkedHashMap<Integer, Integer>();
 		var values = frame == null ? null : frame.string();
 		for (var register : MeasurementRegister.values()) {
@@ -213,15 +219,15 @@ public final class BmsMonitoringModbusMap {
 		}
 		result.put(ALARM_ACTIVE_MASK_ADDRESS, activeMask);
 		result.put(ALARM_VALIDITY_MASK_ADDRESS, validityMask);
-		appendSignalRegisters(result, frame, firstAddress, lastAddress);
+		appendSignalRegisters(result, frame, firstAddress, lastAddress, configuredCellCount);
 		return Map.copyOf(result);
 	}
 
 	private static void appendSignalRegisters(Map<Integer, Integer> target, BmsMonitoringSnapshot frame,
-			int firstAddress, int lastAddress) {
-		int configuredCells = frame == null ? 0 : frame.calculationSnapshot() != null
-				? frame.calculationSnapshot().configuredCellCount()
-				: frame.cells().keySet().stream().mapToInt(Integer::intValue).max().orElse(0);
+			int firstAddress, int lastAddress, int configuredCellCount) {
+		int configuredCells = frame == null ? configuredCellCount
+				: frame.calculationSnapshot() != null ? frame.calculationSnapshot().configuredCellCount()
+				: Math.max(configuredCellCount, frame.cells().keySet().stream().mapToInt(Integer::intValue).max().orElse(0));
 		int state = 0;
 		int validity = 0;
 		if (frame != null && !frame.stale()) {

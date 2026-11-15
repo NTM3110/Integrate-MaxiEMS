@@ -138,16 +138,21 @@ public class PersistentBmsStringManager implements BmsStringManager {
 
 	@Override
 	public synchronized void delete(int stringIndex) throws Exception {
+		this.delete(stringIndex, null);
+	}
+
+	@Override
+	public synchronized void delete(int stringIndex, UUID actor) throws Exception {
 		var previous = this.lifecycle.get(stringIndex);
 		// Reconcile first so legacy rows with NULL required fields can still be
 		// deleted without map() silently manufacturing zero values.
 		var persisted = this.repository.synchronize(previous);
 		this.lifecycle.delete(stringIndex);
 		try {
-			this.repository.delete(persisted);
+			this.repository.delete(persisted, actor);
 		} catch (Exception persistenceError) {
 			try {
-				this.lifecycle.create(previous);
+				this.publishConfigVersion(this.lifecycle.create(previous));
 			} catch (Exception rollbackError) {
 				persistenceError.addSuppressed(rollbackError);
 			}

@@ -461,7 +461,8 @@ public class MonitoringAlarmSchemaPostgresTest {
 				current == null ? null : 253.0 * current,
 				mode == OperatingMode.FLOAT && current != null && current < 0 ? -current : null,
 				2.2, 2.4, 2.3, 2_600, 1_800.0, 25.0, 27.0, 25.5, soc, null, 88.0, 85.0);
-		var cells = Map.of(7, new BmsMonitoringSnapshot.CellMeasurements(7, 2.3, 2_600.0, 25.0, soc, 85.0, null));
+		var cells = Map.of(7, new BmsMonitoringSnapshot.CellMeasurements(7, 2.3, 2_600.0, 25.0, soc, 85.0,
+				null, 2_250.0));
 		var thresholds = new BmsMonitoringSnapshot.AppliedThresholds(0.15, 0.15, 200, 242, 1.25,
 				4, 6, 3, 0.3, 40, 70, 40, 2);
 		var context = new ActiveCalibrationContext(77L, 78L, 79L, "INITIAL_BASELINE", "RECOVERY_CHARGE",

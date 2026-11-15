@@ -34,4 +34,8 @@ public interface BmsStringManager {
 	void reconcile() throws Exception;
 
 	void delete(int stringIndex) throws Exception;
+
+	default void delete(int stringIndex, UUID actor) throws Exception {
+		this.delete(stringIndex);
+	}
 }

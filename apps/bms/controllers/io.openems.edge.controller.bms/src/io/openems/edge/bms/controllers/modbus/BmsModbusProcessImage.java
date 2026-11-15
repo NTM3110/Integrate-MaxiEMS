@@ -19,9 +19,12 @@ import io.openems.edge.bms.service.monitoring.model.BmsMonitoringModbusMap;
 /** Process image which deliberately implements input registers only (FC4). */
 public class BmsModbusProcessImage implements ProcessImage {
 	private static final int MAX_READ_COUNT = 125;
-	private final Supplier<Map<Integer, BmsMonitoringSnapshot>> monitoringFrames;
+	public record MonitoringData(BmsMonitoringSnapshot frame, int configuredCellCount) {
+	}
 
-	public BmsModbusProcessImage(Supplier<Map<Integer, BmsMonitoringSnapshot>> monitoringFrames) {
+	private final Supplier<Map<Integer, MonitoringData>> monitoringFrames;
+
+	public BmsModbusProcessImage(Supplier<Map<Integer, MonitoringData>> monitoringFrames) {
 		this.monitoringFrames = monitoringFrames;
 	}
 
@@ -45,13 +48,19 @@ public class BmsModbusProcessImage implements ProcessImage {
 
 		var result = new InputRegister[count];
 		try {
-			var frames = this.monitoringFrames.get();
-			if (!frames.containsKey(stringIndex)) {
+			var data = this.monitoringFrames.get().get(stringIndex);
+			if (data == null) {
 				throw new IllegalAddressException("Monitoring provider for string " + stringIndex + " is not configured");
 			}
 			// Capture one immutable provider frame for the complete FC4 request.
-			var frame = frames.get(stringIndex);
-			var registers = BmsMonitoringModbusMap.registers(frame, firstAddress, lastAddress);
+			var registers = BmsMonitoringModbusMap.registers(data.frame(), firstAddress, lastAddress,
+					data.configuredCellCount());
+			int cellCount = registers.get(BmsMonitoringModbusMap.CONFIGURED_CELL_COUNT_ADDRESS);
+			int lastSupportedAddress = BmsMonitoringModbusMap.CONFIGURED_CELL_COUNT_ADDRESS
+					+ cellCount * BmsMonitoringModbusMap.REGISTERS_PER_CELL;
+			if (lastAddress > lastSupportedAddress) {
+				throw new IllegalAddressException("Input register range exceeds the configured cell count");
+			}
 			for (var i = 0; i < count; i++) {
 				var value = registers.get(firstAddress + i);
 				if (value == null) throw new IllegalArgumentException("Unsupported BMS monitoring address "

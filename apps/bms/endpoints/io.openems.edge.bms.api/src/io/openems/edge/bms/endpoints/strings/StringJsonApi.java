@@ -84,8 +84,9 @@ public class StringJsonApi implements JsonApi {
 			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), result);
 		});
 		builder.handleRequest(DELETE, call -> {
-			this.authorize(call.getRequest().getParams(), PlatformRole.PLATFORM_ADMIN);
-			this.strings.delete(requiredInt(call.getRequest().getParams(), "stringIndex"));
+			var params = call.getRequest().getParams();
+			var principal = this.authorize(params, PlatformRole.PLATFORM_ADMIN);
+			this.strings.delete(requiredInt(params, "stringIndex"), principal.id());
 			return new GenericJsonrpcResponseSuccess(call.getRequest().getId());
 		});
 		builder.handleRequest(READINESS, call -> {

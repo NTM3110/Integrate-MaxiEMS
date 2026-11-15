@@ -11,6 +11,11 @@ public interface BmsMonitoringSnapshotProvider extends OpenemsComponent {
 
 	BmsMonitoringSnapshot latestFrame();
 
+	/** Number of configured cells even before the first monitoring frame. */
+	default int configuredCellCount() {
+		return 0;
+	}
+
 	/** Maximum age of a frame before its source is no longer current. */
     default double currentDeadbandA() { return 0.2; }
 	default int snapshotFreshnessSeconds() {

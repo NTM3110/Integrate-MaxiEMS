@@ -44,4 +44,8 @@ public interface StringManagementOperations {
 	void reconcile() throws SQLException;
 
 	void delete(int stringIndex) throws Exception;
+
+	default void delete(int stringIndex, UUID actor) throws Exception {
+		this.delete(stringIndex);
+	}
 }

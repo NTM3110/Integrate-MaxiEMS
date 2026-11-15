@@ -2,6 +2,7 @@ package io.openems.edge.bms.endpoints.strings;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
@@ -131,6 +132,19 @@ public class StringJsonApiTest {
 	}
 
 	@Test
+	public void deleteUsesTheAuthenticatedActor() throws Exception {
+		var operations = new Operations();
+		var routes = new JsonApiBuilder();
+		api(Set.of(PlatformRole.PLATFORM_ADMIN), operations).buildJsonApiRoutes(routes);
+		var params = indexParams();
+		params.addProperty("actor", UUID.randomUUID().toString());
+
+		assertTrue(call(routes, StringJsonApi.DELETE, params).has("result"));
+		assertEquals(1, operations.deletes);
+		assertEquals(Authentication.USER_ID, operations.deleteActor);
+	}
+
+	@Test
 	public void canonicalRoutesPreserveLiveAndReadinessShape() throws Exception {
 		var operations = new Operations();
 		var api = api(Set.of(PlatformRole.PLATFORM_ADMIN), operations);
@@ -236,7 +250,9 @@ public class StringJsonApiTest {
 				CurrentQuality.FRESH, false, null,
 				new BmsMonitoringSnapshot.StringMeasurements(253d, 126.2, null, null, null, null,
 						null, null, null, null, null, null, null, null, null, null, null),
-				Map.of(), null, null, null, BmsCurrentDirectionMapping.POSITIVE, Set.of(), 0,
+				Map.of(1, new BmsMonitoringSnapshot.CellMeasurements(1, 2.3, 500., 25., null, null, null, 600.),
+						2, new BmsMonitoringSnapshot.CellMeasurements(2, 2.3, 500., 25., null, null, null)),
+				null, null, null, BmsCurrentDirectionMapping.POSITIVE, Set.of(), 0,
 				List.of(), null);
 		var withFrame = new Detail(source.definition(), source.active(), source.statusMessage(),
 				source.stringData(), source.cellsData(), source.calculationStatus(), frame);
@@ -251,6 +267,10 @@ public class StringJsonApiTest {
 		assertTrue(!monitoring.has("measurements"));
 		assertTrue(!monitoring.has("cells"));
 		assertTrue(!monitoring.has("calculationSnapshot"));
+		var evaluations = monitoring.getAsJsonObject("cellResistanceEvaluations");
+		assertEquals("AVAILABLE", monitoring.getAsJsonObject("alarmEvaluations").get("CELL_RESISTANCE").getAsString());
+		assertEquals("AVAILABLE", evaluations.get("1").getAsString());
+		assertEquals("INVALID", evaluations.get("2").getAsString());
 	}
 
 	private static JsonObject call(JsonApiBuilder builder, String method, JsonObject params) throws Exception {
@@ -346,6 +366,32 @@ public class StringJsonApiTest {
 		assertTrue(pdf.contains("Resistance"));
 	}
 
+	@Test
+	public void currentExportKeepsMissingCellsAndChoosesLowestCellIdForEqualMaximumSoh() {
+		var base = detail();
+		var config = new Definition(1, "str1", 4, "Huasu", "TA", 200, 1.8, 2.3, 2.45, 1800,
+				2200, 40, 1.8, 2.5, "modbus0", 1);
+		var data = new Detail(config, base.active(), base.statusMessage(), base.stringData(),
+				List.of(exportCell(3, 94d, "FRESH"), exportCell(2, 99d, "UNAVAILABLE"),
+						exportCell(1, 94d, "FRESH")), base.calculationStatus());
+		var tables = LiveMeasurementExport.tables(data);
+
+		assertEquals(5, tables.cells().size());
+		assertEquals(2, tables.cells().get(2)[0]);
+		assertNull(tables.cells().get(2)[5]);
+		assertEquals("UNAVAILABLE", tables.cells().get(2)[6]);
+		assertEquals(4, tables.cells().get(4)[0]);
+		assertEquals("UNAVAILABLE", tables.cells().get(4)[6]);
+		assertTrue(tables.overview().stream().anyMatch(row -> "SoH (%)".equals(row[0])
+				&& "94 / Cell 1".equals(row[3])));
+		assertTrue(tables.overview().stream().anyMatch(row -> "Quality".equals(row[0])
+				&& "PARTIAL".equals(row[1])));
+	}
+
+	private static CellData exportCell(int cellId, Double soh, String quality) {
+		return new CellData(cellId, 2.3, 25d, 1800, 99d, soh, null, null, null, null, 9L, 1L, quality);
+	}
+
 	private static final class Operations implements StringManagementOperations {
 		private int creates;
 		private int updates;
@@ -356,6 +402,7 @@ public class StringJsonApiTest {
 		private Long version;
 		private Long expectedVersion;
 		private UUID actor;
+		private UUID deleteActor;
 
 		@Override public List<VersionedDefinition> listVersioned() {
 			return List.of(new VersionedDefinition(this.listed, this.version));
@@ -377,6 +424,12 @@ public class StringJsonApiTest {
 		}
 		@Override public void reconcile() { }
 		@Override public void delete(int stringIndex) { this.deletes++; }
+
+		@Override
+		public void delete(int stringIndex, UUID actor) {
+			this.deleteActor = actor;
+			this.delete(stringIndex);
+		}
 	}
 
 	private static final class Authentication implements PlatformAuthenticationService {

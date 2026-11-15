@@ -88,9 +88,9 @@ public record BmsMonitoringSnapshot(String stringKey, UUID snapshotGeneration, l
 		return result;
 	}
 
-	/** UNAVAILABLE is neither an active condition nor evidence that it cleared. */
+	/** Only AVAILABLE can raise or clear the condition. INVALID denotes a missing or invalid reference. */
 	public enum AlarmEvaluation {
-		AVAILABLE, UNAVAILABLE
+		AVAILABLE, UNAVAILABLE, INVALID
 	}
 
 	public record ReferenceIdentity(long calibrationEventId, long calibrationProcessId, int processAttemptNumber) {
@@ -135,6 +135,18 @@ public record BmsMonitoringSnapshot(String stringKey, UUID snapshotGeneration, l
 			EstimatorProvenance sohEstimator, Long measuredAtEpochMs, Long ageMs, CellMeasurementQuality quality) {
 		public CellMeasurements {
 			quality = quality == null ? CellMeasurementQuality.UNAVAILABLE : quality;
+		}
+
+		/** Availability of the inputs needed to evaluate this cell's resistance condition. */
+		public AlarmEvaluation resistanceAlarmEvaluation() {
+			if (this.quality != CellMeasurementQuality.FRESH) {
+				return AlarmEvaluation.UNAVAILABLE;
+			}
+			if (this.resistanceAlarmThresholdUohm == null || !Double.isFinite(this.resistanceAlarmThresholdUohm)) {
+				return AlarmEvaluation.INVALID;
+			}
+			return this.resistanceUohm != null && Double.isFinite(this.resistanceUohm)
+					? AlarmEvaluation.AVAILABLE : AlarmEvaluation.UNAVAILABLE;
 		}
 
 		public CellMeasurements(int cellIndex, Double voltageV, Double resistanceUohm,

@@ -21,4 +21,8 @@ public interface StringRepository {
 		return null;
 	}
 	void delete(Definition definition) throws SQLException;
+
+	default void delete(Definition definition, UUID actor) throws SQLException {
+		this.delete(definition);
+	}
 }

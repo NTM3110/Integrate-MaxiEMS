@@ -85,7 +85,7 @@ public class ControllerBmsMonitoringImpl extends AbstractOpenemsComponent
 	private final BmsMonitoringPublisher publisher = new BmsMonitoringPublisher();
     @Reference(cardinality = ReferenceCardinality.OPTIONAL, policy = ReferencePolicy.DYNAMIC)
     private volatile io.openems.edge.bms.service.monitoring.contracts.AlarmPolicyService alarmPolicies;
-	private Config config;
+	private volatile Config config;
 
 	public ControllerBmsMonitoringImpl() {
 		super(OpenemsComponent.ChannelId.values(), Controller.ChannelId.values(), ChannelId.values());
@@ -154,6 +154,11 @@ public class ControllerBmsMonitoringImpl extends AbstractOpenemsComponent
 	@Override
 	public BmsMonitoringSnapshot latestFrame() {
 		return this.latestFrame;
+	}
+
+	@Override
+	public int configuredCellCount() {
+		return this.config.configuredCellCount();
 	}
 
     @Override public double currentDeadbandA() { return this.config.currentDeadbandA(); }

@@ -31,7 +31,8 @@ public final class R3HistoryCheckpointStore {
 		try (var connection = this.database.getConnection()) {
 			connection.setAutoCommit(false);
 			try {
-				var configuration = lockConfiguration(connection, frame.stringKey(), calculation.configVersionId());
+				var configuration = lockConfiguration(connection, frame.stringKey(), calculation.configVersionId(),
+						calculation.configuredCellCount());
 				if (configuration != null && configuration.capacityAh() > 0) {
 					var previous = readCheckpoint(connection, configuration.id());
 					var selection = Section14Selector.select(frame, previous, new Section14Selector.Context(
@@ -58,7 +59,8 @@ public final class R3HistoryCheckpointStore {
 	private record Configuration(UUID id, int cellCount, double capacityAh, double floatVoltageV, long configEpoch) {
 	}
 
-	private static Configuration lockConfiguration(Connection connection, String key, long version) throws SQLException {
+	private static Configuration lockConfiguration(Connection connection, String key, long version, int capturedCellCount)
+			throws SQLException {
 		try (var query = connection.prepareStatement("""
 				SELECT s.id, v.cell_count, v.capacity_ah, v.float_voltage, v.source_config_epoch
 				FROM bms.battery_string s JOIN bms.battery_string_config_version v ON v.string_id = s.id
@@ -71,6 +73,9 @@ public final class R3HistoryCheckpointStore {
 					return null;
 				}
 				var cells = rows.getInt(2);
+				if (cells != capturedCellCount) {
+					throw new SQLException("History frame cell count does not match its configuration version", "23514");
+				}
 				return new Configuration(rows.getObject(1, UUID.class), cells, rows.getDouble(3),
 						rows.getDouble(4) * cells, rows.getLong(5));
 			}

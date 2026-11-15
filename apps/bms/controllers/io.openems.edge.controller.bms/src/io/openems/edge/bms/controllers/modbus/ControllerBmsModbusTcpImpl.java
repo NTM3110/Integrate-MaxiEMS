@@ -30,7 +30,7 @@ import io.openems.edge.bms.service.modbus.model.BmsModbusServerModels.Transport;
 import io.openems.edge.bms.service.modbus.model.IpLiteral;
 import io.openems.edge.bms.service.monitoring.contracts.BmsMonitoringSnapshotProvider;
 import io.openems.edge.bms.service.monitoring.model.BmsMonitoringModbusMap;
-import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot;
+import io.openems.edge.bms.controllers.modbus.BmsModbusProcessImage.MonitoringData;
 import io.openems.edge.common.component.AbstractOpenemsComponent;
 import io.openems.edge.common.component.OpenemsComponent;
 import io.openems.edge.controller.api.Controller;
@@ -166,8 +166,8 @@ public class ControllerBmsModbusTcpImpl extends AbstractOpenemsComponent
 		return this.runtimeError;
 	}
 
-	Map<Integer, BmsMonitoringSnapshot> monitoringFrames() {
-		var result = new HashMap<Integer, BmsMonitoringSnapshot>();
+	Map<Integer, MonitoringData> monitoringFrames() {
+		var result = new HashMap<Integer, MonitoringData>();
 		var ambiguous = new java.util.HashSet<Integer>();
 		this.monitoringProviders.forEach((provider, index) -> {
 			if (result.containsKey(index)) {
@@ -179,7 +179,7 @@ public class ControllerBmsModbusTcpImpl extends AbstractOpenemsComponent
 				ambiguous.add(index);
 				return;
 			}
-			result.put(index, frame);
+			result.put(index, new MonitoringData(frame, provider.configuredCellCount()));
 		});
 		ambiguous.forEach(result::remove);
 		return result;

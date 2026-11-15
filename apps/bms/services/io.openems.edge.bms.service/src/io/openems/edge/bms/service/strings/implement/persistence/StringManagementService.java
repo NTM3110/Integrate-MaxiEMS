@@ -110,7 +110,12 @@ public class StringManagementService implements StringManagementOperations {
 	}
 
 	public synchronized void delete(int stringIndex) throws Exception {
-		this.stringManager.delete(stringIndex);
+		this.delete(stringIndex, null);
+	}
+
+	@Override
+	public synchronized void delete(int stringIndex, UUID actor) throws Exception {
+		this.stringManager.delete(stringIndex, actor);
 	}
 
 	private static void validate(Definition request) {

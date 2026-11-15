@@ -119,13 +119,18 @@ public final class R3StringRepository implements StringRepository {
 
 	@Override
 	public void delete(Definition definition) throws SQLException {
+		this.delete(definition, null);
+	}
+
+	@Override
+	public void delete(Definition definition, UUID actor) throws SQLException {
 		try (var connection = this.database.getConnection()) {
 			connection.setAutoCommit(false);
 			try {
 				lockConfiguration(connection);
 				var previous = findState(connection, definition.stringIndex(), definition.stringKey());
 				if (previous != null && previous.present() && previous.id().equals(definition.id())) {
-					var action = audit(connection, null, "DELETE_STRING_CONFIG");
+					var action = audit(connection, actor, "DELETE_STRING_CONFIG");
 					try (var update = connection.prepareStatement("""
 							UPDATE bms.battery_string SET config_present=false, config_epoch=config_epoch+1 WHERE id=?
 							""")) {

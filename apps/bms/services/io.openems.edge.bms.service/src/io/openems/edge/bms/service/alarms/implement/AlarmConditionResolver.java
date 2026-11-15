@@ -62,7 +62,11 @@ public final class AlarmConditionResolver {
 		if (frame.stale()) {
 			return new Result(Observation.SUSPENDED, null, previousThreshold, "Frame quality is degraded");
 		}
-		if (frame.alarmEvaluations().get(alarm) == BmsMonitoringSnapshot.AlarmEvaluation.UNAVAILABLE) {
+		var evaluation = frame.alarmEvaluations().get(alarm);
+		if (evaluation == BmsMonitoringSnapshot.AlarmEvaluation.INVALID) {
+			return new Result(Observation.SUSPENDED, null, previousThreshold, "Required reference is missing or invalid");
+		}
+		if (evaluation == BmsMonitoringSnapshot.AlarmEvaluation.UNAVAILABLE) {
 			return new Result(Observation.SUSPENDED, null, previousThreshold,
 					"Required reference or input is unavailable");
 		}
@@ -71,6 +75,14 @@ public final class AlarmConditionResolver {
 			if (subject == null || subject.quality() != BmsMonitoringSnapshot.CellMeasurementQuality.FRESH) {
 				return new Result(Observation.SUSPENDED, null, previousThreshold,
 						"Cell has no fresh measurement in this batch");
+			}
+			if (alarm == Alarm.CELL_RESISTANCE) {
+				var resistanceEvaluation = subject.resistanceAlarmEvaluation();
+				if (resistanceEvaluation != BmsMonitoringSnapshot.AlarmEvaluation.AVAILABLE) {
+					var reason = resistanceEvaluation == BmsMonitoringSnapshot.AlarmEvaluation.INVALID
+							? "Cell resistance reference is missing or invalid" : "Cell resistance measurement is unavailable";
+					return new Result(Observation.SUSPENDED, subject.resistanceUohm(), previousThreshold, reason);
+				}
 			}
 		}
 		if (alarm == Alarm.FLOAT_CHARGE_OVERCURRENT || alarm == Alarm.CHARGE_OVERCURRENT) {

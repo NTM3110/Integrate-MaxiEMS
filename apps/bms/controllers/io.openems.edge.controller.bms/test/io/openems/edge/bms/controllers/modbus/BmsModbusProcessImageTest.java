@@ -22,6 +22,7 @@ import com.ghgande.j2mod.modbus.slave.ModbusSlave;
 import com.ghgande.j2mod.modbus.slave.ModbusSlaveFactory;
 
 import io.openems.common.test.TestUtils;
+import io.openems.edge.bms.controllers.modbus.BmsModbusProcessImage.MonitoringData;
 import io.openems.edge.bms.service.calculation.model.BmsCalculationSnapshot;
 import io.openems.edge.bms.service.monitoring.model.ActiveCalibrationContext;
 import io.openems.edge.bms.service.monitoring.model.BmsCurrentDirectionMapping;
@@ -36,7 +37,7 @@ public class BmsModbusProcessImageTest {
 	@Test
 	public void shouldUseCompactRegistersAndOneThousandAddressStringStride() throws Exception {
 		var frame = monitoringFrame();
-		var image = new BmsModbusProcessImage(() -> Map.of(1, frame, 2, frame, 10, frame));
+		var image = new BmsModbusProcessImage(() -> Map.of(1, monitoringData(frame), 2, monitoringData(frame), 10, monitoringData(frame)));
 		for (var firstOffset : new int[] { 1_000, 2_000, 10_000 }) {
 			var voltage = image.getInputRegisterRange(firstOffset, 2);
 			assertEquals(25_325, (voltage[0].getValue() << 16) | voltage[1].getValue());
@@ -54,7 +55,7 @@ public class BmsModbusProcessImageTest {
 		TCPMasterConnection connection = null;
 		try {
 			slave = ModbusSlaveFactory.createTCPSlave(port, 1);
-			slave.addProcessImage(7, new BmsModbusProcessImage(() -> Map.of(1, monitoringFrame())));
+			slave.addProcessImage(7, new BmsModbusProcessImage(() -> Map.of(1, monitoringData(monitoringFrame()))));
 			slave.open();
 
 			connection = new TCPMasterConnection(InetAddress.getLoopbackAddress());
@@ -81,12 +82,15 @@ public class BmsModbusProcessImageTest {
 
 	@Test
 	public void shouldRejectUnmappedAndWritableRegisters() {
-		var image = new BmsModbusProcessImage(() -> Map.of(1, monitoringFrame()));
+		var image = new BmsModbusProcessImage(() -> Map.of(1, monitoringData(monitoringFrame())));
 		assertThrows(IllegalAddressException.class, () -> image.getInputRegister(0));
 		assertThrows(IllegalAddressException.class, () -> image.getInputRegister(999));
 		assertThrows(IllegalAddressException.class, () -> image.getInputRegister(1998));
 		assertEquals(0x8000, image.getInputRegister(1046).getValue());
 		assertEquals(0x8000, image.getInputRegister(1300).getValue());
+		assertEquals(0, image.getInputRegister(1808).getValue());
+		assertThrows(IllegalAddressException.class, () -> image.getInputRegister(1809));
+		assertThrows(IllegalAddressException.class, () -> image.getInputRegisterRange(1808, 2));
 		assertThrows(IllegalAddressException.class, () -> image.getInputRegister(11_000));
 		assertThrows(IllegalAddressException.class, () -> image.getInputRegisterRange(1996, 3));
 		assertThrows(IllegalAddressException.class, () -> image.getInputRegisterRange(1999, 2));
@@ -99,7 +103,7 @@ public class BmsModbusProcessImageTest {
 		var reads = new java.util.concurrent.atomic.AtomicInteger();
 		var image = new BmsModbusProcessImage(() -> {
 			reads.incrementAndGet();
-			return Map.of(1, frame);
+			return Map.of(1, monitoringData(frame));
 		});
 		var registers = image.getInputRegisterRange(1000, 36);
 		assertEquals(25_325, (registers[0].getValue() << 16) | registers[1].getValue());
@@ -110,11 +114,15 @@ public class BmsModbusProcessImageTest {
 
 	@Test
 	public void shouldExposeMonitoringSentinelsButRejectMissingProvider() throws Exception {
-		var configured = new BmsModbusProcessImage(() -> java.util.Collections.singletonMap(1, null));
+		var configured = new BmsModbusProcessImage(() -> Map.of(1, new MonitoringData(null, 48)));
 		assertEquals(0x8000, configured.getInputRegister(1000).getValue());
 		assertEquals(0, configured.getInputRegister(1001).getValue());
 		assertEquals(0, configured.getInputRegister(1034).getValue());
 		assertEquals(0, configured.getInputRegister(1035).getValue());
+		assertEquals(48, configured.getInputRegister(1038).getValue());
+		assertEquals(0x8000, configured.getInputRegister(1039).getValue());
+		assertEquals(0, configured.getInputRegister(1374).getValue());
+		assertThrows(IllegalAddressException.class, () -> configured.getInputRegister(1375));
 		var missing = new BmsModbusProcessImage(Map::of);
 		assertThrows(IllegalAddressException.class, () -> missing.getInputRegister(1000));
 		assertThrows(IllegalAddressException.class, () -> missing.getInputRegister(3000));
@@ -137,6 +145,10 @@ public class BmsModbusProcessImageTest {
 
 		controller.addMonitoringProvider(monitoringProvider("str11", copyWithStringKey(monitoringFrame(), "str11")));
 		assertEquals(Map.of(), controller.monitoringFrames());
+	}
+
+	private static MonitoringData monitoringData(BmsMonitoringSnapshot frame) {
+		return new MonitoringData(frame, 0);
 	}
 
 	private static BmsCalculationSnapshot snapshot() {
@@ -181,6 +193,7 @@ public class BmsModbusProcessImageTest {
 				new Class<?>[] { BmsMonitoringSnapshotProvider.class }, (proxy, method, arguments) -> switch (method.getName()) {
 				case "stringKey" -> stringKey;
 				case "latestFrame" -> frame;
+				case "configuredCellCount" -> 48;
 				case "id" -> "test-" + stringKey;
 				case "alias" -> "test";
 				case "isEnabled" -> true;

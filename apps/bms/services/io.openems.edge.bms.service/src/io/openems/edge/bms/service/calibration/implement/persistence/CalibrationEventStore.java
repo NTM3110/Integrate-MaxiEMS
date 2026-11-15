@@ -3590,8 +3590,9 @@ public class CalibrationEventStore {
 		var current = requireCurrentStage(detail, detail.event().currentStageId());
 		var target = detail.stages().stream().filter(stage -> stage.id() == command.calibrationStageId())
 				.findFirst().orElseThrow(() -> new IllegalArgumentException("Unknown calibration stage"));
-		if (target.state() != StageState.COMPLETED || target.order() >= current.order()) {
-			throw new IllegalArgumentException("Only an earlier completed stage can be redone");
+		if (!isSafetyStoppedDischarge(detail, current, target)
+				&& (target.state() != StageState.COMPLETED || target.order() >= current.order())) {
+			throw new IllegalArgumentException("Only an earlier completed stage or safety-stopped current discharge can be redone");
 		}
 		boolean dischargeInProgress = detail.processes().stream().anyMatch(process ->
 				process.calibrationStageId() == current.id() && "CONTROLLED_DISCHARGE".equals(process.type())
@@ -3628,7 +3629,7 @@ public class CalibrationEventStore {
 				    event_state_before,event_state_after,run_state_before,run_state_after,scope_order,scope_kind,effect_kind)
 				SELECT a.id,e.id,r.step_id,r.id,(SELECT COALESCE(max(event_action_order),-1)+1
 				    FROM bms.calibration_action WHERE event_id=e.id),e.event_version,?,'ACTIVE',
-				    'COMPLETED','ACTIVE',0,'RUN','LIFECYCLE' FROM action a CROSS JOIN event e CROSS JOIN new_run r
+				    ?,'ACTIVE',0,'RUN','LIFECYCLE' FROM action a CROSS JOIN event e CROSS JOIN new_run r
 				""")) {
 			redo.setLong(1, detail.event().id());
 			redo.setInt(2, target.order());
@@ -3638,9 +3639,19 @@ public class CalibrationEventStore {
 			redo.setString(6, reason);
 			redo.setObject(7, actor.id());
 			redo.setString(8, detail.event().status().name());
+			redo.setString(9, target.state().name());
 			if (redo.executeUpdate() != 1) throw new SQLException("Unable to record R3 stage redo");
 		}
 		return readR3Detail(connection, detail.event().id());
+	}
+
+	private static boolean isSafetyStoppedDischarge(EventDetail detail, Stage current, Stage target) {
+		return target.id() == current.id() && target.type() == CalibrationStageType.DISCHARGE
+				&& target.state() == StageState.BLOCKED && detail.processes().stream()
+						.anyMatch(process -> process.calibrationStageId() == target.id()
+								&& "CONTROLLED_DISCHARGE".equals(process.type()) && process.dischargeRuntime() != null
+								&& process.dischargeRuntime().isJsonObject()
+								&& "STOP_CONFIRMED".equals(string(process.dischargeRuntime().getAsJsonObject(), "safetyState")));
 	}
 
 	public EventDetail redoStage(RedoStageCommand command, AuthenticatedPrincipal actor) throws SQLException {
@@ -3659,14 +3670,7 @@ public class CalibrationEventStore {
 						.orElseThrow(() -> new CalibrationConflictException("Current calibration stage is unavailable"));
 				var target = detail.stages().stream().filter(stage -> stage.id() == command.calibrationStageId()).findFirst()
 						.orElseThrow(() -> new IllegalArgumentException("Unknown calibration stage"));
-				boolean safetyStoppedCurrent = target.id() == current.id() && target.type() == CalibrationStageType.DISCHARGE
-						&& target.state() == StageState.BLOCKED && detail.processes().stream()
-								.anyMatch(process -> process.calibrationStageId() == target.id()
-										&& "CONTROLLED_DISCHARGE".equals(process.type())
-										&& process.dischargeRuntime() != null
-										&& "STOP_CONFIRMED".equals(process.dischargeRuntime().getAsJsonObject()
-												.get("safetyState").getAsString()));
-				if (!safetyStoppedCurrent
+				if (!isSafetyStoppedDischarge(detail, current, target)
 						&& (target.state() != StageState.COMPLETED || target.order() >= current.order())) {
 					throw new IllegalArgumentException("Only an earlier completed stage or safety-stopped current discharge can be redone");
 				}

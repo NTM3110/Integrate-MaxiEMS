@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import io.openems.edge.bms.service.monitoring.model.ActiveCalibrationContext;
 import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot;
 import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot.Alarm;
 import io.openems.edge.bms.service.alarms.implement.AlarmLifecycleStateMachine.State;
@@ -173,7 +174,7 @@ public final class MonitoringAlarmStore {
 				o.trigger_raise_samples,o.trigger_clear_samples,o.trigger_hysteresis_value,
 				CASE o.trigger_hysteresis_unit WHEN 'FRACTION' THEN 'THRESHOLD_FRACTION' ELSE o.trigger_hysteresis_unit END,
 				o.trigger_latching,o.trigger_policy_epoch,o.trigger_reference_kind,
-				o.trigger_reference_value::float8,o.trigger_unit
+				o.trigger_reference_value::float8,o.trigger_unit,run.attempt_number
 			FROM bms.alarm_occurrence o
 			JOIN bms.battery_string s ON s.id=o.string_id
 			LEFT JOIN bms.alarm_transition ack ON (ack.id,ack.occurrence_id)=(o.ack_transition_id,o.id)
@@ -189,7 +190,7 @@ public final class MonitoringAlarmStore {
 				o.trigger_sequence,o.trigger_captured_at,o.active_calibration_event_id,
 				o.active_calibration_stage_id,o.active_calibration_process_id,o.active_event_type,
 				o.active_stage_type,o.active_process_type,o.active_charge_current_limit_a,o.policy_version,
-				o.raise_samples,o.clear_samples,o.hysteresis_value,o.hysteresis_unit,o.latching,o.trigger_policy_version,o.trigger_reference_kind,o.trigger_reference_value,o.trigger_unit
+				o.raise_samples,o.clear_samples,o.hysteresis_value,o.hysteresis_unit,o.latching,o.trigger_policy_version,o.trigger_reference_kind,o.trigger_reference_value,o.trigger_unit,NULL::integer
 			FROM bms.monitoring_alarm_occurrence o
 			JOIN bms.bms_string s ON s.id=o.string_id
 			""";
@@ -217,9 +218,10 @@ public final class MonitoringAlarmStore {
 			var values = new ArrayList<MonitoringAlarmService.AlarmOccurrence>();
 			try (var rows = statement.executeQuery()) {
 				while (rows.next()) {
-                    var active = new io.openems.edge.bms.service.monitoring.model.ActiveCalibrationContext(
+                    var active = new ActiveCalibrationContext(
                             (Long) rows.getObject(19), (Long) rows.getObject(20), (Long) rows.getObject(21),
-                            rows.getString(22), rows.getString(23), rows.getString(24), (Double) rows.getObject(25));
+                            rows.getString(22), rows.getString(23), rows.getString(24), (Double) rows.getObject(25),
+                            rows.getObject(36, Integer.class));
 					var occurrenceId = rows.getLong(1);
 					values.add(new MonitoringAlarmService.AlarmOccurrence(occurrenceId, rows.getString(2),
 							Alarm.valueOf(rows.getString(3)), rows.getString(4), (Integer) rows.getObject(5),
@@ -562,8 +564,9 @@ public final class MonitoringAlarmStore {
 				    trigger_observed_value,trigger_threshold_value,trigger_reason,trigger_source_generation,
 				    trigger_source_sequence,trigger_captured_at,trigger_lifecycle_rule_version,trigger_raise_samples,
 				    trigger_clear_samples,trigger_hysteresis_value,trigger_hysteresis_unit,trigger_latching,
-				    trigger_policy_epoch,trigger_reference_kind,trigger_reference_value,trigger_unit)
-				VALUES (?,?,?,?,'ACTIVE',true,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id
+				    trigger_policy_epoch,trigger_reference_kind,trigger_reference_value,trigger_unit,
+				    trigger_run_id,trigger_charge_current_limit_a)
+				VALUES (?,?,?,?,'ACTIVE',true,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id
 				""")) {
 			int i = 1;
 			insert.setObject(i++, stringId);
@@ -582,10 +585,39 @@ public final class MonitoringAlarmStore {
 			var facts = triggerFacts(frame, key.alarm(), observation);
 			insert.setString(i++, facts.referenceKind());
 			setDouble(insert, i++, facts.referenceValue());
-			insert.setString(i, facts.unit());
+			insert.setString(i++, facts.unit());
+			var context = frame.activeCalibration();
+			setLong(insert, i++, findTriggerRun(connection, stringId, context));
+			setDouble(insert, i, context == null ? null : context.chargeCurrentLimitA());
 			try (var row = insert.executeQuery()) {
 				row.next();
 				return row.getLong(1);
+			}
+		}
+	}
+
+	private static Long findTriggerRun(Connection connection, UUID stringId, ActiveCalibrationContext context)
+			throws SQLException {
+		if (context == null || !context.active() || context.calibrationStageId() == null
+				|| context.calibrationProcessId() == null
+				|| context.processAttemptNumber() == null) {
+			return null;
+		}
+		// Match the attempt captured in the frame, even if a different run is now current.
+		try (var query = connection.prepareStatement("""
+				SELECT run.id FROM bms.calibration_run run
+				JOIN bms.calibration_step process ON process.id=run.step_id
+				JOIN bms.calibration_step stage ON stage.id=process.parent_stage_id
+				JOIN bms.calibration_event event ON event.id=stage.event_id
+				WHERE event.string_id=? AND event.id=? AND stage.id=? AND process.id=? AND run.attempt_number=?
+				""")) {
+			query.setObject(1, stringId);
+			query.setLong(2, context.calibrationEventId());
+			query.setLong(3, context.calibrationStageId());
+			query.setLong(4, context.calibrationProcessId());
+			query.setInt(5, context.processAttemptNumber());
+			try (var rows = query.executeQuery()) {
+				return rows.next() ? rows.getLong(1) : null;
 			}
 		}
 	}

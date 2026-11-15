@@ -524,6 +524,7 @@ public class BmsStringLifecycle {
 		properties.put("enabled", true);
 		properties.put("stringKey", definition.id());
 		properties.put("calculatorId", "ctrlBmsHuasuCalc-" + definition.id());
+		properties.put("configuredCellCount", definition.cellQty());
 		if (includeDirectionDefault) properties.put("dischargeCurrentDirection", definition.dischargeCurrentDirection() == null
 				? "POSITIVE" : definition.dischargeCurrentDirection().name());
 		return properties;
