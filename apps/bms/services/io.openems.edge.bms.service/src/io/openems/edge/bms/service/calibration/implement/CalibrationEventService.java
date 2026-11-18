@@ -212,6 +212,12 @@ public class CalibrationEventService implements CalibrationEventOperations {
 		return withActions(this.store.completeProcess(command, principal));
 	}
 
+	public CalibrationEventModels.ManualCompletionPreview previewManualCompletion(StartProcessCommand command,
+			AuthenticatedPrincipal principal) throws SQLException {
+		requireOperator(principal);
+		return this.store.previewManualCompletion(command);
+	}
+
 	public EventDetail confirmDischargeStopped(ConfirmDischargeStoppedCommand command,
 			AuthenticatedPrincipal principal) throws SQLException {
 		requireOperator(principal);

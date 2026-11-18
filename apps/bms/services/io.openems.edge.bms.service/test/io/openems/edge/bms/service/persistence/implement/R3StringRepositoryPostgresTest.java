@@ -11,6 +11,7 @@ import static org.junit.Assert.assertTrue;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -525,7 +526,7 @@ public class R3StringRepositoryPostgresTest {
 
 		var volts = new double[worker.configuration().cellCount()];
 		java.util.Arrays.fill(volts, worker.configuration().boostVoltagePerCell());
-		var tick = 1_800_000_000_000L;
+		var tick = Instant.parse("2027-01-15T08:29:30Z").toEpochMilli();
 		var firstCharge = CalibrationTestFixtures.measurement(worker.configuration(), 1, tick, 2, 25, volts);
 		var monitor = new io.openems.edge.bms.service.calibration.implement.monitors.ChargeStageMonitor();
 		var evaluation = monitor.evaluate(worker.configuration(), worker.stageType(), firstCharge, null, tick);
@@ -539,7 +540,8 @@ public class R3StringRepositoryPostgresTest {
 
 		try (var connection = source.getConnection(); var setupDischarge = connection.createStatement()) {
 			setupDischarge.execute("""
-					UPDATE bms.calibration_event SET current_stage_run_id=1, discharge_method='C10', endpoint_mode='FULL_CUTOFF' WHERE id=1;
+					UPDATE bms.calibration_event SET current_stage_run_id=1, discharge_method='C10',
+					    endpoint_mode='FULL_CUTOFF', rated_capacity_ah=101 WHERE id=1;
 					UPDATE bms.calibration_step SET current_run_id=1 WHERE id=1;
 					INSERT INTO bms.calibration_step (step_kind,parent_stage_id,step_type,step_order)
 					VALUES ('PROCESS',1,'CONTROLLED_DISCHARGE',0);
@@ -569,12 +571,13 @@ public class R3StringRepositoryPostgresTest {
 		}
 		try (var connection = source.getConnection(); var query = connection.createStatement();
 				var row = query.executeQuery("""
-						SELECT u.raw_used_ah,r.milestone_value FROM bms.measurement_use u
+						SELECT u.raw_used_ah,r.milestone_value,r.milestone_type FROM bms.measurement_use u
 						JOIN bms.measurement_reason r ON r.use_id=u.id WHERE r.reason_code='DOD_MILESTONE_5_PERCENT'
 						""")) {
 			assertTrue(row.next());
 			assertEquals(5.2, row.getDouble(1), 1e-9);
-			assertEquals(5, row.getInt(2));
+			assertEquals(5.05, row.getDouble(2), 1e-9);
+			assertEquals("DISCHARGED_AH", row.getString(3));
 		}
 		try (var connection = source.getConnection(); var query = connection.createStatement();
 				var row = query.executeQuery("SELECT count(*) FROM bms.calibration_cell WHERE cutoff_initialized")) {
@@ -587,6 +590,60 @@ public class R3StringRepositoryPostgresTest {
 		assertEquals(24, cutoff.cells().size());
 		assertEquals(5.2, cutoff.rawUsedAh(), 1e-9);
 		assertEquals(500, ((Number) cutoff.usedConfig().get("rated_resistance_uohm")).doubleValue(), 0);
+		try (var connection = source.getConnection(); var query = connection.createStatement();
+				var row = query.executeQuery("""
+						SELECT milestone_type, milestone_value
+						FROM bms.measurement_reason WHERE reason_code='CUTOFF'
+						""")) {
+			assertTrue(row.next());
+			assertEquals("CUTOFF", row.getString(1));
+			assertEquals(1.8, row.getDouble(2), 1e-9);
+			assertFalse(row.next());
+		}
+
+		try (var connection = source.getConnection(); var calibrationUse = connection.prepareStatement("""
+				SELECT measurement_id,run_id FROM bms.measurement_use WHERE id=? AND purpose='CALIBRATION'
+				""")) {
+			connection.setAutoCommit(false);
+			calibrationUse.setLong(1, cutoff.id());
+			long measurementId;
+			long dischargeRunId;
+			try (var rows = calibrationUse.executeQuery()) {
+				assertTrue(rows.next());
+				measurementId = rows.getLong(1);
+				dischargeRunId = rows.getLong(2);
+			}
+			var sample = MeasurementSampleStore.loadR3(connection, measurementId);
+			var dueAt = Instant.parse("2027-01-15T08:30:00Z");
+			assertEquals(dueAt, sample.source().measuredAt());
+			var periodic = new Reason(Code.PERIODIC_30M, 1, dueAt, null, null, null, null);
+			assertEquals(measurementId, R3HistoryStore.record(connection, sample, new R3Context(1, null, null),
+					dueAt, false, List.of(periodic)));
+			try (var query = connection.prepareStatement("""
+					SELECT u.id,u.purpose,u.run_id,r.reason_code,r.due_at
+					FROM bms.measurement_use u JOIN bms.measurement_reason r ON r.use_id=u.id
+					WHERE u.measurement_id=? AND r.reason_code IN ('CUTOFF','PERIODIC_30M')
+					ORDER BY u.purpose
+					""")) {
+				query.setLong(1, measurementId);
+				try (var rows = query.executeQuery()) {
+					assertTrue(rows.next());
+					assertEquals(cutoff.id(), rows.getLong(1));
+					assertEquals("CALIBRATION", rows.getString(2));
+					assertEquals(dischargeRunId, rows.getLong(3));
+					assertEquals("CUTOFF", rows.getString(4));
+					assertNull(rows.getTimestamp(5));
+					assertTrue(rows.next());
+					assertNotEquals(cutoff.id(), rows.getLong(1));
+					assertEquals("HISTORY", rows.getString(2));
+					assertNull(rows.getObject(3));
+					assertEquals("PERIODIC_30M", rows.getString(4));
+					assertEquals(dueAt, rows.getTimestamp(5).toInstant());
+					assertFalse(rows.next());
+				}
+			}
+			connection.rollback();
+		}
 
 		try (var connection = source.getConnection(); var sql = connection.createStatement()) {
 			sql.execute("""
@@ -694,8 +751,13 @@ public class R3StringRepositoryPostgresTest {
 				() -> events.selectR3Baseline(initial.id(), otherBaseline, principal));
 		var sixMonthStarted = events.start(sixMonth.event().id(), sixMonth.event().eventVersion(), principal);
 		assertEquals(List.of("PREREQUISITES", "PRE_DISCHARGE_FLOAT", "WAITING_FOR_LOAD", "DISCHARGE",
-				"LOAD_DISCONNECT", "RECHARGE", "POST_RECHARGE_FLOAT", "COMPLETION"),
+				"LOAD_DISCONNECT", "RECHARGE", "POST_RECHARGE_FLOAT", "BASELINE_CAPTURE", "COMPLETION"),
 				sixMonthStarted.stages().stream().map(stage -> stage.type().name()).toList());
+		var sixMonthVoc = sixMonthStarted.processes().stream()
+				.filter(process -> "VOC_BASELINE_CAPTURE".equals(process.type())).findFirst().orElseThrow();
+		assertEquals(sixMonthStarted.stages().get(7).id(), sixMonthVoc.calibrationStageId());
+		assertTrue(sixMonthStarted.missingEvidence().contains("VOC_BASELINE_CONFIRMATION"));
+		assertFalse(sixMonthStarted.missingEvidence().contains("OPEN_CIRCUIT_VOLTAGE_REVIEWED"));
 		assertEquals(sixMonth.referenceCalibrationEventId(), sixMonthStarted.referenceCalibrationEventId());
 		assertEquals(sixMonth.configuration().capacityReferenceAh(), sixMonthStarted.configuration().capacityReferenceAh(), 0);
 		assertEquals(sixMonthStarted.stages().getFirst(), events.get(sixMonth.event().id()).stages().getFirst());
@@ -785,6 +847,8 @@ public class R3StringRepositoryPostgresTest {
 		var monthlyStarted = events.start(monthly.event().id(), monthly.event().eventVersion(), principal);
 		assertEquals(List.of("PREREQUISITES", "MONTHLY_INSPECTION", "COMPLETION"),
 				monthlyStarted.stages().stream().map(stage -> stage.type().name()).toList());
+		assertFalse(monthlyStarted.missingEvidence().contains("OPEN_CIRCUIT_VOLTAGE_REVIEWED"));
+		assertFalse(monthlyStarted.missingEvidence().contains("VOC_BASELINE_CONFIRMATION"));
 		assertEquals(monthlyStarted.stages().getFirst().id(), monthlyStarted.event().currentStageId().longValue());
 		assertEquals(monthlyStarted.stages().getFirst(), events.get(monthly.event().id()).stages().getFirst());
 		store.synchronize(definition(570, 180));
@@ -823,6 +887,141 @@ public class R3StringRepositoryPostgresTest {
 		}
 		assertTrue(auth.authenticateToken(secondLogin.token()).isEmpty());
 
+		assertFloatAlarmHistory(database, alarms, history, chargeAt, oldVersion, store.currentConfigVersion(1));
+	}
+
+	private static void assertFloatAlarmHistory(BmsDatabase database, MonitoringAlarmStore alarms,
+			R3HistoryReader history, Instant previousAlarmSamplesAt, long previousVersion, long currentVersion)
+			throws SQLException {
+		var zone = ZoneId.systemDefault();
+		var at = previousAlarmSamplesAt.atZone(zone).toLocalDate().plusDays(1).atTime(10, 15).atZone(zone).toInstant();
+		var generation = UUID.randomUUID();
+		var policy = AlarmLifecyclePolicy.defaults();
+		var checkpoint = new R3HistoryCheckpointStore(database);
+		var floatMode = BmsMonitoringSnapshot.OperatingMode.FLOAT;
+		var high = BmsMonitoringSnapshot.Alarm.BATTERY_VOLTAGE_HIGH;
+		var low = BmsMonitoringSnapshot.Alarm.BATTERY_VOLTAGE_LOW;
+		var reasons = new Filter("str1", at, null, Code.FLOAT_VOLTAGE_ALARM.name(), null, null, 10, null);
+		for (int sequence = 1; sequence <= 3; sequence++) {
+			var captured = at.plusSeconds(sequence);
+			var snapshot = voltageFrame(generation, sequence, captured, previousVersion, 250, floatMode, high);
+			assertEquals(MonitoringAlarmStore.ProcessResult.PROCESSED, alarms.process(snapshot, policy, captured));
+			assertEquals(MonitoringAlarmStore.ProcessResult.DUPLICATE, alarms.process(snapshot, policy, captured));
+		}
+		var highAlarm = alarms.listR3("str1", false, 0, 10, new AlarmFilter(high.name(), null, null, null,
+				null, null, null)).alarms().getFirst();
+		var first = history.list(reasons).records().getFirst();
+		assertEquals(at.plusSeconds(3), first.measuredAt());
+		assertEquals(highAlarm.id(), first.reasons().getFirst().occurrenceNumber());
+		assertEquals(250, first.measurements().batteryVoltageV(), 0);
+		assertEquals(242, first.reasons().getFirst().thresholdValue(), 0);
+		assertEquals(500, ((Number) history.get(first.id()).usedConfig().get("rated_resistance_uohm")).doubleValue(), 0);
+
+		var earlyAt = at.plusSeconds(15 * 60 - 5);
+		var early = voltageFrame(generation, 4, earlyAt, currentVersion, 249, floatMode, high);
+		checkpoint.persist(early, .2, 60, earlyAt, 5, 1440);
+		alarms.process(early, policy, earlyAt);
+		assertEquals(1, history.list(reasons).records().size());
+
+		var halfHour = at.plusSeconds(15 * 60);
+		var boundary = voltageFrame(generation, 5, halfHour, currentVersion, 248, floatMode, high);
+		checkpoint.persist(boundary, .2, 60, halfHour, 5, 1440);
+		alarms.process(boundary, policy, halfHour);
+		var period = history.list(reasons).records().getFirst();
+		assertEquals(halfHour, period.measuredAt());
+		assertEquals(highAlarm.id(), period.reasons().stream().filter(r -> r.code() == Code.FLOAT_VOLTAGE_ALARM)
+				.findFirst().orElseThrow().occurrenceNumber());
+		assertTrue(period.reasons().stream().anyMatch(r -> r.code() == Code.PERIODIC_30M));
+		assertTrue(period.reasons().stream().anyMatch(r -> r.code() == Code.VOLTAGE_OUTSIDE_FLOAT_BAND
+				&& r.thresholdValue() < 80 && r.referenceValue() == 54));
+		assertEquals(570, ((Number) history.get(period.id()).usedConfig().get("rated_resistance_uohm")).doubleValue(), 0);
+		var sameSlot = halfHour.plusSeconds(1);
+		alarms.process(voltageFrame(generation, 6, sameSlot, currentVersion, 250, floatMode, high), policy, sameSlot);
+		assertEquals(2, history.list(reasons).records().size());
+
+		var fullHour = halfHour.plusSeconds(30 * 60);
+		var restartedGeneration = UUID.randomUUID();
+		var secondBoundary = voltageFrame(restartedGeneration, 1, fullHour, currentVersion, 251, floatMode, high);
+		new MonitoringAlarmStore(database).process(secondBoundary, policy, fullHour);
+		checkpoint.persist(secondBoundary, .2, 60, fullHour, 5, 1440);
+		var afterRestart = history.list(reasons).records().getFirst();
+		assertEquals(fullHour, afterRestart.measuredAt());
+		assertTrue(afterRestart.reasons().stream().anyMatch(r -> r.code() == Code.FLOAT_VOLTAGE_ALARM
+				&& r.occurrenceNumber() == highAlarm.id()));
+		assertEquals(3, history.list(reasons).records().size());
+
+		var holdAt = fullHour.plusSeconds(30 * 60);
+		alarms.process(voltageFrame(restartedGeneration, 2, holdAt, currentVersion, 241, floatMode, null),
+				policy, holdAt);
+		var sameSlotViolationAt = holdAt.plusSeconds(10);
+		alarms.process(voltageFrame(restartedGeneration, 3, sameSlotViolationAt, currentVersion, 250, floatMode, high),
+				policy, sameSlotViolationAt);
+		var invalidAt = holdAt.plusSeconds(30 * 60);
+		alarms.process(voltageFrame(restartedGeneration, 4, invalidAt, currentVersion, 250,
+				BmsMonitoringSnapshot.OperatingMode.UNKNOWN, high), policy, invalidAt);
+		var idle = BmsMonitoringSnapshot.OperatingMode.IDLE;
+		var idleAt = invalidAt.plusSeconds(1);
+		alarms.process(voltageFrame(restartedGeneration, 5, idleAt, currentVersion, 250, idle, high), policy, idleAt);
+		var validAgainAt = idleAt.plusSeconds(1);
+		alarms.process(voltageFrame(restartedGeneration, 6, validAgainAt, currentVersion, 250, floatMode, high),
+				policy, validAgainAt);
+		assertEquals(3, history.list(reasons).records().size());
+		var recoverAt = validAgainAt.plusSeconds(10);
+		for (int sequence = 7; sequence <= 9; sequence++) {
+			var captured = recoverAt.plusSeconds(sequence);
+			alarms.process(voltageFrame(restartedGeneration, sequence, captured, currentVersion, 220, floatMode, null),
+					policy, captured);
+		}
+		assertTrue(alarms.listR3("str1", false, 0, 10, new AlarmFilter(high.name(), null, null, null,
+				null, null, null)).alarms().isEmpty());
+		for (int sequence = 10; sequence <= 12; sequence++) {
+			var captured = recoverAt.plusSeconds(sequence);
+			alarms.process(voltageFrame(restartedGeneration, sequence, captured, currentVersion, 195, floatMode, low),
+					policy, captured);
+		}
+		var lowAlarm = alarms.listR3("str1", false, 0, 10, new AlarmFilter(low.name(), null, null, null,
+				null, null, null)).alarms().getFirst();
+		var rows = history.list(reasons).records();
+		assertEquals(4, rows.size());
+		assertEquals(195, rows.getFirst().measurements().batteryVoltageV(), 0);
+		assertEquals(200, rows.getFirst().reasons().getFirst().thresholdValue(), 0);
+		assertEquals(lowAlarm.id(), rows.getFirst().reasons().getFirst().occurrenceNumber());
+		try (var connection = database.getConnection(); var query = connection.prepareStatement("""
+				SELECT count(*) FROM bms.measurement_reason r
+				JOIN bms.alarm_occurrence a ON a.id=r.alarm_occurrence_id
+				JOIN bms.measurement_use u ON u.id=r.use_id
+				JOIN bms.measurement m ON m.id=u.measurement_id AND m.string_id=a.string_id
+				WHERE a.id IN (?,?) AND r.occurrence_number=a.id
+				""")) {
+			query.setLong(1, highAlarm.id());
+			query.setLong(2, lowAlarm.id());
+			try (var linked = query.executeQuery()) {
+				assertTrue(linked.next());
+				assertEquals(4, linked.getInt(1));
+			}
+		}
+	}
+
+	private static BmsMonitoringSnapshot voltageFrame(UUID generation, long sequence, Instant at, long version,
+			double voltage, BmsMonitoringSnapshot.OperatingMode operatingMode, BmsMonitoringSnapshot.Alarm active) {
+		var base = frame(generation, sequence, at, version);
+		var measurements = new BmsMonitoringSnapshot.StringMeasurements(voltage, voltage / 2, 0., 0., 0.,
+				1.875, 1.875, 1.875, 1000, 1000., 25., 25., 25., 70., 20., null, null);
+		var thresholds = new BmsMonitoringSnapshot.AppliedThresholds(.15, .10, 200, 242, 1.25, 4, 6, 3,
+				1., 20., 70, 40, 2);
+		var mode = new BmsMonitoringSnapshot.ModeEvidence(operatingMode,
+				BmsMonitoringSnapshot.ModeSource.TELEMETRY_INFERENCE, at, generation, sequence,
+				operatingMode == BmsMonitoringSnapshot.OperatingMode.UNKNOWN
+						? BmsMonitoringSnapshot.ModeQuality.UNAVAILABLE : BmsMonitoringSnapshot.ModeQuality.VALID,
+				"test");
+		var details = active == null ? List.<BmsMonitoringSnapshot.AlarmDetail>of()
+				: List.of(new BmsMonitoringSnapshot.AlarmDetail(active, null, voltage,
+						active == BmsMonitoringSnapshot.Alarm.BATTERY_VOLTAGE_HIGH ? 242. : 200., "String voltage"));
+		return new BmsMonitoringSnapshot(base.stringKey(), generation, sequence, at, at.toEpochMilli(),
+				CurrentQuality.FRESH, false, null, measurements, base.cells(), thresholds, ActiveCalibrationContext.none(),
+				mode, base.currentDirectionMapping(), active == null ? Set.of() : Set.of(active),
+				active == null ? 0 : active.mask(), details, null, base.calculationSnapshot(), generation,
+				sequence, Map.of());
 	}
 
 	private static BmsMonitoringSnapshot chargeAlarmFrame(UUID generation, long sequence, Instant at,

@@ -109,7 +109,10 @@ public final class CalibrationEventModels {
 	/** Published curve produced by this event, independently of whether it is still active. */
 	public record ReferenceCurve(long calibrationEventId,UUID stringId,long calibrationStageId,long calibrationProcessId,int processAttemptNumber,
 			int curveSchemaVersion,double capacityReferenceAh,double stringSafeUsableCapacityAh,double allCellsEndpointAh,int cellCount,int pointCount,
-			Instant publishedAt,boolean activeBaseline,Instant selectedAt){
+			Instant publishedAt,boolean activeBaseline,Instant selectedAt,Long selectionEpoch){
+		public ReferenceCurve(long eventId,UUID stringId,long stageId,long processId,int attempt,int format,double basis,double safe,double all,int cells,int points,Instant publishedAt,boolean active,Instant selectedAt){
+			this(eventId,stringId,stageId,processId,attempt,format,basis,safe,all,cells,points,publishedAt,active,selectedAt,null);
+		}
 		public ReferenceCurve(long ignoredId,long eventId,UUID stringId,long stageId,long processId,int attempt,int format,double basis,double safe,double all,int cells,int points,String ignoredHash,Instant publishedAt,boolean active){
 			this(eventId,stringId,stageId,processId,attempt,format,basis,safe,all,cells,points,publishedAt,active,null);
 		}
@@ -134,7 +137,29 @@ public final class CalibrationEventModels {
 	}
 
 	public record CompleteProcessCommand(long calibrationEventId, long calibrationStageId, long calibrationProcessId,
-			long expectedEventVersion, String reason) {
+			long expectedEventVersion, String reason, UUID snapshotGeneration, Long snapshotSequence) {
+		public CompleteProcessCommand(long eventId, long stageId, long processId, long eventVersion, String reason) {
+			this(eventId, stageId, processId, eventVersion, reason, null, null);
+		}
+
+		public CompleteProcessCommand {
+			if ((snapshotGeneration == null) != (snapshotSequence == null)) {
+				throw new IllegalArgumentException("Supply both snapshot generation and sequence");
+			}
+		}
+	}
+
+	public record ManualCompletionCriterion(String label, String unit, Double actual, Double minimum,
+			Double maximum, Boolean met) {
+	}
+
+	public record ManualCompletionPreview(UUID snapshotGeneration, long snapshotSequence, String measuredAt,
+			String quality, Double stringVoltageV, Double currentA, Double ambientTemperatureC,
+			List<ManualCompletionCriterion> criteria, List<String> blockers, boolean canComplete) {
+		public ManualCompletionPreview {
+			criteria = List.copyOf(criteria);
+			blockers = List.copyOf(blockers);
+		}
 	}
 
 	/** Confirms that the operator physically stopped a safety-latched discharge. */

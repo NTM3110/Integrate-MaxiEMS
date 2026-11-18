@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import io.openems.edge.bms.service.history.implement.persistence.R3FloatAlarmHistory;
 import io.openems.edge.bms.service.monitoring.model.ActiveCalibrationContext;
 import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot;
 import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot.Alarm;
@@ -174,7 +175,8 @@ public final class MonitoringAlarmStore {
 				o.trigger_raise_samples,o.trigger_clear_samples,o.trigger_hysteresis_value,
 				CASE o.trigger_hysteresis_unit WHEN 'FRACTION' THEN 'THRESHOLD_FRACTION' ELSE o.trigger_hysteresis_unit END,
 				o.trigger_latching,o.trigger_policy_epoch,o.trigger_reference_kind,
-				o.trigger_reference_value::float8,o.trigger_unit,run.attempt_number
+				o.trigger_reference_value::float8,o.trigger_unit,run.attempt_number,
+				o.trigger_reference_sample_id,reference_stage.event_id,reference_process.id,reference_run.attempt_number
 			FROM bms.alarm_occurrence o
 			JOIN bms.battery_string s ON s.id=o.string_id
 			LEFT JOIN bms.alarm_transition ack ON (ack.id,ack.occurrence_id)=(o.ack_transition_id,o.id)
@@ -183,6 +185,10 @@ public final class MonitoringAlarmStore {
 			LEFT JOIN bms.calibration_step step ON step.id=run.step_id
 			LEFT JOIN bms.calibration_step stage ON stage.id=COALESCE(step.parent_stage_id,step.id)
 			LEFT JOIN bms.calibration_event e ON e.id=COALESCE(stage.event_id,o.trigger_draft_event_id)
+			LEFT JOIN bms.measurement_use reference_sample ON reference_sample.id=o.trigger_reference_sample_id
+			LEFT JOIN bms.calibration_run reference_run ON reference_run.id=reference_sample.run_id
+			LEFT JOIN bms.calibration_step reference_process ON reference_process.id=reference_run.step_id
+			LEFT JOIN bms.calibration_step reference_stage ON reference_stage.id=reference_process.parent_stage_id
 			""" : """
 			SELECT o.id,s.string_key,o.alarm_type,o.subject_key,o.cell_index,o.status,o.condition_active,
 				o.raised_at,o.condition_cleared_at,o.cleared_at,o.acknowledged_at,o.acknowledged_by,
@@ -190,7 +196,7 @@ public final class MonitoringAlarmStore {
 				o.trigger_sequence,o.trigger_captured_at,o.active_calibration_event_id,
 				o.active_calibration_stage_id,o.active_calibration_process_id,o.active_event_type,
 				o.active_stage_type,o.active_process_type,o.active_charge_current_limit_a,o.policy_version,
-				o.raise_samples,o.clear_samples,o.hysteresis_value,o.hysteresis_unit,o.latching,o.trigger_policy_version,o.trigger_reference_kind,o.trigger_reference_value,o.trigger_unit,NULL::integer
+				o.raise_samples,o.clear_samples,o.hysteresis_value,o.hysteresis_unit,o.latching,o.trigger_policy_version,o.trigger_reference_kind,o.trigger_reference_value,o.trigger_unit,NULL::integer,NULL::bigint,NULL::bigint,NULL::bigint,NULL::integer
 			FROM bms.monitoring_alarm_occurrence o
 			JOIN bms.bms_string s ON s.id=o.string_id
 			""";
@@ -223,14 +229,19 @@ public final class MonitoringAlarmStore {
                             rows.getString(22), rows.getString(23), rows.getString(24), (Double) rows.getObject(25),
                             rows.getObject(36, Integer.class));
 					var occurrenceId = rows.getLong(1);
+					var referenceEventId = rows.getObject(38, Long.class);
+					var reference = referenceEventId == null ? null : new BmsMonitoringSnapshot.ReferenceIdentity(
+							referenceEventId, rows.getLong(39), rows.getInt(40));
 					values.add(new MonitoringAlarmService.AlarmOccurrence(occurrenceId, rows.getString(2),
 							Alarm.valueOf(rows.getString(3)), rows.getString(4), (Integer) rows.getObject(5),
 							rows.getString(6), rows.getBoolean(7), instant(rows, 8), instant(rows, 9), instant(rows, 10),
 							instant(rows, 11), rows.getString(12), (Double) rows.getObject(13),
 							(Double) rows.getObject(14), rows.getString(15), rows.getObject(16, UUID.class),
-							rows.getLong(17), instant(rows, 18), null, active, rows.getInt(26), rows.getInt(27),
+							rows.getLong(17), instant(rows, 18), reference, active, rows.getInt(26), rows.getInt(27),
 							rows.getInt(28), rows.getDouble(29), rows.getString(30), rows.getBoolean(31),
-							transitions(connection, occurrenceId, r3),rows.getLong(32),new MonitoringAlarmService.TriggerFacts(rows.getString(33),(Double)rows.getObject(34),rows.getString(35))));
+							transitions(connection, occurrenceId, r3), rows.getLong(32),
+							new MonitoringAlarmService.TriggerFacts(rows.getString(33), (Double) rows.getObject(34),
+									rows.getString(35), rows.getObject(37, Long.class))));
 				}
 			}
 			return List.copyOf(values);
@@ -267,6 +278,11 @@ public final class MonitoringAlarmStore {
 
 	public ProcessResult process(BmsMonitoringSnapshot frame, AlarmLifecyclePolicy policy, Instant processedAt)
 			throws SQLException {
+		return this.process(frame, policy, processedAt, 0.2, 60);
+	}
+
+	public ProcessResult process(BmsMonitoringSnapshot frame, AlarmLifecyclePolicy policy, Instant processedAt,
+			double deadband, int freshnessSeconds) throws SQLException {
 		try (var connection = this.database.getConnection()) {
 			connection.setAutoCommit(false);
 			var r3 = this.database.usesR3Schema();
@@ -285,13 +301,13 @@ public final class MonitoringAlarmStore {
 				}
 				var states = loadStates(connection, stringId, r3);
 				var keys = subjects(frame, states);
+				boolean newMeasurement = !java.util.Objects.equals(checkpoint.generation(), frame.snapshotGeneration())
+						|| !java.util.Objects.equals(checkpoint.sequence(), frame.snapshotSequence());
 				for (var key : keys) {
 					var stored = states.getOrDefault(key, StoredState.inactive(key));
 					var rule = policy.rule(key.alarm());
 					var observation = AlarmConditionResolver.resolve(frame, key.alarm(), key.cellIndex(),
 							stored.threshold(), stored.occurrenceId() != null, rule);
-					boolean newMeasurement = !java.util.Objects.equals(checkpoint.generation(), frame.snapshotGeneration())
-							|| !java.util.Objects.equals(checkpoint.sequence(), frame.snapshotSequence());
 					// Re-evaluation is not another physical debounce sample. A quality loss
 					// can still raise the sensor failure immediately on the stale publication.
 					var result = newMeasurement || key.alarm() == Alarm.SENSOR_MODULE_FAILURE
@@ -303,6 +319,10 @@ public final class MonitoringAlarmStore {
 					upsertState(connection, stringId, key,
 							applied.forceInactive() ? State.inactive() : result.state(), applied.occurrenceId(),
 							observation, frame, r3);
+					if (r3 && newMeasurement && applied.occurrenceId() > 0 && result.state().conditionActive()) {
+						R3FloatAlarmHistory.record(connection, frame, key.alarm(), applied.occurrenceId(), observation,
+								checkpoint.capturedAt(), deadband, freshnessSeconds, processedAt);
+					}
 				}
 				updateProcessorState(connection, stringId, frame, r3);
 				connection.commit();
@@ -565,8 +585,8 @@ public final class MonitoringAlarmStore {
 				    trigger_source_sequence,trigger_captured_at,trigger_lifecycle_rule_version,trigger_raise_samples,
 				    trigger_clear_samples,trigger_hysteresis_value,trigger_hysteresis_unit,trigger_latching,
 				    trigger_policy_epoch,trigger_reference_kind,trigger_reference_value,trigger_unit,
-				    trigger_run_id,trigger_charge_current_limit_a)
-				VALUES (?,?,?,?,'ACTIVE',true,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id
+				    trigger_run_id,trigger_charge_current_limit_a,trigger_reference_sample_id)
+				VALUES (?,?,?,?,'ACTIVE',true,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id
 				""")) {
 			int i = 1;
 			insert.setObject(i++, stringId);
@@ -588,7 +608,8 @@ public final class MonitoringAlarmStore {
 			insert.setString(i++, facts.unit());
 			var context = frame.activeCalibration();
 			setLong(insert, i++, findTriggerRun(connection, stringId, context));
-			setDouble(insert, i, context == null ? null : context.chargeCurrentLimitA());
+			setDouble(insert, i++, context == null ? null : context.chargeCurrentLimitA());
+			setLong(insert, i, facts.sampleId());
 			try (var row = insert.executeQuery()) {
 				row.next();
 				return row.getLong(1);
@@ -719,12 +740,14 @@ public final class MonitoringAlarmStore {
         if(frame.thresholds()!=null) switch(alarm) {
             case LOW_CELL_VOLTAGE,HIGH_CELL_VOLTAGE -> {kind="LIVE_AVERAGE";value=frame.string().averageCellVoltageV();}
             case CELL_RESISTANCE -> {
-                kind=frame.referenceAvailable()?"INITIAL_BASELINE":"LIVE_AVERAGE";
+                kind = frame.alarmTestReference() != null ? "APPROVED_RECOVERY_FLOAT"
+						: frame.referenceAvailable() ? "INITIAL_BASELINE" : "LIVE_AVERAGE";
                 double multiplier=frame.thresholds().resistanceBaselineMultiplier();
                 if(observation.threshold()!=null&&multiplier>0)value=observation.threshold()/multiplier;
             }
             case FLOAT_CHARGE_OVERCURRENT -> {
-                kind="INITIAL_BASELINE_FLOAT_CURRENT";double multiplier=frame.thresholds().floatCurrentBaselineMultiplier();
+                kind = frame.alarmTestReference() != null ? "APPROVED_RECOVERY_FLOAT" : "INITIAL_BASELINE_FLOAT_CURRENT";
+				var multiplier = frame.thresholds().floatCurrentBaselineMultiplier();
                 if(observation.threshold()!=null&&multiplier>0)value=observation.threshold()/multiplier;
             }
             case CELL_TEMPERATURE -> {
@@ -742,7 +765,10 @@ public final class MonitoringAlarmStore {
             case LOW_SOC -> "%";
             case SENSOR_MODULE_FAILURE -> null;
         };
-        return new MonitoringAlarmService.TriggerFacts(kind,value,unit);
+        var reference = frame.alarmTestReference();
+		var sampleId = reference != null && (alarm == Alarm.CELL_RESISTANCE || alarm == Alarm.FLOAT_CHARGE_OVERCURRENT)
+				? reference.floatSampleId() : null;
+		return new MonitoringAlarmService.TriggerFacts(kind, value, unit, sampleId);
     }
 
 	private static void insertTransition(Connection connection, long occurrenceId, String type, Double observed,

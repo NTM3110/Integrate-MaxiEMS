@@ -39,6 +39,8 @@ public class BmsStringLifecycle {
 	private static final String CALCULATOR_FACTORY = "Controller.BmsHuasuTc.BulkCreator";
 	private static final String MONITORING_FACTORY = "Controller.Bms.Monitoring";
 	private static final int TC_UNIT_ID = 206;
+	private static final String NOMINAL_CELL_VOLTAGE = "maxiems.nominalCellVoltageV";
+	private static final String RATED_VOLTAGE = "maxiems.ratedVoltageV";
 	private static final Pattern TC_ID = Pattern.compile("bmsHuasuTc-str(\\d+)");
 
 	@Reference
@@ -122,7 +124,8 @@ public class BmsStringLifecycle {
 				request.cellModel(), request.ratedCapacity(), request.cutoffVoltage(), request.floatVoltage(),
 				request.boostVoltage(), request.rNew(), request.highResistanceThreshold(),
 				request.highTemperatureThreshold(), request.lowVoltageThreshold(), request.highVoltageThreshold(),
-				request.bridgeId(), request.startTaUnitId(), request.socCheckpointPolicy(), request.dischargeCurrentDirection(), request.floatVoltageToleranceV(), request.boostVoltageToleranceV());
+				request.bridgeId(), request.startTaUnitId(), request.socCheckpointPolicy(), request.dischargeCurrentDirection(),
+				request.floatVoltageToleranceV(), request.boostVoltageToleranceV(), request.nominalCellVoltageV(), request.ratedVoltageV());
 	}
 
 	private ReconciliationPlan reconciliationPlan(Definition definition) throws Exception {
@@ -183,9 +186,16 @@ public class BmsStringLifecycle {
 				expected.put("dischargeCurrentDirection", dischargeCurrentDirection);
 				expected.put("estimatorMode", estimatorMode);
 			}
-			if (!propertiesMatch(primary.getProperties(), expected)) {
-				var merged = copyProperties(primary.getProperties());
+			var existing = primary.getProperties();
+			boolean clearNominalVoltages = entry.getValue().metadata() && definition.nominalCellVoltageV() == null
+					&& existing != null && (existing.get(NOMINAL_CELL_VOLTAGE) != null || existing.get(RATED_VOLTAGE) != null);
+			if (clearNominalVoltages || !propertiesMatch(existing, expected)) {
+				var merged = copyProperties(existing);
 				putAll(merged, expected);
+				if (clearNominalVoltages) {
+					merged.remove(NOMINAL_CELL_VOLTAGE);
+					merged.remove(RATED_VOLTAGE);
+				}
 				if (CALCULATOR_FACTORY.equals(entry.getValue().factoryPid())) {
 					merged.remove("configVersionId");
 				}
@@ -551,6 +561,10 @@ public class BmsStringLifecycle {
 	}
 
 	private static void putMetadata(Dictionary<String, Object> properties, Definition definition) {
+		if (definition.nominalCellVoltageV() != null) {
+			properties.put(NOMINAL_CELL_VOLTAGE, definition.nominalCellVoltageV());
+			properties.put(RATED_VOLTAGE, definition.ratedVoltageV());
+		}
 		properties.put("maxiems.floatVoltageToleranceV", definition.floatVoltageToleranceV());
 		properties.put("maxiems.boostVoltageToleranceV", definition.boostVoltageToleranceV());
 		properties.put("maxiems.stringName", definition.stringName()); properties.put("maxiems.cellQty", definition.cellQty());
@@ -571,7 +585,9 @@ public class BmsStringLifecycle {
 				decimal(properties.get("maxiems.lowVoltageThreshold")), decimal(properties.get("maxiems.highVoltageThreshold")), string(properties.get("modbusId")), integer(properties.get("maxiems.startTaUnitId")),
 				io.openems.edge.bms.service.strings.model.SocCheckpointPolicy.parse(string(properties.get("maxiems.socCheckpointPolicy"))), null,
 				properties.get("maxiems.floatVoltageToleranceV") == null ? 0.10 : decimal(properties.get("maxiems.floatVoltageToleranceV")),
-				properties.get("maxiems.boostVoltageToleranceV") == null ? 0.10 : decimal(properties.get("maxiems.boostVoltageToleranceV")));
+				properties.get("maxiems.boostVoltageToleranceV") == null ? 0.10 : decimal(properties.get("maxiems.boostVoltageToleranceV")),
+				properties.get(NOMINAL_CELL_VOLTAGE) == null ? null : decimal(properties.get(NOMINAL_CELL_VOLTAGE)),
+				properties.get(RATED_VOLTAGE) == null ? null : integer(properties.get(RATED_VOLTAGE)));
 	}
 
 	private static String string(Object value) { return string(value, ""); }

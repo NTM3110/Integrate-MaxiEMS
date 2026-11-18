@@ -7,7 +7,9 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
+import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.Map;
 
 import org.junit.Test;
 
@@ -17,6 +19,7 @@ import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot.ModeQu
 import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot.Alarm;
 import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot.AlarmEvaluation;
 import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot.OperatingMode;
+import io.openems.edge.bms.service.reference.model.ApprovedTestReference;
 
 public class BmsMonitoringPublisherTest {
 
@@ -109,6 +112,41 @@ public class BmsMonitoringPublisherTest {
 		assertFalse(removed.referenceAvailable());
 		assertEquals(replaced.publicationRevision() + 1, removed.publicationRevision());
 		assertSame(source, removed.calculationSnapshot());
+	}
+
+	@Test
+	public void floatModeUsesApprovedVoltageIndependentlyOfSelectedCapacityBaseline() {
+		var publisher = new BmsMonitoringPublisher();
+		long now = 1_000_000L;
+		var first = BmsMonitoringEvaluatorTest.snapshot(now, 260.0, -0.5, 1_800, 95.0);
+		var next = BmsMonitoringEvaluatorTest.snapshot(now + 61_000, 260.0, -0.5, 1_800, 95.0);
+		var olderCapacity = BmsMonitoringEvaluatorTest.baseline();
+		var context = ActiveCalibrationContext.none();
+		var policy = BmsMonitoringPolicy.defaults();
+		var direction = BmsCurrentDirectionMapping.POSITIVE;
+		var identity = new ApprovedTestReference.Identity(83, "SIX_MONTH_INSPECTION", Instant.EPOCH, 132L);
+		var latest = new ApprovedTestReference(identity, null, BigDecimal.valueOf(260), BigDecimal.valueOf(0.1),
+				null, null, null, null, Map.of());
+
+		publisher.evaluate("str1", first, null, context, policy, direction, now, true, latest, 246.0);
+		var selected = publisher.evaluate("str1", next, olderCapacity, context, policy, direction, now + 61_000,
+				true, latest, 246.0);
+		assertEquals(OperatingMode.FLOAT, selected.operatingMode().mode());
+		assertTrue(selected.activeAlarms().contains(Alarm.FLOAT_CHARGE_OVERCURRENT));
+		assertEquals(42, selected.reference().calibrationEventId());
+
+		var missing = new ApprovedTestReference(identity, null, null, null, null, null, null, null, Map.of());
+		var fallback = publisher.evaluate("str1", next, olderCapacity, context, policy, direction, now + 61_001,
+				true, missing, 260.0);
+		assertEquals(OperatingMode.FLOAT, fallback.operatingMode().mode());
+		assertEquals(AlarmEvaluation.INVALID, fallback.alarmEvaluations().get(Alarm.FLOAT_CHARGE_OVERCURRENT));
+
+		var newReference = new ApprovedTestReference(identity, null, BigDecimal.valueOf(250), BigDecimal.valueOf(0.1),
+				null, null, null, null, Map.of());
+		var reset = publisher.evaluate("str1", next, olderCapacity, context, policy, direction, now + 61_002,
+				true, newReference, 260.0);
+		assertEquals(ModeQuality.CANDIDATE, reset.operatingMode().quality());
+		assertEquals(OperatingMode.UNKNOWN, reset.operatingMode().mode());
 	}
 
 	@Test

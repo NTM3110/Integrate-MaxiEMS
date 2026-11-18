@@ -117,7 +117,9 @@ public final class Section14Store {
 		}
 	}
 	public static CanonicalMeasurement project(UUID id,BmsMonitoringSnapshot f,int configured,List<Reason> reasons,boolean eligible,boolean includeCells,int freshnessSeconds,Instant now) {
-		boolean periodic=reasons.stream().anyMatch(r->r.code()==Code.PERIODIC_30M || r.code()==Code.CURRENT_ABOVE_0_1C || r.code()==Code.VOLTAGE_OUTSIDE_FLOAT_BAND);
+		boolean periodic = reasons.stream().anyMatch(r -> r.code() == Code.PERIODIC_30M
+				|| r.code() == Code.CURRENT_ABOVE_0_1C || r.code() == Code.VOLTAGE_OUTSIDE_FLOAT_BAND
+				|| r.code() == Code.FLOAT_VOLTAGE_ALARM);
 		boolean voltage=periodic||reasons.stream().anyMatch(r->r.code()==Code.VOLTAGE_OUTSIDE_FLOAT_BAND);
 		boolean discharge=reasons.stream().anyMatch(r->r.code()==Code.DISCHARGE_10AH||r.code()==Code.DISCHARGE_TEST_RESULT);
 		var v=f.string();

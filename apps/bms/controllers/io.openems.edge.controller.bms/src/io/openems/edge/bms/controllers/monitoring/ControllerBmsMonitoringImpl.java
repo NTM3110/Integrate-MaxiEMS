@@ -18,6 +18,7 @@ import io.openems.common.exceptions.OpenemsError.OpenemsNamedException;
 import io.openems.edge.bms.service.calculation.contracts.BmsStringCalculator;
 import io.openems.edge.bms.service.monitoring.model.ActiveCalibrationContext;
 import io.openems.edge.bms.service.monitoring.contracts.ActiveCalibrationContextProvider;
+import io.openems.edge.bms.service.monitoring.contracts.AlarmPolicyService;
 import io.openems.edge.bms.service.monitoring.model.BmsCurrentDirectionMapping;
 import io.openems.edge.bms.service.monitoring.contracts.BmsMonitoringSnapshotProvider;
 import io.openems.edge.bms.service.calculation.model.BmsCalculationSnapshot;
@@ -84,7 +85,7 @@ public class ControllerBmsMonitoringImpl extends AbstractOpenemsComponent
 	private volatile BmsMonitoringSnapshot latestFrame;
 	private final BmsMonitoringPublisher publisher = new BmsMonitoringPublisher();
     @Reference(cardinality = ReferenceCardinality.OPTIONAL, policy = ReferencePolicy.DYNAMIC)
-    private volatile io.openems.edge.bms.service.monitoring.contracts.AlarmPolicyService alarmPolicies;
+    private volatile AlarmPolicyService alarmPolicies;
 	private volatile Config config;
 
 	public ControllerBmsMonitoringImpl() {
@@ -126,14 +127,15 @@ public class ControllerBmsMonitoringImpl extends AbstractOpenemsComponent
 		var activeContext = contextProvider == null ? ActiveCalibrationContext.none()
 				: contextProvider.activeContext(this.config.stringKey());
 		var policy = this.policy();
-        var alarmPolicies = this.alarmPolicies;
-        if (alarmPolicies != null) {
-            var cached=alarmPolicies.cachedConfiguration(this.config.stringKey());
-            policy = policy.with(cached.policy(),cached.ratedCapacityAh());
-        }
+		var alarmPolicies = this.alarmPolicies;
+		var cached = alarmPolicies == null ? null : alarmPolicies.cachedConfiguration(this.config.stringKey());
+		if (cached != null) {
+			policy = policy.with(cached.policy(), cached.ratedCapacityAh());
+		}
 		var direction = BmsCurrentDirectionMapping.parse(this.config.dischargeCurrentDirection());
 		var frame = this.publisher.evaluate(this.config.stringKey(), snapshot, baseline, activeContext,
-				policy, direction, nowMillis);
+				policy, direction, nowMillis, cached != null && cached.usesApprovedTestReference(),
+				cached == null ? null : cached.testReference(), cached == null ? Double.NaN : cached.configuredFloatVoltageV());
 		if (frame == null) {
 			this.clearPublishedFrame();
 			return;

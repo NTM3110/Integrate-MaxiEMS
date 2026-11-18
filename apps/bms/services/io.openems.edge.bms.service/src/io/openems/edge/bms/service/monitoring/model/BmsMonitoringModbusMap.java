@@ -7,6 +7,8 @@ import java.util.function.Function;
 
 import io.openems.edge.bms.service.alarms.implement.AlarmConditionResolver;
 import io.openems.edge.bms.service.alarms.implement.AlarmLifecycleStateMachine.Observation;
+import io.openems.edge.bms.service.calculation.model.BmsCalculationSnapshot.CellQuality;
+import io.openems.edge.bms.service.calculation.model.BmsCalculationSnapshot.CurrentQuality;
 import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot.Alarm;
 import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot.CellMeasurementQuality;
 import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot.AlarmEvaluation;
@@ -35,6 +37,8 @@ public final class BmsMonitoringModbusMap {
 
 	public static final int UNAVAILABLE_WORD = 0xffff;
 	public static final int UNAVAILABLE_S32 = 0x8000_0000;
+	private static final int HIGH_CURRENT_SI_MASK = 1 << 2;
+	private static final int COLLECTOR_FAULT_SI_MASK = 1 << 4;
 
 	/** Register representation used by the stable monitoring contract. */
 	public enum RegisterValueType {
@@ -236,8 +240,24 @@ public final class BmsMonitoringModbusMap {
 				validity |= bit.mask();
 				if ((frame.alarmMask() & bit.alarm().mask()) != 0) state |= bit.mask();
 			}
+			var current = frame.string().batteryCurrentA();
+			var limit = frame.thresholds() == null ? null : frame.thresholds().chargeOvercurrentA();
+			if (frame.currentQuality() == CurrentQuality.FRESH && frame.currentMeasuredAt() != null
+					&& current != null && Double.isFinite(current) && limit != null && Double.isFinite(limit)
+					&& limit > 0) {
+				validity |= HIGH_CURRENT_SI_MASK;
+				if (Math.abs(current) > limit) {
+					state |= HIGH_CURRENT_SI_MASK;
+				}
+			}
 		}
-		// High-current direction/threshold and collector diagnostics have no agreed source.
+		var collectorFault = collectorFault(frame);
+		if (collectorFault != null) {
+			validity |= COLLECTOR_FAULT_SI_MASK;
+			if (collectorFault) {
+				state |= COLLECTOR_FAULT_SI_MASK;
+			}
+		}
 		target.put(STRING_SI_STATE_ADDRESS, state);
 		target.put(STRING_SI_VALIDITY_ADDRESS, validity);
 		target.put(CONFIGURED_CELL_COUNT_ADDRESS, configuredCells);
@@ -252,6 +272,24 @@ public final class BmsMonitoringModbusMap {
 			putS32(target, address + 4, fresh ? cell.temperatureC() : null, 10);
 			target.put(address + 6, fresh ? cellSignalMask(frame, i) : 0);
 		}
+	}
+
+	private static Boolean collectorFault(BmsMonitoringSnapshot frame) {
+		if (frame == null || frame.stale() || frame.calculationSnapshot() == null) {
+			return null;
+		}
+		var snapshot = frame.calculationSnapshot();
+		var cells = snapshot.cells().values();
+		if (snapshot.currentQuality() == CurrentQuality.COMMUNICATION_FAILED
+				&& snapshot.configuredCellCount() > 0 && cells.size() == snapshot.configuredCellCount()
+				&& cells.stream().allMatch(cell -> "MODBUS_COMMUNICATION_FAILED".equals(cell.availabilityWarning()))) {
+			return true;
+		}
+		if (snapshot.currentQuality() == CurrentQuality.FRESH
+				|| cells.stream().anyMatch(cell -> cell.quality() == CellQuality.FRESH)) {
+			return false;
+		}
+		return null;
 	}
 
 	private static int cellSignalMask(BmsMonitoringSnapshot frame, int cellIndex) {

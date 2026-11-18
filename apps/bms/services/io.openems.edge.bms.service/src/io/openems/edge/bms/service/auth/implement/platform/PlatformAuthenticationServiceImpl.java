@@ -11,6 +11,7 @@ import java.net.HttpURLConnection;
 import java.net.URI;
 import java.security.MessageDigest;
 import java.sql.Connection;
+import java.sql.ResultSet;
 import java.sql.Timestamp;
 import java.security.SecureRandom;
 import java.sql.SQLException;
@@ -78,10 +79,10 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 		}
 		try (var connection = this.database.getConnection();
 				var statement = connection.prepareStatement(isR3(connection) ? """
-						SELECT id,username,display_name,password_hash,salt,enabled
+						SELECT id,username,display_name,password_hash,salt,enabled,password_change_required
 						FROM bms.account WHERE username=? AND algorithm='PBKDF2_SHA256_600000' FOR SHARE
 						""" : """
-						SELECT id,username,display_name,password_hash,salt,enabled
+						SELECT id,username,display_name,password_hash,salt,enabled,false AS password_change_required
 						FROM bms.auth_user WHERE username=? FOR SHARE
 						""")) {
 			connection.setAutoCommit(false);
@@ -98,8 +99,7 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 					return Optional.empty();
 				}
 
-				var principal = new AuthenticatedPrincipal(result.getObject("id", UUID.class), result.getString("username"),
-						result.getString("display_name"), this.roles(connection, result.getObject("id", UUID.class)));
+				var principal = this.principal(connection, result);
 				var token = newToken();
 				var expiresAt = NON_EXPIRING_STORAGE_DATE;
 				this.createSession(connection, principal.id(), token, expiresAt);
@@ -122,6 +122,15 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 
 	@Override
 	public Optional<AuthenticatedPrincipal> authenticateToken(String token) {
+		return this.authenticateToken(token, false);
+	}
+
+	@Override
+	public Optional<AuthenticatedPrincipal> authenticatePasswordChangeToken(String token) {
+		return this.authenticateToken(token, true);
+	}
+
+	private Optional<AuthenticatedPrincipal> authenticateToken(String token, boolean allowPendingPasswordChange) {
 		if (!this.database.isAvailable() || token == null || token.isBlank()) {
 			return Optional.empty();
 		}
@@ -133,18 +142,22 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 					FROM bms.account u WHERE u.id=s.account_id AND s.token_hash=?
 					    AND s.revoked_at IS NULL AND u.enabled AND s.credential_epoch=u.credential_epoch
 					    AND (s.expires_at IS NULL OR s.expires_at>now())
-					RETURNING u.id, u.username, u.display_name
+					    AND (? OR NOT u.password_change_required)
+					RETURNING u.id, u.username, u.display_name, u.password_change_required
 					""" : """
-					SELECT u.id, u.username, u.display_name FROM bms.auth_session s
+					SELECT u.id, u.username, u.display_name, false AS password_change_required
+					FROM bms.auth_session s
 					JOIN bms.auth_user u ON u.id = s.user_id
 					WHERE s.token_hash = ? AND s.revoked_at IS NULL AND u.enabled = TRUE
 					""")) {
 				statement.setBytes(1, tokenHash);
+				if (r3) {
+					statement.setBoolean(2, allowPendingPasswordChange);
+				}
 				try (var result = statement.executeQuery()) {
 					if (!result.next()) {
 						return Optional.empty();
 					}
-					var id = result.getObject("id", UUID.class);
 					if (!r3) {
 						try (var update = connection.prepareStatement(
 								"UPDATE bms.auth_session SET last_used_at = now() WHERE token_hash = ?")) {
@@ -152,8 +165,7 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 							update.executeUpdate();
 						}
 					}
-					return Optional.of(new AuthenticatedPrincipal(id, result.getString("username"),
-							result.getString("display_name"), this.roles(connection, id)));
+					return Optional.of(this.principal(connection, result));
 				}
 			}
 		} catch (SQLException e) {
@@ -162,6 +174,13 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 		} finally {
 			Arrays.fill(tokenHash, (byte) 0);
 		}
+	}
+
+	private AuthenticatedPrincipal principal(Connection connection, ResultSet row) throws SQLException {
+		var id = row.getObject("id", UUID.class);
+		var passwordChangeRequired = row.getBoolean("password_change_required");
+		return new AuthenticatedPrincipal(id, row.getString("username"), row.getString("display_name"),
+				passwordChangeRequired ? Set.of() : this.roles(connection, id), passwordChangeRequired);
 	}
 
 	@Override
@@ -211,7 +230,7 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 						var id = row.getObject("id", UUID.class);
 						var name = row.getString("display_name");
 						var epoch = row.getLong("credential_epoch");
-						var revoked = replaceR3Credential(connection, id, password);
+						var revoked = replaceR3Credential(connection, id, password, true);
 						recordRecovery(connection, consoleAdministrator, id, name, epoch, revoked);
 						connection.commit();
 					}
@@ -225,16 +244,19 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 		}
 	}
 
-	private static int replaceR3Credential(Connection connection, UUID id, char[] password) throws SQLException {
+	private static int replaceR3Credential(Connection connection, UUID id, char[] password,
+			boolean passwordChangeRequired) throws SQLException {
 		var salt = newSalt();
 		var credential = hash(password, salt);
 		try (var update = connection.prepareStatement("""
 				UPDATE bms.account SET password_hash=?,salt=?,algorithm='PBKDF2_SHA256_600000',
-				    credential_epoch=credential_epoch+1,row_epoch=row_epoch+1,changed_at=now() WHERE id=?
+				    password_change_required=?, credential_epoch=credential_epoch+1,row_epoch=row_epoch+1,changed_at=now()
+				WHERE id=?
 				""")) {
 			update.setBytes(1, credential);
 			update.setBytes(2, salt);
-			update.setObject(3, id);
+			update.setBoolean(3, passwordChangeRequired);
+			update.setObject(4, id);
 			update.executeUpdate();
 		} finally {
 			Arrays.fill(credential, (byte) 0);
@@ -305,19 +327,22 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 	private boolean changePassword(Connection connection, AuthenticatedPrincipal principal, char[] oldPassword,
 			char[] newPassword, boolean r3) throws SQLException {
 		try (var select = connection.prepareStatement(r3 ? """
-				SELECT password_hash,salt,username,display_name,bms_role,credential_epoch FROM bms.account
+				SELECT password_hash,salt,username,display_name,bms_role,credential_epoch,password_change_required
+				FROM bms.account
 				WHERE id=? AND enabled AND algorithm='PBKDF2_SHA256_600000' FOR UPDATE
 				""" : """
 				SELECT password_hash,salt FROM bms.auth_user WHERE id=? AND enabled FOR UPDATE
 				""")) {
 			select.setObject(1, principal.id());
 			try (var row = select.executeQuery()) {
-				if (!row.next() || !matchesPassword(oldPassword, row.getBytes("salt"), row.getBytes("password_hash"))) {
+				if (!row.next() || !matchesPassword(oldPassword, row.getBytes("salt"), row.getBytes("password_hash"))
+						|| (r3 && row.getBoolean("password_change_required") && (Arrays.equals(oldPassword, newPassword)
+							|| CharBuffer.wrap(newPassword).chars().allMatch(Character::isWhitespace)))) {
 					this.audit(connection, principal.id(), "PASSWORD_CHANGE_FAILED", null);
 					return false;
 				}
 				if (r3) {
-					var revoked = replaceR3Credential(connection, principal.id(), newPassword);
+					var revoked = replaceR3Credential(connection, principal.id(), newPassword, false);
 					var account = new Account(principal.id(), row.getString("username"), row.getString("display_name"),
 							true, Set.of(PlatformRole.valueOf(row.getString("bms_role"))));
 					var epoch = row.getLong("credential_epoch");

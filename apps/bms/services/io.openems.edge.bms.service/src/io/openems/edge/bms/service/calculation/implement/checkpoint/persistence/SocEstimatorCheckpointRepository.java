@@ -21,6 +21,9 @@ public final class SocEstimatorCheckpointRepository {
 	}
 
 	public Map<String, SocEstimatorCheckpoint> loadAll() throws SQLException {
+		if (this.database.usesR3Schema()) {
+			return new R3SocEstimatorCheckpointRepository(this.database).loadAll();
+		}
 		var values = new LinkedHashMap<String, SocEstimatorCheckpoint>();
 		try (var connection = this.database.getConnection()) {
 			connection.setAutoCommit(false);
@@ -62,6 +65,9 @@ public final class SocEstimatorCheckpointRepository {
 	}
 
 	public boolean save(SocEstimatorCheckpoint value) throws SQLException {
+		if (this.database.usesR3Schema()) {
+			return new R3SocEstimatorCheckpointRepository(this.database).save(value);
+		}
 		try (var connection = this.database.getConnection()) {
 			connection.setAutoCommit(false);
 			try {
@@ -126,6 +132,10 @@ public final class SocEstimatorCheckpointRepository {
 	}
 
 	public void delete(String stringKey) throws SQLException {
+		if (this.database.usesR3Schema()) {
+			new R3SocEstimatorCheckpointRepository(this.database).delete(stringKey);
+			return;
+		}
 		try (var connection = this.database.getConnection();
 				var statement = connection.prepareStatement("DELETE FROM bms.soc_estimator_checkpoint WHERE string_key=?")) {
 			statement.setString(1, stringKey); statement.executeUpdate();

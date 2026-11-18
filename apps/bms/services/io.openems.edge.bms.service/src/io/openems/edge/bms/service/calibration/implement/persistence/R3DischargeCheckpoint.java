@@ -1,15 +1,18 @@
 package io.openems.edge.bms.service.calibration.implement.persistence;
 
+import java.math.BigDecimal;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.UUID;
 
 import io.openems.edge.bms.service.calibration.implement.monitors.DischargeStageMonitor.*;
 import io.openems.edge.bms.service.calibration.model.CalibrationEventModels.SampleWrite;
+import io.openems.edge.bms.service.calibration.model.CalibrationStageEvaluation.MilestoneType;
 import io.openems.edge.bms.service.calibration.model.CalibrationStageEvaluation.PersistenceReason;
 import io.openems.edge.bms.service.calibration.model.CalibrationEventModels.WorkerEvent;
 import io.openems.edge.bms.service.measurement.implement.persistence.MeasurementSampleStore;
@@ -182,15 +185,23 @@ final class R3DischargeCheckpoint {
 			}
 		}
 		int ordinal = 1;
+		var typedReasons = new HashSet<String>();
 		for (var milestone : write.evaluation().milestones()) {
-			var code = milestone.type().name().equals("DOD_PERCENT") ? "DOD_MILESTONE_5_PERCENT" : milestone.type().name();
+			boolean nominalPercentage = milestone.type() == MilestoneType.DOD_PERCENT;
+			var code = nominalPercentage ? PersistenceReason.DOD_MILESTONE_5_PERCENT.name() : milestone.type().name();
+			var type = nominalPercentage ? MilestoneType.DISCHARGED_AH : milestone.type();
+			var value = BigDecimal.valueOf(milestone.value());
+			if (nominalPercentage) {
+				value = value.multiply(BigDecimal.valueOf(event.configuration().ratedCapacityAh())).movePointLeft(2);
+			}
 			execute(c, """
 					INSERT INTO bms.measurement_reason (use_id,ordinal,reason_code,milestone_type,milestone_value)
 					VALUES (?,?,?,?,?)
-					""", use, ordinal++, code, milestone.type().name(), milestone.value());
+					""", use, ordinal++, code, type.name(), value);
+			typedReasons.add(code);
 		}
 		for (var reason : reasons) {
-			if (reason.name().equals("DOD_MILESTONE_5_PERCENT") && !write.evaluation().milestones().isEmpty()) continue;
+			if (typedReasons.contains(reason.name())) continue;
 			execute(c, "INSERT INTO bms.measurement_reason (use_id,ordinal,reason_code) VALUES (?,?,?)",
 					use, ordinal++, reason.name());
 		}

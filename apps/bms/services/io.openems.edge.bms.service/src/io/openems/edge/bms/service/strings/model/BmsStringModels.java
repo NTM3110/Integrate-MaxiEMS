@@ -1,5 +1,6 @@
 package io.openems.edge.bms.service.strings.model;
 
+import java.math.BigDecimal;
 import java.util.List;
 
 import io.openems.edge.bms.service.discharge.model.DischargeCurrentDirection;
@@ -17,7 +18,20 @@ public final class BmsStringModels {
 			double ratedCapacity, double cutoffVoltage, double floatVoltage, double boostVoltage, double rNew,
 			double highResistanceThreshold, double highTemperatureThreshold, double lowVoltageThreshold,
 			double highVoltageThreshold, String bridgeId, int startTaUnitId, SocCheckpointPolicy socCheckpointPolicy,
-			DischargeCurrentDirection dischargeCurrentDirection, double floatVoltageToleranceV, double boostVoltageToleranceV) {
+			DischargeCurrentDirection dischargeCurrentDirection, double floatVoltageToleranceV, double boostVoltageToleranceV,
+			Double nominalCellVoltageV, Integer ratedVoltageV) {
+		public Definition(int stringIndex, String stringName, int cellQty, String cellBrand, String cellModel,
+				double ratedCapacity, double cutoffVoltage, double floatVoltage, double boostVoltage, double rNew,
+				double highResistanceThreshold, double highTemperatureThreshold, double lowVoltageThreshold,
+				double highVoltageThreshold, String bridgeId, int startTaUnitId, SocCheckpointPolicy socCheckpointPolicy,
+				DischargeCurrentDirection dischargeCurrentDirection, double floatVoltageToleranceV,
+				double boostVoltageToleranceV) {
+			this(stringIndex, stringName, cellQty, cellBrand, cellModel, ratedCapacity, cutoffVoltage, floatVoltage,
+					boostVoltage, rNew, highResistanceThreshold, highTemperatureThreshold, lowVoltageThreshold,
+					highVoltageThreshold, bridgeId, startTaUnitId, socCheckpointPolicy, dischargeCurrentDirection,
+					floatVoltageToleranceV, boostVoltageToleranceV, null, null);
+		}
+
 		public Definition(int stringIndex, String stringName, int cellQty, String cellBrand, String cellModel,
 				double ratedCapacity, double cutoffVoltage, double floatVoltage, double boostVoltage, double rNew,
 				double highResistanceThreshold, double highTemperatureThreshold, double lowVoltageThreshold,
@@ -50,11 +64,33 @@ public final class BmsStringModels {
 		public Definition withCurrentDirection(DischargeCurrentDirection direction) {
 			return new Definition(stringIndex, stringName, cellQty, cellBrand, cellModel, ratedCapacity,
 					cutoffVoltage, floatVoltage, boostVoltage, rNew, highResistanceThreshold, highTemperatureThreshold,
-					lowVoltageThreshold, highVoltageThreshold, bridgeId, startTaUnitId, socCheckpointPolicy, direction, floatVoltageToleranceV, boostVoltageToleranceV);
+					lowVoltageThreshold, highVoltageThreshold, bridgeId, startTaUnitId, socCheckpointPolicy, direction,
+					floatVoltageToleranceV, boostVoltageToleranceV, nominalCellVoltageV, ratedVoltageV);
+		}
+
+		public Definition withNominalVoltages(Double cellVoltage, Integer stringVoltage) {
+			return new Definition(stringIndex, stringName, cellQty, cellBrand, cellModel, ratedCapacity,
+					cutoffVoltage, floatVoltage, boostVoltage, rNew, highResistanceThreshold, highTemperatureThreshold,
+					lowVoltageThreshold, highVoltageThreshold, bridgeId, startTaUnitId, socCheckpointPolicy,
+					dischargeCurrentDirection, floatVoltageToleranceV, boostVoltageToleranceV, cellVoltage, stringVoltage);
+		}
+
+		public BigDecimal chargeCurrentLimitA() {
+			return Double.isFinite(this.ratedCapacity) && this.ratedCapacity > 0
+					? BigDecimal.valueOf(this.ratedCapacity).movePointLeft(1) : null;
 		}
 
 		public Definition {
 			socCheckpointPolicy = socCheckpointPolicy == null ? SocCheckpointPolicy.DISABLED : socCheckpointPolicy;
+			if ((nominalCellVoltageV == null) != (ratedVoltageV == null)) {
+				throw new IllegalArgumentException("Select both nominalCellVoltageV and ratedVoltageV");
+			}
+			if (nominalCellVoltageV != null && nominalCellVoltageV != 1.2 && nominalCellVoltageV != 2) {
+				throw new IllegalArgumentException("nominalCellVoltageV must be 1.2 or 2 V");
+			}
+			if (ratedVoltageV != null && ratedVoltageV != 110 && ratedVoltageV != 220) {
+				throw new IllegalArgumentException("ratedVoltageV must be 110 or 220 V");
+			}
 		}
 
 		public String id() { return "str" + this.stringIndex; }

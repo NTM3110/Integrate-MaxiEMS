@@ -29,7 +29,7 @@ import jakarta.servlet.http.HttpServletResponse;
 public class AdministratorRecoveryPostgresTest {
 
 	@Test
-	public void localConsoleAdministratorCanRecoverAccessAndRevokesOnlyTheTargetSessions() throws Exception {
+	public void localConsoleAdministratorRequiresTargetToRotateTemporaryPassword() throws Exception {
 		var source = disposableR3Database();
 		var auth = authentication(source);
 		var console = new AdministratorRecoveryServlet(auth);
@@ -56,7 +56,15 @@ public class AdministratorRecoveryPostgresTest {
 		assertTrue(auth.authenticateToken(viewer.token()).isPresent());
 		assertTrue(auth.authenticate("r3-test-admin", original.toCharArray()).isEmpty());
 		var newLogin = auth.authenticate("r3-test-admin", recovered.toCharArray()).orElseThrow();
-		assertEquals(admin.principal(), newLogin.principal());
+		assertEquals(admin.principal().id(), newLogin.principal().id());
+		assertTrue(newLogin.principal().passwordChangeRequired());
+		assertTrue(newLogin.principal().roles().isEmpty());
+		assertTrue(auth.authenticateToken(newLogin.token()).isEmpty());
+		var restarted = authentication(source);
+		assertEquals(newLogin.principal(), restarted.authenticatePasswordChangeToken(newLogin.token()).orElseThrow());
+		var secondLogin = restarted.authenticate("r3-test-admin", recovered.toCharArray()).orElseThrow();
+		assertTrue(secondLogin.principal().passwordChangeRequired());
+		assertTrue(restarted.authenticateToken(secondLogin.token()).isEmpty());
 
 		try (var connection = source.getConnection(); var query = connection.prepareStatement("""
 				SELECT actor_kind,actor_name_at_action,actor_account_id,account_target_account_id,
@@ -76,10 +84,16 @@ public class AdministratorRecoveryPostgresTest {
 
 		var rotated = UUID.randomUUID().toString();
 		assertFalse(auth.changePassword(newLogin.principal(), original.toCharArray(), rotated.toCharArray()));
+		assertFalse(auth.changePassword(newLogin.principal(), recovered.toCharArray(), recovered.toCharArray()));
+		assertTrue(auth.authenticatePasswordChangeToken(newLogin.token()).orElseThrow().passwordChangeRequired());
 		assertTrue(auth.changePassword(newLogin.principal(), recovered.toCharArray(), rotated.toCharArray()));
-		assertTrue(auth.authenticateToken(newLogin.token()).isEmpty());
+		assertTrue(auth.authenticatePasswordChangeToken(newLogin.token()).isEmpty());
+		assertTrue(auth.authenticatePasswordChangeToken(secondLogin.token()).isEmpty());
+		assertTrue(auth.authenticateToken(viewer.token()).isPresent());
 		assertTrue(auth.authenticate("r3-test-admin", recovered.toCharArray()).isEmpty());
-		assertEquals(admin.principal(), auth.authenticate("r3-test-admin", rotated.toCharArray()).orElseThrow().principal());
+		var finalLogin = auth.authenticate("r3-test-admin", rotated.toCharArray()).orElseThrow();
+		assertEquals(admin.principal(), finalLogin.principal());
+		assertEquals(admin.principal(), auth.authenticateToken(finalLogin.token()).orElseThrow());
 	}
 
 	private static void submit(AdministratorRecoveryServlet console, String peer, String origin,

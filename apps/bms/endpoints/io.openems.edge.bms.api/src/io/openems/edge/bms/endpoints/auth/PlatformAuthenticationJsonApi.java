@@ -78,7 +78,7 @@ public class PlatformAuthenticationJsonApi implements JsonApi {
 			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), loginJson(login.get()));
 		});
 		builder.handleRequest(AUTHENTICATE_TOKEN, call -> {
-			var principal = this.authentication.authenticateToken(required(call.getRequest().getParams(), "token"));
+			var principal = this.authentication.authenticatePasswordChangeToken(required(call.getRequest().getParams(), "token"));
 			if (principal.isEmpty()) throw new SecurityException("Session is invalid or expired");
 			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), principalJson(principal.get()));
 		});
@@ -88,8 +88,10 @@ public class PlatformAuthenticationJsonApi implements JsonApi {
 		});
 		builder.handleRequest(CHANGE_PASSWORD, call -> {
 			var params = call.getRequest().getParams();
-			var principal = this.authentication.authenticateToken(required(params, "token"));
-			if (principal.isEmpty() || !this.authentication.changePassword(principal.get(), required(params, "oldPassword").toCharArray(), required(params, "newPassword").toCharArray())) {
+			var principal = this.authentication.authenticatePasswordChangeToken(required(params, "token"))
+					.orElseThrow(() -> new SecurityException("Session is invalid or expired"));
+			if (!this.authentication.changePassword(principal, required(params, "oldPassword").toCharArray(),
+					required(params, "newPassword").toCharArray())) {
 				throw new SecurityException("Password change was rejected");
 			}
 			return new GenericJsonrpcResponseSuccess(call.getRequest().getId());
@@ -150,6 +152,7 @@ public class PlatformAuthenticationJsonApi implements JsonApi {
 	private static JsonObject principalJson(AuthenticatedPrincipal principal) {
 		var json = new JsonObject(); json.addProperty("userId", principal.id().toString()); json.addProperty("username", principal.username());
 		json.addProperty("name", principal.name());
+		json.addProperty("passwordChangeRequired", principal.passwordChangeRequired());
 		var roles = new JsonArray(); principal.roles().forEach(role -> roles.add(role.name())); json.add("roles", roles); return json;
 	}
 }

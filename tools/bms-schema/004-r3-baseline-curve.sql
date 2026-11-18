@@ -1,6 +1,10 @@
 BEGIN;
 SELECT pg_advisory_xact_lock(7165463149021);
 
+-- R3 v7 uses Ah-valued reasons. Keep its curve reader installed during replay.
+DO $definition$
+BEGIN
+IF (SELECT installed_schema_version FROM bms.site WHERE id=1) < 7 THEN
 -- Called inside approval, or once for approved results saved before curve publication.
 CREATE OR REPLACE FUNCTION bms.publish_initial_baseline_curve(result_run bigint)
 RETURNS void LANGUAGE plpgsql AS $curve$
@@ -65,6 +69,10 @@ BEGIN
         result_integrity_status='VALID' WHERE id=result_run;
 END;
 $curve$;
+
+END IF;
+END;
+$definition$;
 
 DO $migration$
 DECLARE

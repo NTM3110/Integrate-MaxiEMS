@@ -166,7 +166,8 @@ def build(jar, ui, packages, architectures, output, revision, source_timestamp, 
         'helpers/maxiems-keyboard-controller': keyboard_controller,
         'helpers/wvkbd-mobintl': keyboard_binary,
     }
-    for directory, prefix in [(ui, 'ui'), (ROOT / 'payload/bootstrap', 'bootstrap'),
+    for directory, prefix in [(ui, 'ui'), (REPO / 'tools/bms-schema', 'database/bms-schema'),
+                              (ROOT / 'payload/bootstrap', 'bootstrap'),
                               (ROOT / 'payload/components', 'components'),
                               (ROOT / 'remote/etc', 'remote/etc'), (ROOT / 'remote/usr', 'remote/usr')]:
         files.update(tree(directory, prefix))

@@ -6,7 +6,14 @@ import java.util.UUID;
 
 /** Immutable typed restart state. Baseline selection is a business relationship. */
 public record SocEstimatorCheckpoint(int schemaVersion, String stringKey, int cellCount, UUID sourceGeneration,
-		long sourceSequence, long measurementTimestamp, BaselineSelection baseline, Map<Integer, CellState> cells) {
+		long sourceSequence, long measurementTimestamp, BaselineSelection baseline, Map<Integer, CellState> cells,
+		Long configVersionId) {
+
+	public SocEstimatorCheckpoint(int schemaVersion, String stringKey, int cellCount, UUID sourceGeneration,
+			long sourceSequence, long measurementTimestamp, BaselineSelection baseline, Map<Integer, CellState> cells) {
+		this(schemaVersion, stringKey, cellCount, sourceGeneration, sourceSequence, measurementTimestamp, baseline,
+				cells, null);
+	}
 
 	public static final int CURRENT_SCHEMA_VERSION = 2;
 
@@ -14,8 +21,12 @@ public record SocEstimatorCheckpoint(int schemaVersion, String stringKey, int ce
 		cells = cells == null ? Map.of() : Map.copyOf(cells);
 	}
 
-	/** Selection time also fences same-result republish and A -> B -> A. No hash or curve-version ID. */
-	public record BaselineSelection(long eventId, long processId, int attemptNumber, Instant selectedAt) {
+	/** Selection epoch identifies the R3 selection; legacy checkpoints carry the selection time. */
+	public record BaselineSelection(long eventId, long processId, int attemptNumber, Instant selectedAt, Long epoch) {
+		public BaselineSelection(long eventId, long processId, int attemptNumber, Instant selectedAt) {
+			this(eventId, processId, attemptNumber, selectedAt, null);
+		}
+
 		public BaselineSelection {
 			if (eventId <= 0 || processId <= 0 || attemptNumber < 0 || selectedAt == null)
 				throw new IllegalArgumentException("Incomplete active baseline selection");
@@ -23,7 +34,8 @@ public record SocEstimatorCheckpoint(int schemaVersion, String stringKey, int ce
 
 		/** RAM-only estimator reset key; never serialized into a database column. */
 		public String estimatorKey() {
-			return this.eventId + ":" + this.processId + ":" + this.attemptNumber + ":" + this.selectedAt;
+			var selection = this.eventId + ":" + this.processId + ":" + this.attemptNumber + ":" + this.selectedAt;
+			return this.epoch == null ? selection : selection + ":" + this.epoch;
 		}
 	}
 

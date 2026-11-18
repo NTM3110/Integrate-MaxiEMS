@@ -349,18 +349,22 @@ public class CalibrationActionPolicyTest {
 	}
 
 	@Test
-	public void completionRequiresEveryDetailedPrerequisiteEvidence() {
+	public void prerequisitesRequireSafetyEvidenceWithoutOpenCircuitVoltage() {
 		var properties = new JsonObject();
 		var evidence = new com.google.gson.JsonArray();
-		for (var type : List.of("BATTERY_CHARGER_CONNECTIONS_CHECKED", "LOAD_MCB_OPEN_CONFIRMED",
-				"SAFETY_VISUAL_INSPECTION_CONFIRMED")) evidence.add(type);
+		evidence.add("BATTERY_CHARGER_CONNECTIONS_CHECKED");
+		evidence.add("LOAD_MCB_OPEN_CONFIRMED");
 		properties.add("manualEvidenceTypes", evidence);
 		properties.addProperty("recommendation", "READY_TO_COMPLETE");
 		var actions = CalibrationActionPolicy.derive(detailWithProcesses(
 				stage(CalibrationStageType.PREREQUISITES, properties), List.of()));
 		assertFalse(find(actions, ActionCode.COMPLETE_STAGE).enabled());
 		assertTrue(find(actions, ActionCode.COMPLETE_STAGE).disabledReason()
-				.contains("OPEN_CIRCUIT_VOLTAGE_REVIEWED"));
+				.contains("SAFETY_VISUAL_INSPECTION_CONFIRMED"));
+		evidence.add("SAFETY_VISUAL_INSPECTION_CONFIRMED");
+		actions = CalibrationActionPolicy.derive(detailWithProcesses(
+				stage(CalibrationStageType.PREREQUISITES, properties), List.of()));
+		assertTrue(find(actions, ActionCode.COMPLETE_STAGE).enabled());
 	}
 
 	@Test

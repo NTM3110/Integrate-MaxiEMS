@@ -1,12 +1,15 @@
 package io.openems.edge.bms.service.strings.implement.persistence.repository;
 
+import java.math.BigDecimal;
 import java.sql.Connection;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
+import io.openems.edge.bms.service.calculation.implement.checkpoint.persistence.R3SocEstimatorCheckpointRepository;
 import io.openems.edge.bms.service.monitoring.model.AlarmPolicy;
 import io.openems.edge.bms.service.persistence.implement.BmsDatabase;
 import io.openems.edge.bms.service.strings.contracts.StringRepository;
@@ -20,7 +23,7 @@ public final class R3StringRepository implements StringRepository {
 			SELECT s.id, s.string_key, v.string_index, v.display_name, v.cell_count, v.brand, v.model,
 			    v.capacity_ah, v.cutoff_voltage, v.float_voltage, v.boost_voltage, v.rated_resistance_uohm,
 			    v.bridge_id, v.start_ta_unit_id, v.soc_checkpoint_policy, v.float_voltage_tolerance_v,
-			    v.boost_voltage_tolerance_v
+			    v.boost_voltage_tolerance_v, v.nominal_cell_voltage_v, v.rated_voltage_v
 			FROM bms.battery_string s JOIN bms.battery_string_config_version v
 			    ON (v.string_id, v.id) = (s.id, s.current_config_version_id)
 			WHERE s.config_present
@@ -33,13 +36,18 @@ public final class R3StringRepository implements StringRepository {
 	}
 
 	@Override
+	public boolean requiresNominalVoltages() {
+		return true;
+	}
+
+	@Override
 	public List<Definition> list() throws SQLException {
 		try (var connection = this.database.getConnection();
 				var query = connection.prepareStatement(CURRENT + " ORDER BY v.string_index");
 				var rows = query.executeQuery()) {
 			var result = new ArrayList<Definition>();
 			while (rows.next()) {
-				result.add(PostgresStringRepository.map(rows));
+				result.add(map(rows));
 			}
 			return result;
 		}
@@ -51,7 +59,7 @@ public final class R3StringRepository implements StringRepository {
 				var query = connection.prepareStatement(CURRENT + " AND v.string_index = ?")) {
 			query.setInt(1, index);
 			try (var rows = query.executeQuery()) {
-				return rows.next() ? Optional.of(PostgresStringRepository.map(rows)) : Optional.empty();
+				return rows.next() ? Optional.of(map(rows)) : Optional.empty();
 			}
 		}
 	}
@@ -90,7 +98,7 @@ public final class R3StringRepository implements StringRepository {
 						source.cellBrand(), source.cellModel(), source.ratedCapacity(), source.cutoffVoltage(),
 						source.floatVoltage(), source.boostVoltage(), source.rNew(), 0, 0, 0, 0, source.bridgeId(),
 						source.startTaUnitId(), source.socCheckpointPolicy(), source.floatVoltageToleranceV(),
-						source.boostVoltageToleranceV());
+						source.boostVoltageToleranceV(), source.nominalCellVoltageV(), source.ratedVoltageV());
 				if (previous != null && previous.present() && actor == null && expectedVersion == null
 						&& expected.equals(readCurrent(connection, id))) {
 					connection.commit();
@@ -107,6 +115,9 @@ public final class R3StringRepository implements StringRepository {
 					update.executeUpdate();
 				}
 				recordChange(connection, action, id, source.id(), previous, version, true);
+				if (previous != null) {
+					R3SocEstimatorCheckpointRepository.clearLocked(connection, id);
+				}
 				var saved = readCurrent(connection, id);
 				connection.commit();
 				return saved;
@@ -138,6 +149,7 @@ public final class R3StringRepository implements StringRepository {
 						update.executeUpdate();
 					}
 					recordChange(connection, action, definition.id(), previous.key(), previous, previous.versionId(), false);
+					R3SocEstimatorCheckpointRepository.clearLocked(connection, definition.id());
 				}
 				connection.commit();
 			} catch (SQLException | RuntimeException e) {
@@ -147,6 +159,12 @@ public final class R3StringRepository implements StringRepository {
 		}
 	}
 
+	private static Definition map(ResultSet rows) throws SQLException {
+		var cellVoltage = rows.getBigDecimal("nominal_cell_voltage_v");
+		return PostgresStringRepository.map(rows, cellVoltage == null ? null : cellVoltage.doubleValue(),
+				rows.getObject("rated_voltage_v", Integer.class));
+	}
+
 	private static Definition readCurrent(Connection connection, UUID id) throws SQLException {
 		try (var query = connection.prepareStatement(CURRENT + " AND s.id = ?")) {
 			query.setObject(1, id);
@@ -154,7 +172,7 @@ public final class R3StringRepository implements StringRepository {
 				if (!rows.next()) {
 					throw new SQLException("Saved string configuration is missing");
 				}
-				return PostgresStringRepository.map(rows);
+				return map(rows);
 			}
 		}
 	}
@@ -250,8 +268,8 @@ public final class R3StringRepository implements StringRepository {
 				INSERT INTO bms.battery_string_config_version (string_id, version_number, created_at, action_id,
 				    source_config_epoch, display_name, cell_count, brand, model, capacity_ah, string_index, bridge_id, start_ta_unit_id,
 				    soc_checkpoint_policy, cutoff_voltage, float_voltage, boost_voltage, float_voltage_tolerance_v,
-				    boost_voltage_tolerance_v, rated_resistance_uohm)
-				SELECT ?, ?, now(), ?, config_epoch+1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+				    boost_voltage_tolerance_v, rated_resistance_uohm, nominal_cell_voltage_v, rated_voltage_v)
+				SELECT ?, ?, now(), ?, config_epoch+1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 				FROM bms.battery_string WHERE id=? RETURNING id
 				""")) {
 			insert.setObject(1, id);
@@ -272,7 +290,10 @@ public final class R3StringRepository implements StringRepository {
 			insert.setDouble(16, source.floatVoltageToleranceV());
 			insert.setDouble(17, source.boostVoltageToleranceV());
 			insert.setDouble(18, source.rNew());
-			insert.setObject(19, id);
+			insert.setBigDecimal(19, source.nominalCellVoltageV() == null ? null
+					: BigDecimal.valueOf(source.nominalCellVoltageV()));
+			insert.setObject(20, source.ratedVoltageV());
+			insert.setObject(21, id);
 			try (var rows = insert.executeQuery()) {
 				rows.next();
 				return rows.getLong(1);

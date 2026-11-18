@@ -21,6 +21,7 @@ import org.slf4j.LoggerFactory;
 
 import com.ghgande.j2mod.modbus.slave.ModbusSlave;
 import com.ghgande.j2mod.modbus.slave.ModbusSlaveFactory;
+import com.ghgande.j2mod.modbus.slave.ModbusSlaveType;
 import com.ghgande.j2mod.modbus.Modbus;
 import com.ghgande.j2mod.modbus.util.SerialParameters;
 
@@ -109,15 +110,34 @@ public class ControllerBmsModbusTcpImpl extends AbstractOpenemsComponent
 			return;
 		}
 		try {
-			this.slave = config.transport() == Transport.SERIAL_RTU ? createSerialSlave(config)
-					: ModbusSlaveFactory.createTCPSlave(IpLiteral.parse(config.bindAddress()), config.port(), 10, false, 60);
+			this.slave = createSlave(config);
 			this.slave.addProcessImage(config.unitId(), this.processImage);
 			this.slave.open();
 			this.runtimeState = RuntimeState.ACTIVE;
 			LOG.info("BMS Modbus server active over {} with unit-ID {}", config.transport(), config.unitId());
 		} catch (Exception e) {
+			// The factory registers the slave before open binds the socket.
+			try {
+				this.closeSlave();
+			} catch (RuntimeException closeError) {
+				e.addSuppressed(closeError);
+			}
 			this.fail("Unable to start BMS Modbus server over " + config.transport() + ": " + e.getMessage(), e);
-			this.slave = null;
+		}
+	}
+
+	private static ModbusSlave createSlave(Config config) throws Exception {
+		synchronized (ModbusSlaveFactory.class) {
+			if (config.transport() == Transport.SERIAL_RTU) {
+				if (ModbusSlaveFactory.getSlave(ModbusSlaveType.SERIAL, config.portName()) != null) {
+					throw new IllegalStateException("Serial port already has a Modbus listener");
+				}
+				return createSerialSlave(config);
+			}
+			if (ModbusSlaveFactory.getSlave(ModbusSlaveType.TCP, config.port()) != null) {
+				throw new IllegalStateException("TCP port already has a Modbus listener");
+			}
+			return ModbusSlaveFactory.createTCPSlave(IpLiteral.parse(config.bindAddress()), config.port(), 10, false, 60);
 		}
 	}
 
@@ -140,14 +160,16 @@ public class ControllerBmsModbusTcpImpl extends AbstractOpenemsComponent
 		if (cause == null) LOG.error(message); else LOG.error(message, cause);
 	}
 
-	private boolean stop() {
-		if (this.slave == null) {
-			this.runtimeState = RuntimeState.DISABLED;
-			return true;
-		}
-		try {
+	private void closeSlave() {
+		if (this.slave != null) {
 			this.slave.close();
 			this.slave = null;
+		}
+	}
+
+	private boolean stop() {
+		try {
+			this.closeSlave();
 			this.runtimeState = RuntimeState.DISABLED;
 			return true;
 		} catch (Exception e) {

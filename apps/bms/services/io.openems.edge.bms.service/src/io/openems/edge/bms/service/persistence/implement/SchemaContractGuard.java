@@ -4,7 +4,7 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.List;
 
-/** Final migration checks run before the feature transaction can commit. */
+/** Schema checks for migrations and runtime readiness. */
 final class SchemaContractGuard {
 	private SchemaContractGuard() { }
 
@@ -27,10 +27,11 @@ final class SchemaContractGuard {
 				    to_regclass('bms.schema_version') IS NULL
 				FROM bms.site WHERE id=1
 				"""); var result = query.executeQuery()) {
-			if (!result.next() || result.getInt(1) != 6 || result.getInt(2) != 29 || !result.getBoolean(3)) {
-				throw new SQLException("Expected pre-provisioned BMS R3 schema version 6 with 29 tables", "55000");
+			if (!result.next() || result.getInt(1) != 12 || result.getInt(2) != 29 || !result.getBoolean(3)) {
+				throw new SQLException("Expected pre-provisioned BMS R3 schema version 12 with 29 tables", "55000");
 			}
 		}
+		assertTypedStorage(connection);
 	}
 
 	static void requireSupportedVersion(Connection connection) throws SQLException {

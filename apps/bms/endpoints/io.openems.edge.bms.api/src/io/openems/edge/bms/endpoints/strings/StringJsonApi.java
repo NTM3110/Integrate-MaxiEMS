@@ -147,7 +147,8 @@ public class StringJsonApi implements JsonApi {
 				io.openems.edge.bms.service.strings.model.SocCheckpointPolicy.parse(optional(params, "socCheckpointPolicy")),
 				params.has("dischargeCurrentDirection")
 						? io.openems.edge.bms.service.discharge.model.DischargeCurrentDirection.parse(required(params, "dischargeCurrentDirection")) : null,
-				voltageTolerance(params, "floatVoltageToleranceV"), voltageTolerance(params, "boostVoltageToleranceV"));
+				voltageTolerance(params, "floatVoltageToleranceV"), voltageTolerance(params, "boostVoltageToleranceV"),
+				optionalNominalCellVoltage(params), optionalRatedVoltage(params));
 	}
 
 	private static JsonObject detail(Detail value) {
@@ -181,6 +182,9 @@ public class StringJsonApi implements JsonApi {
 		json.addProperty("cellBrand", value.cellBrand());
 		json.addProperty("cellModel", value.cellModel());
 		json.addProperty("ratedCapacity", value.ratedCapacity());
+		add(json, "nominalCellVoltageV", value.nominalCellVoltageV());
+		add(json, "ratedVoltageV", value.ratedVoltageV());
+		add(json, "chargeCurrentLimitA", value.chargeCurrentLimitA());
 		json.addProperty("cutoffVoltage", value.cutoffVoltage());
 		json.addProperty("floatVoltage", value.floatVoltage());
 		json.addProperty("boostVoltage", value.boostVoltage());
@@ -316,6 +320,36 @@ public class StringJsonApi implements JsonApi {
 	private static int optionalInt(JsonObject params, String property, int fallback) {
 		return !params.has(property) || params.get(property).isJsonNull() ? fallback : params.get(property).getAsInt();
 	}
+	private static Double optionalNominalCellVoltage(JsonObject params) {
+		var field = params.get("nominalCellVoltageV");
+		if (field == null || field.isJsonNull()) return null;
+		try {
+			if (field.isJsonPrimitive() && field.getAsJsonPrimitive().isNumber()) {
+				var value = field.getAsBigDecimal();
+				if (value.compareTo(java.math.BigDecimal.valueOf(1.2)) == 0
+						|| value.compareTo(java.math.BigDecimal.valueOf(2)) == 0) {
+					return value.doubleValue();
+				}
+			}
+		} catch (NumberFormatException ignored) {
+			// A nominal voltage must be an exact numeric choice.
+		}
+		throw new IllegalArgumentException("nominalCellVoltageV must be 1.2 or 2 V");
+	}
+
+	private static Integer optionalRatedVoltage(JsonObject params) {
+		var field = params.get("ratedVoltageV");
+		if (field == null || field.isJsonNull()) return null;
+		try {
+			if (field.isJsonPrimitive() && field.getAsJsonPrimitive().isNumber()) {
+				return field.getAsBigDecimal().intValueExact();
+			}
+		} catch (ArithmeticException | NumberFormatException ignored) {
+			// Reject fractional and out-of-range values instead of truncating.
+		}
+		throw new IllegalArgumentException("ratedVoltageV must be 110 or 220 V");
+	}
+
 	private static double voltageTolerance(JsonObject params, String property) {
 		if (!params.has(property)) return 0.10;
 		if (params.get(property).isJsonNull()) throw new IllegalArgumentException(property + " must be a finite non-negative number");

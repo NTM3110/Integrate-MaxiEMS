@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Provision local BMS database; table DDL remains owned by the backend migrations."""
+"""Provision the local BMS database using the release's versioned R3 migrations."""
 import hashlib
 import hmac
 import json
@@ -21,6 +21,8 @@ AUTH_PID = 'io.openems.edge.bms.platform.auth.PlatformAuthenticationServiceImpl'
 PROFILE_MARKER = 'deployment-profile'
 LEGACY_BRIDGE_FACTORY = 'Bridge.Modbus.Serial'
 BMS_BRIDGE_FACTORY = 'Bridge.BmsModbus.Serial'
+SCHEMA = Path('/opt/maxiems/current/database/bms-schema')
+R3_VERSION = 12
 
 
 def sql(statement, database='postgres'):
@@ -221,7 +223,7 @@ def profile_migration_plan():
 
 def migrate_demo_to_real():
     profile, plan = profile_migration_plan()
-    paths = [*managed_serial_bridge_paths(), STATE / PROFILE_MARKER]
+    paths = [*managed_serial_bridge_paths(), config_path(DB_PID), STATE / PROFILE_MARKER]
     snapshots = {path: (path.read_bytes(), path.stat()) if path.exists() else None for path in paths}
     try:
         # Reuse normal managed database/auth setup; never rotate credentials or seed strings.
@@ -245,6 +247,48 @@ def migrate_demo_to_real():
             config_path(f'{BMS_BRIDGE_FACTORY}.maxiems-modbus{index}').with_suffix('.pending').unlink(missing_ok=True)
         raise
     print('Profile migration demo-to-real complete; managed bridge IDs, tuning and database preserved')
+
+
+def provision_r3_schema():
+    migrations = sorted(SCHEMA.glob('*.sql'))
+    if [path.name[:3] for path in migrations] != [f'{version:03}' for version in range(1, R3_VERSION + 1)]:
+        raise RuntimeError('Release is missing the complete R3 migration sequence')
+    if any(path.is_symlink() or not path.is_file() for path in migrations):
+        raise RuntimeError('Release R3 migrations must be regular files')
+    if sql("SELECT to_regnamespace('bms') IS NOT NULL", 'bms') == 't':
+        if sql("SELECT to_regclass('bms.schema_version') IS NOT NULL", 'bms') == 't':
+            raise RuntimeError('Legacy BMS database requires an explicit data migration before this R3 release')
+        if sql("""SELECT to_regclass('bms.site') IS NOT NULL
+                     AND to_regclass('bms.battery_string') IS NOT NULL
+                     AND to_regclass('bms.measurement_use') IS NOT NULL
+                     AND to_regtype('bms.finite_numeric') IS NOT NULL
+                     AND (SELECT count(*) FROM pg_tables WHERE schemaname='bms')=29""", 'bms') != 't':
+            raise RuntimeError('Existing database is not the supported 29-table R3 schema')
+        version = sql('SELECT installed_schema_version FROM bms.site WHERE id=1', 'bms')
+        if version and (not version.isdecimal() or not 1 <= int(version) <= R3_VERSION):
+            raise RuntimeError('Existing R3 database version is unsupported by this release')
+    scripts = []
+    for path in migrations:
+        script = path.read_text()
+        if len(re.findall(r'^BEGIN;\s*$', script, re.M)) != 1 or len(re.findall(r'^COMMIT;\s*$', script, re.M)) != 1:
+            raise RuntimeError('R3 migration must contain one outer transaction')
+        scripts.append(re.sub(r'^(?:BEGIN|COMMIT);\s*$', '', script, flags=re.M))
+    # Keep the entire release upgrade atomic. The versioned scripts retain their
+    # own advisory locks and idempotence checks inside this outer transaction.
+    sql('BEGIN;\nSET LOCAL ROLE maxiems_bms;\n' + '\n'.join(scripts) + '\nCOMMIT;', 'bms')
+
+
+def enable_r3_config():
+    path = config_path(DB_PID)
+    content = path.read_text()
+    configured = re.findall(r'^r3Schema=.*$', content, re.M)
+    if len(configured) > 1:
+        raise RuntimeError('Database configuration contains duplicate R3 schema settings')
+    if configured == ['r3Schema=B"true"']:
+        return
+    updated = re.sub(r'^r3Schema=.*$', 'r3Schema=B"true"', content, flags=re.M) if configured else (
+        content.rstrip('\n') + '\nr3Schema=B"true"\n')
+    atomic_replace(path, updated.encode(), path.stat())
 
 
 def setup(profile):
@@ -283,13 +327,16 @@ def setup(profile):
         sql('CREATE DATABASE bms OWNER maxiems_bms')
     if sql("SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname='bms'") != 'maxiems_bms':
         raise RuntimeError('Managed database owner changed')
+    provision_r3_schema()
     for pid, identifier in [('Core.AppManager', '_appManager'), ('Core.Cycle', '_cycle'),
                             ('Core.Meta', '_meta'), ('Core.PredictorManager', '_predictorManager'),
                             ('Core.Sum', '_sum')]:
         write_config(pid, {'id': identifier})
     write_config('Scheduler.AllAlphabetically.bms', {'id': 'scheduler0', 'enabled': True}, 'Scheduler.AllAlphabetically')
     write_config(DB_PID, {'pgHost': '127.0.0.1', 'pgPort': 5432, 'database': 'bms',
-                         'pgUser': 'maxiems_bms', 'pgPassword': password, 'connectionPoolSize': 5})
+                         'pgUser': 'maxiems_bms', 'pgPassword': password, 'connectionPoolSize': 5,
+                         'r3Schema': True})
+    enable_r3_config()
     write_config(AUTH_PID, {'bootstrapAdminUsername': 'admin', 'bootstrapAdminName': 'Administrator',
                            'bootstrapAdminPassword': 'admin', 'importLegacyOpenmucAdministrator': False})
     if seed_topology:
@@ -308,13 +355,14 @@ def ready():
     deadline = time.monotonic() + 180
     while time.monotonic() < deadline:
         try:
-            # Version 8 is recorded only after all feature migration functions return.
-            if sql('SELECT count(*) FROM bms.schema_version WHERE version IN (1,2,3,4,5,6,7,8)', 'bms') != '8':
+            if sql("""SELECT installed_schema_version FROM bms.site WHERE id=1
+                      AND (SELECT count(*) FROM pg_tables WHERE schemaname='bms')=29
+                      AND to_regclass('bms.schema_version') IS NULL""", 'bms') != str(R3_VERSION):
                 raise RuntimeError('Schema migrations incomplete')
-            if sql("SELECT count(*) FROM bms.auth_user u JOIN bms.auth_user_role r ON r.user_id=u.id WHERE r.role='PLATFORM_ADMIN'", 'bms') == '0':
+            if sql("SELECT count(*) FROM bms.account WHERE enabled AND bms_role='PLATFORM_ADMIN' AND NOT password_change_required", 'bms') == '0':
                 raise RuntimeError('No BMS administrator')
             marker = STATE / 'ready'
-            row = sql("SELECT encode(password_hash,'hex') || ':' || encode(salt,'hex') FROM bms.auth_user WHERE username='admin'", 'bms')
+            row = sql("SELECT encode(password_hash,'hex') || ':' || encode(salt,'hex') FROM bms.account WHERE username='admin' AND enabled AND bms_role='PLATFORM_ADMIN' AND NOT password_change_required", 'bms')
             default_password = False
             if row:
                 actual, salt = row.split(':')

@@ -2,6 +2,7 @@ package io.openems.edge.bms.service.monitoring.contracts;
 
 import java.sql.SQLException;
 import io.openems.edge.bms.service.monitoring.model.AlarmPolicy;
+import io.openems.edge.bms.service.reference.model.ApprovedTestReference;
 
 /** JDBC-backed commands and an immutable cycle-safe cache. */
 public interface AlarmPolicyService {
@@ -12,6 +13,11 @@ public interface AlarmPolicyService {
 	AlarmPolicy cached(String stringKey);
 	/** Rated capacity from the same background cache; never queries JDBC on the cycle. */
 	default double cachedRatedCapacityAh(String stringKey) { return Double.NaN; }
-	record CachedConfiguration(AlarmPolicy policy,double ratedCapacityAh) { }
+	record CachedConfiguration(AlarmPolicy policy, double ratedCapacityAh, boolean usesApprovedTestReference,
+			ApprovedTestReference testReference, double configuredFloatVoltageV) {
+		public CachedConfiguration(AlarmPolicy policy, double ratedCapacityAh) {
+			this(policy, ratedCapacityAh, false, null, Double.NaN);
+		}
+	}
 	default CachedConfiguration cachedConfiguration(String key) { return new CachedConfiguration(cached(key),cachedRatedCapacityAh(key)); }
 }

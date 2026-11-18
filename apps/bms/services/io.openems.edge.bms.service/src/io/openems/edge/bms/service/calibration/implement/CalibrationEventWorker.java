@@ -119,7 +119,7 @@ public class CalibrationEventWorker implements ActiveCalibrationContextProvider 
 		this.estimatorContextCache.publish(estimatorValues);
 	}
 
-	private static ActiveCalibrationEstimatorContext estimatorContext(WorkerEvent event, long publishedAt) {
+	static ActiveCalibrationEstimatorContext estimatorContext(WorkerEvent event, long publishedAt) {
 		if (event.configuration().eventType() != CalibrationEventType.INITIAL_BASELINE
 				|| event.stageType() != CalibrationStageType.DISCHARGE
 				|| !"CONTROLLED_DISCHARGE".equals(event.processType())
@@ -132,6 +132,10 @@ public class CalibrationEventWorker implements ActiveCalibrationContextProvider 
 			var state = checkpoint == null ? null : checkpoint.perCellState().get(cellIndex);
 			var reached = state != null && Boolean.TRUE.equals(state.cutoffReached());
 			var capacity = reached ? state.cellUsableCapacityAh() : null;
+			// An immediate cutoff is valid safety evidence, but it has no usable capacity for SoH estimation.
+			if (capacity != null && (!Double.isFinite(capacity) || capacity <= 0)) {
+				capacity = null;
+			}
 			cells.put(cellIndex, new ActiveCalibrationEstimatorContext.CellProgress(cellIndex, reached, capacity));
 		}
 		return new ActiveCalibrationEstimatorContext(event.stringKey(), event.eventId(), event.stageId(),
@@ -235,7 +239,7 @@ public class CalibrationEventWorker implements ActiveCalibrationContextProvider 
 	}
 
 	/** Resolves the audited process-level Float policy without rewriting equipment configuration. */
-	static CalibrationEventConfiguration configurationForEvaluation(WorkerEvent event) {
+	public static CalibrationEventConfiguration configurationForEvaluation(WorkerEvent event) {
 		if (event.processProperties() == null || !event.processProperties().isJsonObject()) return event.configuration();
 		var properties = event.processProperties().getAsJsonObject();
 		try {

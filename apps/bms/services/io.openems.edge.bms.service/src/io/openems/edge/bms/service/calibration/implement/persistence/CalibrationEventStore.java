@@ -13,6 +13,9 @@ import io.openems.edge.bms.service.calibration.implement.CalibrationRetainedCurr
 import io.openems.edge.bms.service.calibration.implement.CalibrationSamplePersistencePolicy;
 import io.openems.edge.bms.service.calibration.implement.InitialBaselineCurveIntegrity;
 import io.openems.edge.bms.service.calibration.implement.monitors.ChargeStageMonitor;
+import io.openems.edge.bms.service.calibration.implement.monitors.CooldownStageMonitor;
+import io.openems.edge.bms.service.calibration.model.CalibrationEventModels.ManualCompletionCriterion;
+import io.openems.edge.bms.service.calibration.model.CalibrationEventModels.ManualCompletionPreview;
 import io.openems.edge.bms.service.calibration.implement.monitors.DischargeStageMonitor;
 import io.openems.edge.bms.service.calibration.implement.monitors.FloatChargeStageMonitor;
 import io.openems.edge.bms.service.calibration.implement.monitors.InspectionStageMonitor;
@@ -23,6 +26,7 @@ import io.openems.edge.bms.service.calibration.model.CalibrationEventModels;
 import io.openems.edge.bms.service.calibration.model.CalibrationEventType;
 import io.openems.edge.bms.service.calibration.model.CalibrationMeasurement;
 import io.openems.edge.bms.service.calibration.implement.CalibrationEventWorker;
+import io.openems.edge.bms.service.calculation.implement.checkpoint.persistence.R3SocEstimatorCheckpointRepository;
 import io.openems.edge.bms.service.calculation.contracts.BmsStringCalculator;
 import io.openems.edge.common.component.ComponentManager;
 import io.openems.edge.bms.service.calibration.model.CalibrationStageEvaluation;
@@ -378,8 +382,7 @@ public class CalibrationEventStore {
 				var stages = new ArrayList<Stage>();
 				var processes = new ArrayList<Process>();
 				readR3Steps(connection, id, config, stages, processes);
-				var missing = new ArrayList<>(initialMissingEvidence(type == CalibrationEventType.SIX_MONTH_INSPECTION
-						? CalibrationEventType.PERIODIC_DISCHARGE : type));
+				var missing = r3MissingEvidence(type, stages);
 				try (var evidence = connection.prepareStatement("""
 						SELECT d.manual_evidence_type FROM bms.calibration_detail d
 						JOIN bms.calibration_run run ON run.id=d.run_id
@@ -422,11 +425,21 @@ public class CalibrationEventStore {
 				        WHERE child.parent_stage_run_id=r.id AND discharge.safety_confirmed_action_id IS NOT NULL),
 				    r.demo_time_scale_factor,r.policy_float_min_a,r.policy_float_max_a,r.policy_voc_deadband_a,r.policy_epoch,
 				    COALESCE(r.policy_safety_floor_cell_v,s.policy_safety_floor_cell_v),
-				    COALESCE(r.policy_max_wrong_direction_samples,s.policy_max_wrong_direction_samples)
+				    COALESCE(r.policy_max_wrong_direction_samples,s.policy_max_wrong_direction_samples),
+				    voc.use_id,voc.battery_voltage_v
 				FROM bms.calibration_step s
 				LEFT JOIN bms.calibration_step parent ON parent.id=s.parent_stage_id
 				LEFT JOIN bms.calibration_run r ON r.id=s.current_run_id
 				LEFT JOIN bms.calibration_runtime rt ON rt.run_id=r.id
+				LEFT JOIN LATERAL (
+				    SELECT u.id AS use_id,m.battery_voltage_v
+				    FROM bms.measurement_use u JOIN bms.measurement m ON m.id=u.measurement_id
+				    JOIN bms.measurement_reason reason ON reason.use_id=u.id AND reason.reason_code='FINAL_SNAPSHOT'
+				    WHERE s.step_type IN ('VOC_BASELINE_CAPTURE','RECOVERY_FLOAT_STABILIZATION')
+					        AND r.state='COMPLETED' AND u.run_id=r.id
+				        AND u.purpose='CALIBRATION' AND u.quality='VALID'
+				    ORDER BY u.measurement_revision DESC,u.id DESC LIMIT 1
+				) voc ON true
 				WHERE s.event_id=? OR parent.event_id=?
 				ORDER BY COALESCE(parent.step_order,s.step_order),s.parent_stage_id NULLS FIRST,s.step_order
 				""")) {
@@ -497,6 +510,13 @@ public class CalibrationEventStore {
 										&& Math.abs(checkpoint.lastDomainCurrentA()) <= config.currentDeadbandA());
 							}
 						}
+						if (rows.getObject(27) != null) {
+							runtime = new JsonObject();
+							var finalSnapshot = new JsonObject();
+							finalSnapshot.addProperty("calibrationSampleId", rows.getLong(27));
+							finalSnapshot.addProperty("stringVoltageV", number(rows, 28));
+							runtime.add("latestMeasurement", finalSnapshot);
+						}
 						processes.add(new Process(id, eventId, rows.getLong(5), rows.getInt(3), type,
 								rows.getInt(6), state == null ? ProcessState.NOT_STARTED : ProcessState.valueOf(state),
 								definition.samplingPolicy().name(), settings, runtime, dischargeRuntime, settings, start, finish));
@@ -519,7 +539,8 @@ public class CalibrationEventStore {
 			try (var row = q.executeQuery()) {
 				if (!row.next()) return;
 				properties.addProperty("snapshotSequence", row.getLong(1));
-				properties.addProperty("stringVoltageV", number(row, 2));
+				var stringVoltage = number(row, 2);
+				properties.addProperty("stringVoltageV", stringVoltage);
 				properties.addProperty("midpointVoltageV", number(row, 3));
 				properties.addProperty("floatCurrentA", number(row, 4));
 				properties.addProperty("floatCurrentPass", row.getObject(5, Boolean.class));
@@ -531,7 +552,8 @@ public class CalibrationEventStore {
 				properties.addProperty("relativeDeviationPercent", number(row, 10));
 				properties.addProperty("comparisonResult", row.getString(11));
 				var captured = row.getTimestamp(13).toInstant();
-				properties.addProperty("recommendation", active && captured.plusSeconds(freshnessSeconds).isBefore(Instant.now())
+				properties.addProperty("recommendation", stringVoltage == null
+						|| active && captured.plusSeconds(freshnessSeconds).isBefore(Instant.now())
 						? "BLOCKED" : row.getString(12));
 			}
 		}
@@ -582,9 +604,7 @@ public class CalibrationEventStore {
 		if (draft.blockers().contains("REFERENCE_BASELINE_CELL_COUNT_MISMATCH")) {
 			throw new IllegalArgumentException("Current string cell count differs from the frozen capacity baseline");
 		}
-		var workflow = config.eventType() == CalibrationEventType.SIX_MONTH_INSPECTION
-				? CalibrationEventType.PERIODIC_DISCHARGE : config.eventType();
-		var stages = CalibrationProcessDefinition.stages(workflow);
+		var stages = CalibrationProcessDefinition.r3Stages(config.eventType());
 		long firstStep = 0;
 		for (int order = 0; order < stages.size(); order++) {
 			var type = stages.get(order);
@@ -687,10 +707,20 @@ public class CalibrationEventStore {
 				    c.event_action_order,a.recorded_at,d.id,d.manual_evidence_type,d.manual_status,d.manual_numeric_value,
 				    d.manual_text_value,d.manual_unit,d.manual_instrument_id,d.manual_instrument_resolution,
 				    d.manual_instrument_accuracy,d.manual_calibration_reference,d.manual_note,d.manual_external_reference,
-				    d.measurement_use_id,c.safety_state_after
+				    d.measurement_use_id,c.safety_state_after,
+				    saved.id,p.step_type,c.run_result_after,m.measured_at,m.battery_voltage_v,m.domain_current_a,
+				    m.ambient_temperature_c,m.max_cell_temperature_c,saved.quality,saved.used_policy_boost_target_v,
+				    saved.used_policy_float_target_v,saved.used_policy_float_tolerance_string_v,
+				    saved.used_policy_float_min_a,saved.used_policy_float_max_a
 				FROM bms.calibration_action c JOIN bms.audit_action a ON a.id=c.action_id
 				LEFT JOIN bms.calibration_step p ON p.id=c.step_id
 				LEFT JOIN bms.calibration_detail d ON d.action_id=a.id AND d.kind='MANUAL'
+				LEFT JOIN bms.calibration_detail measurement_detail ON measurement_detail.action_id=a.id
+				    AND measurement_detail.kind='ACTION_MEASUREMENT'
+				    AND measurement_detail.measurement_purpose='FINAL_SNAPSHOT'
+				    AND a.command_code='COMPLETE_PROCESS' AND a.reason='OPERATOR_CONFIRMED'
+				LEFT JOIN bms.measurement_use saved ON saved.id=measurement_detail.measurement_use_id
+				LEFT JOIN bms.measurement m ON m.id=saved.measurement_id
 				WHERE c.event_id=? ORDER BY c.event_action_order,c.scope_order
 				""")) {
 			q.setLong(1, eventId);
@@ -709,6 +739,23 @@ public class CalibrationEventStore {
 					var transitionData = new JsonObject();
 					var safetyState = rows.getString(25);
 					if (safetyState != null) transitionData.addProperty("safetyState", safetyState);
+					if (rows.getObject(26) != null) {
+						transitionData.addProperty("calibrationSampleId", rows.getLong(26));
+						transitionData.addProperty("processType", rows.getString(27));
+						transitionData.addProperty("assessment", rows.getString(28));
+						transitionData.addProperty("measuredAt", rows.getTimestamp(29).toInstant().toString());
+						transitionData.addProperty("stringVoltageV", number(rows, 30));
+						transitionData.addProperty("currentA", number(rows, 31));
+						transitionData.addProperty("ambientTemperatureC", number(rows, 32));
+						transitionData.addProperty("quality", rows.getString(34));
+						// Earlier completions did not persist temperature-compensated limits.
+						if (rows.getString(28) != null) {
+							transitionData.add("criteria", R3_REPORT_GSON.toJsonTree(manualCompletionCriteria(
+									rows.getString(27), detail.configuration(), number(rows, 30), number(rows, 31),
+									number(rows, 32), number(rows, 33), number(rows, 35), number(rows, 36),
+									number(rows, 37), number(rows, 38), number(rows, 39))));
+						}
+					}
 					transitions.add(new Transition(rows.getLong(1), eventId, stage, rows.getString(3),
 							rows.getString(4), rows.getString(5), rows.getString(6), actor, rows.getString(8),
 							transitionData, rows.getLong(9), rows.getInt(10), at));
@@ -731,6 +778,11 @@ public class CalibrationEventStore {
 			if (!monthly) {
 				var endpoint = approvedR3DischargeSample(connection, eventId, samples);
 				data.add("dischargeResult", R3_REPORT_GSON.toJsonTree(endpoint));
+				if (detail.event().eventType() == CalibrationEventType.SIX_MONTH_INSPECTION) {
+					var estimate = R3PartialDischargeCapacity.read(connection, eventId,
+							detail.configuration().cellCount(), endpoint);
+					data.add("remainingCapacityEstimate", R3_REPORT_GSON.toJsonTree(estimate));
+				}
 			}
 			data.add("samples", R3_REPORT_GSON.toJsonTree(samples));
 			report = new Report(2, data, monthly ? detail.event().closedAt() : detail.event().baselineApprovedAt(),
@@ -963,9 +1015,12 @@ public class CalibrationEventStore {
 				    min(c.discharged_ah) FILTER (WHERE c.normalized_actual_dod_pct=100),
 				    max(c.discharged_ah) FILTER (WHERE c.normalized_actual_dod_pct=100),
 				    e.cell_count,count(c.cell_index),r.result_published_at,b.active_baseline_run_id=r.id,
-				    (SELECT max(a.recorded_at) FROM bms.string_change change
+				    (SELECT a.recorded_at FROM bms.string_change change
 				     JOIN bms.audit_action a ON a.id=change.action_id
-				     WHERE change.string_id=e.string_id AND change.after_baseline_run_id=r.id)
+				     WHERE change.string_id=e.string_id AND change.after_baseline_run_id=r.id
+				         AND change.change_kind='BASELINE'
+				     ORDER BY change.after_selection_epoch DESC NULLS LAST LIMIT 1),
+				    CASE WHEN b.active_baseline_run_id=r.id THEN b.baseline_selection_epoch END
 				FROM bms.calibration_event e JOIN bms.battery_string b ON b.id=e.string_id
 				JOIN bms.calibration_step s ON s.event_id=e.id AND s.step_type='DISCHARGE'
 				JOIN bms.calibration_step p ON p.parent_stage_id=s.id AND p.step_type='CONTROLLED_DISCHARGE'
@@ -984,7 +1039,8 @@ public class CalibrationEventStore {
 				if (!row.next()) return null;
 				return new ReferenceCurve(eventId, row.getObject(1, UUID.class), row.getLong(2), row.getLong(3),
 						row.getInt(4), 1, row.getDouble(5), row.getDouble(6), row.getDouble(7), row.getInt(8),
-						row.getInt(9), row.getTimestamp(10).toInstant(), row.getBoolean(11), instant(row.getTimestamp(12)));
+						row.getInt(9), row.getTimestamp(10).toInstant(), row.getBoolean(11), instant(row.getTimestamp(12)),
+						row.getObject(13, Long.class));
 			}
 		}
 	}
@@ -1374,7 +1430,7 @@ public class CalibrationEventStore {
 					throw new IllegalArgumentException("Only an active calibration process can be completed");
 				}
 				if ("OPERATOR_CONFIRMED".equals(command.reason())) {
-					return this.completeProcessWithConfirmation(c, detail, process, actor);
+					return this.completeProcessWithConfirmation(c, detail, process, command, actor);
 				}
 				validateManualProcessCompletion(process);
 				if ("CONTROLLED_DISCHARGE".equals(process.type())) {
@@ -1459,6 +1515,150 @@ public class CalibrationEventStore {
 		return readR3Detail(connection, command.calibrationEventId());
 	}
 
+	public ManualCompletionPreview previewManualCompletion(StartProcessCommand command) throws SQLException {
+		try (var connection = this.database.getConnection()) {
+			boolean r3 = this.database.usesR3Schema();
+			var detail = r3 ? readR3Detail(connection, command.calibrationEventId())
+					: loadDetail(connection, command.calibrationEventId(), false);
+			CalibrationCommandValidator.requireVersion(detail, command.expectedEventVersion());
+			var stage = requireCurrentStage(detail, command.calibrationStageId());
+			var process = requireManualCompletionProcess(detail, stage, command.calibrationProcessId());
+			var completion = this.readManualCompletion(detail, stage, process, r3);
+			var sample = completion.measurement();
+			return new ManualCompletionPreview(sample.snapshotGeneration(), sample.snapshotSequence(),
+					Instant.ofEpochMilli(sample.capturedAt()).toString(), completion.blockers().isEmpty() ? "VALID" : "INVALID",
+					sample.stringVoltageV(), sample.domainCurrentA(), sample.ambientTemperatureC(),
+					completion.criteria(), completion.blockers(), completion.blockers().isEmpty());
+		}
+	}
+
+	private static Process requireManualCompletionProcess(EventDetail detail, Stage stage, long processId) {
+		var process = detail.processes().stream()
+				.filter(item -> item.id() == processId && item.calibrationStageId() == stage.id())
+				.findFirst().orElseThrow(() -> new IllegalArgumentException("Calibration process was not found"));
+		boolean boost = process.type().equals("BOOST_CHARGE_TO_VBOOST");
+		if (detail.event().status() != EventStatus.ACTIVE || stage.state() != StageState.ACTIVE || process.state() != ProcessState.ACTIVE
+				|| !(stage.type() == CalibrationStageType.INITIAL_CHARGE
+						&& (boost || process.type().equals("FLOAT_SETTLEMENT_TO_VFLOAT"))
+						|| stage.type() == CalibrationStageType.PRE_DISCHARGE_FLOAT
+								&& process.type().equals("COOL_DOWN_TO_AMBIENT")
+						|| stage.type() == CalibrationStageType.RECHARGE && process.type().equals("RECOVERY_CHARGE_TO_VBOOST")
+						|| stage.type() == CalibrationStageType.POST_RECHARGE_FLOAT && process.type().equals("RECOVERY_FLOAT_STABILIZATION")
+						|| stage.type() == CalibrationStageType.BASELINE_CAPTURE && process.type().equals("VOC_BASELINE_CAPTURE"))) {
+			throw new IllegalArgumentException("Only an active charge or cooldown process can be confirmed");
+		}
+		return process;
+	}
+
+	private record ManualCompletion(CalibrationMeasurement measurement, CalibrationEventConfiguration configuration,
+			CalibrationStageEvaluation<?> evaluation, List<ManualCompletionCriterion> criteria, List<String> blockers) {
+	}
+
+	private ManualCompletion readManualCompletion(EventDetail detail, Stage stage, Process process, boolean r3) {
+		var config = detail.configuration();
+		var expected = new WorkerEvent(detail.event().id(), stage.id(), detail.event().stringId(),
+				config.stringKey(), config, 1, stage.type(), stage.state(), null, null, null, null,
+				process.id(), process.attemptNumber(), process.type(), process.state(), process.samplingPolicy(),
+				process.configuration(), null);
+		io.openems.edge.bms.service.calculation.model.BmsCalculationSnapshot snapshot;
+		try {
+			BmsStringCalculator calculator = this.componentManager.getComponent("ctrlBmsHuasuCalc-" + expected.stringKey());
+			snapshot = calculator.latestSnapshot();
+		} catch (io.openems.common.exceptions.OpenemsError.OpenemsNamedException unavailable) {
+			throw new IllegalArgumentException("Wait for a new valid measurement before completing this process", unavailable);
+		}
+		if (snapshot == null || r3 && snapshot.configVersionId() == null || process.startedAt() == null
+				|| snapshot.capturedAt() < process.startedAt().toEpochMilli()) {
+			throw new IllegalArgumentException("Wait for a new valid measurement before completing this process");
+		}
+		var measurement = CalibrationMeasurement.fromSnapshot(snapshot, expected.configuration());
+		var now = System.currentTimeMillis();
+		var evaluation = CalibrationEventWorker.evaluateManualCompletion(expected, measurement, now);
+		var effective = CalibrationEventWorker.configurationForEvaluation(expected);
+		var blockers = new ArrayList<>(evaluation.blockers().stream().map(Enum::name).toList());
+		if (process.type().equals("VOC_BASELINE_CAPTURE")
+				&& evaluation.recommendation() != CalibrationStageEvaluation.Recommendation.READY_TO_COMPLETE) {
+			blockers.add("VOC_CURRENT_OUTSIDE_DEADBAND");
+		}
+		if (r3 && process.type().equals("RECOVERY_FLOAT_STABILIZATION")
+				&& !validRecoveryResistances(measurement, effective)) {
+			blockers.add("RECOVERY_FLOAT_CELL_RESISTANCE_INVALID");
+		}
+		var maximumCellTemperature = evaluation.checkpoint() instanceof CooldownStageMonitor.Checkpoint cooldown
+				? cooldown.maxCellTemperatureC() : null;
+		var criteria = manualCompletionCriteria(process.type(), effective, measurement.stringVoltageV(),
+				measurement.domainCurrentA(), measurement.ambientTemperatureC(), maximumCellTemperature,
+				target(evaluation.checkpoint(), false), target(evaluation.checkpoint(), true),
+				effective.effectiveFloatVoltageToleranceV(), effective.floatCurrentMinA(), effective.floatCurrentMaxA());
+		return new ManualCompletion(measurement, effective, evaluation, criteria, blockers);
+	}
+
+	private static boolean validRecoveryResistances(CalibrationMeasurement measurement,
+			CalibrationEventConfiguration config) {
+		for (int cell = 1; cell <= config.cellCount(); cell++) {
+			var reading = measurement.cells().get(cell);
+			if (reading == null || reading.availabilityWarning() != null || reading.internalResistanceUohm() == null
+					|| reading.internalResistanceUohm() < 0 || !"FRESH".equals(reading.quality())
+					|| reading.measuredAt() == null || reading.measuredAt() > measurement.capturedAt()
+					|| measurement.capturedAt() - reading.measuredAt() > config.snapshotFreshnessSeconds() * 1000L) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static void requireReviewedSnapshot(CompleteProcessCommand command, CalibrationMeasurement measurement) {
+		if (command.snapshotGeneration() != null
+				&& (!command.snapshotGeneration().equals(measurement.snapshotGeneration())
+						|| command.snapshotSequence() != measurement.snapshotSequence())) {
+			throw new IllegalArgumentException("The reviewed measurement changed. Review a new measurement before completing");
+		}
+	}
+
+	private static List<ManualCompletionCriterion> manualCompletionCriteria(String processType,
+			CalibrationEventConfiguration config, Double voltage, Double current, Double ambient, Double maxCellTemperature,
+			Double boostTarget, Double floatTarget, Double floatTolerance, Double floatMin, Double floatMax) {
+		if (processType.equals("COOL_DOWN_TO_AMBIENT") && ambient != null && maxCellTemperature != null) {
+			return List.of(criterion("Hottest cell above ambient", "°C", maxCellTemperature - ambient, null,
+					CooldownStageMonitor.ALLOWED_TEMPERATURE_DELTA_C, 1e-6));
+		}
+		if ((processType.equals("BOOST_CHARGE_TO_VBOOST") || processType.equals("RECOVERY_CHARGE_TO_VBOOST"))
+				&& boostTarget != null) {
+			Double perCellTolerance = config.boostVoltageTolerancePerCellV();
+			double tolerance = perCellTolerance == null ? 0.0005 * config.cellCount() : perCellTolerance * config.cellCount();
+			Double maximum = perCellTolerance == null ? null : boostTarget + tolerance;
+			return List.of(criterion("Temperature-adjusted Boost voltage", "V", voltage, boostTarget - tolerance,
+					maximum, perCellTolerance == null ? 0 : 1e-9));
+		}
+		if ((processType.equals("FLOAT_SETTLEMENT_TO_VFLOAT") || processType.equals("RECOVERY_FLOAT_STABILIZATION"))
+				&& floatTarget != null && floatTolerance != null) {
+			return List.of(
+					criterion("Temperature-adjusted Float voltage", "V", voltage, floatTarget - floatTolerance,
+							floatTarget + floatTolerance, 1e-9),
+					criterion("Float current magnitude", "A", current == null ? null : Math.abs(current), floatMin, floatMax, 0),
+					criterion("Automatic stability duration", "min", null, (double) config.floatStableDurationMinutes(), null, 0));
+		}
+		return List.of();
+	}
+
+	static String manualCompletionAssessment(List<ManualCompletionCriterion> criteria) {
+		if (criteria.isEmpty()) {
+			return null;
+		}
+		if (criteria.stream().anyMatch(criterion -> Boolean.FALSE.equals(criterion.met()))) {
+			return "CRITERIA_NOT_MET";
+		}
+		return criteria.stream().anyMatch(criterion -> criterion.met() == null)
+				? "CRITERIA_PARTIALLY_VERIFIED" : "CRITERIA_MET";
+	}
+
+	private static ManualCompletionCriterion criterion(String label, String unit, Double actual, Double minimum,
+			Double maximum, double tolerance) {
+		return new ManualCompletionCriterion(label, unit, actual, minimum, maximum,
+				actual == null ? null : (minimum == null || actual >= minimum - tolerance)
+						&& (maximum == null || actual <= maximum + tolerance));
+	}
+
 	private EventDetail confirmR3ChargeProcess(Connection connection, CompleteProcessCommand command,
 			AuthenticatedPrincipal actor) throws SQLException {
 		if (!"OPERATOR_CONFIRMED".equals(command.reason())) {
@@ -1480,59 +1680,27 @@ public class CalibrationEventStore {
 		var detail = readR3Detail(connection, command.calibrationEventId());
 		CalibrationCommandValidator.requireVersion(detail, command.expectedEventVersion());
 		var stage = requireCurrentStage(detail, command.calibrationStageId());
-		var process = detail.processes().stream()
-				.filter(item -> item.id() == command.calibrationProcessId() && item.calibrationStageId() == stage.id())
-				.findFirst().orElseThrow(() -> new IllegalArgumentException("Calibration process was not found"));
-		boolean boost = process.type().equals("BOOST_CHARGE_TO_VBOOST");
-		if (detail.event().status() != EventStatus.ACTIVE || stage.state() != StageState.ACTIVE || process.state() != ProcessState.ACTIVE
-				|| !(stage.type() == CalibrationStageType.INITIAL_CHARGE
-						&& (boost || process.type().equals("FLOAT_SETTLEMENT_TO_VFLOAT"))
-						|| stage.type() == CalibrationStageType.PRE_DISCHARGE_FLOAT
-								&& process.type().equals("COOL_DOWN_TO_AMBIENT")
-						|| stage.type() == CalibrationStageType.RECHARGE && process.type().equals("RECOVERY_CHARGE_TO_VBOOST")
-						|| stage.type() == CalibrationStageType.POST_RECHARGE_FLOAT && process.type().equals("RECOVERY_FLOAT_STABILIZATION")
-						|| stage.type() == CalibrationStageType.BASELINE_CAPTURE && process.type().equals("VOC_BASELINE_CAPTURE"))) {
-			throw new IllegalArgumentException("Only an active charge or cooldown process can be confirmed");
-		}
-		var config = detail.configuration();
-		var expected = new WorkerEvent(detail.event().id(), stage.id(), detail.event().stringId(),
-				config.stringKey(), config, 1, stage.type(), stage.state(), null, null, null, null,
-				process.id(), process.attemptNumber(), process.type(), process.state(), process.samplingPolicy(),
-				process.configuration(), null);
-		io.openems.edge.bms.service.calculation.model.BmsCalculationSnapshot snapshot;
-		try {
-			BmsStringCalculator calculator = this.componentManager.getComponent("ctrlBmsHuasuCalc-" + expected.stringKey());
-			snapshot = calculator.latestSnapshot();
-		} catch (io.openems.common.exceptions.OpenemsError.OpenemsNamedException unavailable) {
-			throw new IllegalArgumentException("Wait for a new valid measurement before completing this process", unavailable);
-		}
-		if (snapshot == null || snapshot.configVersionId() == null || process.startedAt() == null
-				|| snapshot.capturedAt() < process.startedAt().toEpochMilli()) {
-			throw new IllegalArgumentException("Wait for a new valid measurement before completing this process");
-		}
-		var measurement = CalibrationMeasurement.fromSnapshot(snapshot, expected.configuration());
-		var now = System.currentTimeMillis();
-		var evaluation = CalibrationEventWorker.evaluateManualCompletion(expected, measurement, now);
-		if (stage.type() == CalibrationStageType.BASELINE_CAPTURE
-				&& evaluation.recommendation() != CalibrationStageEvaluation.Recommendation.READY_TO_COMPLETE) {
-			throw new IllegalArgumentException("Wait for a valid VOC reading within the configured current deadband");
-		}
-		if (!evaluation.blockers().isEmpty()) {
+		var process = requireManualCompletionProcess(detail, stage, command.calibrationProcessId());
+		var completion = this.readManualCompletion(detail, stage, process, true);
+		var measurement = completion.measurement();
+		requireReviewedSnapshot(command, measurement);
+		if (!completion.blockers().isEmpty()) {
 			throw new IllegalArgumentException("Wait for a new valid measurement before completing this process: "
-					+ evaluation.blockers().getFirst());
+					+ completion.blockers().getFirst());
 		}
+		boolean boost = process.type().equals("BOOST_CHARGE_TO_VBOOST");
 		long epoch;
 		try (var query = connection.prepareStatement("""
 				SELECT source_config_epoch FROM bms.battery_string_config_version WHERE id=? AND string_id=?
 				""")) {
-			query.setLong(1, snapshot.configVersionId());
-			query.setObject(2, expected.stringId());
+			query.setLong(1, measurement.configVersionId());
+			query.setObject(2, detail.event().stringId());
 			try (var row = query.executeQuery()) {
 				if (!row.next()) throw new IllegalArgumentException("Measurement configuration does not belong to the string");
 				epoch = row.getLong(1);
 			}
 		}
-		var canonical = CalibrationMeasurementAdapter.from(expected.stringId(), measurement, "VALID", false);
+		var canonical = CalibrationMeasurementAdapter.from(detail.event().stringId(), measurement, "VALID", false);
 		long measurementId = io.openems.edge.bms.service.measurement.implement.persistence.MeasurementSampleStore
 				.findOrInsertR3(connection, canonical,
 						new io.openems.edge.bms.service.measurement.implement.persistence.MeasurementSampleStore.R3Context(
@@ -1548,9 +1716,9 @@ public class CalibrationEventStore {
 				    INSERT INTO bms.measurement_use (run_id,measurement_id,measurement_revision,selected_at,quality,
 				        purpose,used_policy_boost_target_v,used_policy_float_target_v,used_policy_float_tolerance_string_v,
 				        used_policy_float_min_a,used_policy_float_max_a,used_policy_charge_limit_a,used_policy_epoch,used_policy_voc_deadband_a)
-				    SELECT c.id,?,e.measurement_revision+1,now(),'VALID','CALIBRATION',c.policy_boost_target_v,
-				        c.policy_float_target_v,c.policy_float_tolerance_string_v,c.policy_float_min_a,
-				        c.policy_float_max_a,c.policy_charge_limit_a,COALESCE(c.policy_epoch,1),c.policy_voc_deadband_a FROM completed c CROSS JOIN bms.calibration_event e
+				    SELECT c.id,?,e.measurement_revision+1,now(),'VALID','CALIBRATION',?,?,?,?,?,?,
+				        COALESCE(c.policy_epoch,1),c.policy_voc_deadband_a
+				    FROM completed c CROSS JOIN bms.calibration_event e
 				    WHERE e.id=? RETURNING id
 				), reason AS (
 				    INSERT INTO bms.measurement_reason (use_id,ordinal,reason_code)
@@ -1575,25 +1743,34 @@ public class CalibrationEventStore {
 				    FROM bms.account WHERE id=? AND enabled RETURNING id
 				), scope AS (
 				    INSERT INTO bms.calibration_action (action_id,event_id,step_id,run_id,event_action_order,
-				        resulting_event_version,run_state_before,run_state_after,scope_order,scope_kind,effect_kind)
+				        resulting_event_version,run_state_before,run_state_after,run_result_after,scope_order,scope_kind,effect_kind)
 				    SELECT a.id,e.id,?,c.id,(SELECT COALESCE(max(event_action_order),-1)+1
 				        FROM bms.calibration_action WHERE event_id=e.id),e.event_version,
-				        'ACTIVE','COMPLETED',0,'RUN','LIFECYCLE' FROM action a CROSS JOIN event e CROSS JOIN completed c
+				        'ACTIVE','COMPLETED',?,0,'RUN','LIFECYCLE' FROM action a CROSS JOIN event e CROSS JOIN completed c
 				    RETURNING action_id,run_id
 				)
 				INSERT INTO bms.calibration_detail (kind,run_id,action_id,ordinal,measurement_use_id,measurement_purpose)
 				SELECT 'ACTION_MEASUREMENT',s.run_id,s.action_id,1,e.id,'FINAL_SNAPSHOT'
 				FROM scope s CROSS JOIN evidence e
 				""")) {
+			var config = completion.configuration();
+			boolean floatProcess = completion.evaluation().checkpoint() instanceof FloatChargeStageMonitor.Checkpoint;
 			statement.setLong(1, process.id());
 			statement.setLong(2, measurementId);
-			statement.setLong(3, command.calibrationEventId());
-			statement.setLong(4, command.calibrationStageId());
-			statement.setBoolean(5, boost);
-			statement.setLong(6, command.calibrationEventId());
-			statement.setBoolean(7, boost);
-			statement.setObject(8, actor.id());
-			statement.setLong(9, process.id());
+			statement.setObject(3, target(completion.evaluation().checkpoint(), false));
+			statement.setObject(4, target(completion.evaluation().checkpoint(), true));
+			statement.setObject(5, floatProcess ? config.effectiveFloatVoltageToleranceV() : null);
+			statement.setObject(6, floatProcess ? config.floatCurrentMinA() : null);
+			statement.setObject(7, floatProcess ? config.floatCurrentMaxA() : null);
+			statement.setDouble(8, config.chargeCurrentLimitA());
+			statement.setLong(9, command.calibrationEventId());
+			statement.setLong(10, command.calibrationStageId());
+			statement.setBoolean(11, boost);
+			statement.setLong(12, command.calibrationEventId());
+			statement.setBoolean(13, boost);
+			statement.setObject(14, actor.id());
+			statement.setLong(15, process.id());
+			statement.setString(16, manualCompletionAssessment(completion.criteria()));
 			if (statement.executeUpdate() != 1) throw new SQLException("Unable to commit R3 charge process completion");
 		}
 		return readR3Detail(connection, command.calibrationEventId());
@@ -2593,7 +2770,7 @@ public class CalibrationEventStore {
 			"RECOVERY_CHARGE_TO_VBOOST", "RECOVERY_FLOAT_STABILIZATION");
 
 	private EventDetail completeProcessWithConfirmation(Connection connection, EventDetail detail, Process process,
-			AuthenticatedPrincipal actor) throws SQLException {
+			CompleteProcessCommand command, AuthenticatedPrincipal actor) throws SQLException {
 		if (!CONFIRMABLE_PROCESS_TYPES.contains(process.type())) {
 			throw new IllegalArgumentException("This process does not support manual completion");
 		}
@@ -2612,6 +2789,7 @@ public class CalibrationEventStore {
 		}
 
 		var measurement = CalibrationMeasurement.fromSnapshot(snapshot, expected.configuration());
+		requireReviewedSnapshot(command, measurement);
 		long now = System.currentTimeMillis();
 		var evaluation = CalibrationEventWorker.evaluateManualCompletion(expected, measurement, now);
 		if (!evaluation.blockers().isEmpty()) {
@@ -2877,14 +3055,32 @@ public class CalibrationEventStore {
 					JOIN bms.calibration_run r ON r.id=p.current_run_id
 					WHERE p.parent_stage_id=? AND r.parent_stage_run_id=? AND p.step_type='CONTROLLED_DISCHARGE'
 					    AND r.state='COMPLETED' AND r.report_selected_sample_id=?
+					    AND (NOT ? OR EXISTS (
+					        SELECT 1 FROM bms.calibration_runtime rt
+					        JOIN bms.measurement_use u ON u.id=rt.endpoint_sample_id AND u.run_id=rt.run_id
+					        JOIN bms.measurement_reason reason ON reason.use_id=u.id AND reason.reason_code='TARGET_DOD'
+					        WHERE rt.run_id=r.id AND u.id=r.report_selected_sample_id AND u.purpose='CALIBRATION'
+					            AND u.quality='VALID' AND rt.endpoint_endpoint_type='TARGET_DOD'
+					            AND rt.endpoint_result_method='PARTIAL_DOD_COMPARISON'
+					    ))
 					""")) {
 				q.setLong(1, stage.id());
 				q.setLong(2, run);
 				q.setObject(3, reviewedUse);
+				boolean partial = detail.event().eventType() == CalibrationEventType.SIX_MONTH_INSPECTION;
+				q.setBoolean(4, partial);
 				try (var row = q.executeQuery()) {
-					if (!row.next()) throw new IllegalArgumentException("Select the saved cutoff sample for this discharge run");
+					if (!row.next()) throw new IllegalArgumentException(partial
+							? "Select the saved target DoD sample for this discharge run"
+							: "Select the saved cutoff sample for this discharge run");
 				}
 			}
+		} else if ("CELL_RESISTANCE_SAMPLE_REVIEWED".equals(command.evidenceType())
+				|| stage.type() == CalibrationStageType.POST_RECHARGE_FLOAT && reviewedUse != null
+						&& Set.of("RECOVERY_FLOAT_STABILITY_REVIEWED", "CHARGER_OUTPUT_CURRENT", "MIDPOINT_VOLTAGE")
+								.contains(command.evidenceType())) {
+			requireR3RecoveryFloatSample(connection, stage.id(), run, command,
+					detail.configuration().cellCount(), detail.configuration().snapshotFreshnessSeconds());
 		} else if ("VOC_BASELINE_CONFIRMATION".equals(command.evidenceType())) {
 			try (var q = connection.prepareStatement("""
 					SELECT 1 FROM bms.measurement_use u JOIN bms.calibration_run r ON r.id=u.run_id
@@ -3012,6 +3208,65 @@ public class CalibrationEventStore {
 						|| result.getInt(2) != detail.configuration().cellCount()) {
 					throw new IllegalArgumentException(
 							"DISCHARGE_CUTOFF_REVIEWED requires the current attempt's complete valid CUTOFF sample");
+				}
+			}
+		}
+	}
+
+	static void requireR3RecoveryFloatSample(Connection connection, long stageId, long stageRunId,
+			ManualEvidenceCommand command, int cellCount, int freshnessSeconds) throws SQLException {
+		var sampleId = command.calibrationSampleId();
+		if (sampleId == null) {
+			throw new IllegalArgumentException("CELL_RESISTANCE_SAMPLE_REVIEWED requires the saved Recovery Float sample");
+		}
+		try (var query = connection.prepareStatement("""
+				SELECT m.domain_current_a,m.midpoint_voltage_v FROM bms.calibration_step p
+				JOIN bms.calibration_run r ON r.id=p.current_run_id
+				JOIN LATERAL (
+				    SELECT u.id,u.measurement_id FROM bms.measurement_use u
+				    WHERE u.run_id=r.id AND u.purpose='CALIBRATION' AND u.quality='VALID'
+				        AND EXISTS (SELECT 1 FROM bms.measurement_reason reason
+				            WHERE reason.use_id=u.id AND reason.reason_code='FINAL_SNAPSHOT')
+				    ORDER BY u.measurement_revision DESC,u.id DESC LIMIT 1
+				) final_sample ON true
+				JOIN bms.measurement m ON m.id=final_sample.measurement_id
+				JOIN bms.battery_string_config_version cfg ON cfg.id=m.config_version_id AND cfg.string_id=m.string_id
+				WHERE p.parent_stage_id=? AND r.parent_stage_run_id=? AND final_sample.id=?
+				    AND p.step_type='RECOVERY_FLOAT_STABILIZATION' AND r.state='COMPLETED'
+				    AND cfg.cell_count=? AND NOT m.stale
+				    AND m.measured_at BETWEEN r.started_at AND r.finished_at
+				    AND (SELECT count(*) FROM bms.measurement_cell cell WHERE cell.measurement_id=m.id)=?
+				    AND (SELECT count(*) FROM bms.measurement_cell cell WHERE cell.measurement_id=m.id
+				        AND cell.cell_index BETWEEN 1 AND cfg.cell_count
+				        AND cell.quality_code IN ('VALID','FRESH') AND cell.availability_warning IS NULL
+				        AND cell.resistance_uohm >= 0 AND cell.measured_at_epoch_ms BETWEEN
+				            EXTRACT(EPOCH FROM m.measured_at) * 1000 - ? * 1000
+				            AND EXTRACT(EPOCH FROM m.measured_at) * 1000)=?
+				""")) {
+			query.setLong(1, stageId);
+			query.setLong(2, stageRunId);
+			query.setLong(3, sampleId);
+			query.setInt(4, cellCount);
+			query.setInt(5, cellCount);
+			query.setInt(6, freshnessSeconds);
+			query.setInt(7, cellCount);
+			try (var result = query.executeQuery()) {
+				if (!result.next()) {
+					throw new IllegalArgumentException(
+							"Select the current Recovery Float FINAL_SNAPSHOT with valid resistance for every cell");
+				}
+				if ("CHARGER_OUTPUT_CURRENT".equals(command.evidenceType())) {
+					var current = number(result, 1);
+					if (current == null || command.numericValue() == null
+							|| !sameMeasurement(Math.abs(current), command.numericValue())) {
+						throw new IllegalArgumentException("CHARGER_OUTPUT_CURRENT must match the saved Recovery Float sample");
+					}
+				}
+				if ("MIDPOINT_VOLTAGE".equals(command.evidenceType())) {
+					var midpoint = number(result, 2);
+					if (midpoint == null || command.numericValue() == null || !sameMeasurement(midpoint, command.numericValue())) {
+						throw new IllegalArgumentException("MIDPOINT_VOLTAGE must match the saved Recovery Float sample");
+					}
 				}
 			}
 		}
@@ -3515,7 +3770,9 @@ public class CalibrationEventStore {
 			select.setObject(2, stringId);
 			select.setLong(3, actionId);
 			select.setLong(4, runId);
-			select.executeUpdate();
+			if (select.executeUpdate() == 1) {
+				R3SocEstimatorCheckpointRepository.clearLocked(connection, stringId);
+			}
 		}
 	}
 
@@ -3568,6 +3825,7 @@ public class CalibrationEventStore {
 					update.setObject(4, actor.id());
 					if (update.executeUpdate() != 1) throw new SQLException("Unable to record baseline selection");
 				}
+				R3SocEstimatorCheckpointRepository.clearLocked(c, stringId);
 				return readR3Detail(c, eventId);
 			});
 		}
@@ -5712,7 +5970,7 @@ public class CalibrationEventStore {
 	private static List<String> initialMissingEvidence(CalibrationEventType eventType) {
 		return switch (eventType) {
 			case INITIAL_BASELINE -> List.of("BATTERY_CHARGER_CONNECTIONS_CHECKED", "LOAD_MCB_OPEN_CONFIRMED",
-					"SAFETY_VISUAL_INSPECTION_CONFIRMED", "OPEN_CIRCUIT_VOLTAGE_REVIEWED", "CHARGE_SETPOINTS_REVIEWED",
+					"SAFETY_VISUAL_INSPECTION_CONFIRMED", "CHARGE_SETPOINTS_REVIEWED",
 					"BOOST_TARGET_REVIEWED", "FLOAT_MODE_REVIEWED", "CHARGER_MCB_OPEN_FOR_COOLDOWN",
 					"AMBIENT_TEMPERATURE_REVIEWED", "COOLDOWN_SAFETY_VALVES_REVIEWED", "TEST_LOAD_CONNECTED",
 					"DISCHARGE_CUTOFF_REVIEWED", "TEST_LOAD_DISCONNECTED",
@@ -5726,6 +5984,25 @@ public class CalibrationEventStore {
 		case SIX_MONTH_INSPECTION -> List.of("MIDPOINT_VOLTAGE", "RIPPLE_BEFORE_LOAD",
 				"LINKED_PERIODIC_CAPACITY_RECORD");
 		case PERIODIC_DISCHARGE -> List.of();
+		};
+	}
+
+	private static ArrayList<String> r3MissingEvidence(CalibrationEventType type, List<Stage> stages) {
+		return switch (type) {
+		case MONTHLY_INSPECTION -> new ArrayList<>(List.of("BATTERY_CHARGER_CONNECTIONS_CHECKED",
+				"LOAD_MCB_OPEN_CONFIRMED", "SAFETY_VISUAL_INSPECTION_CONFIRMED", "HVAC_INSPECTION",
+				"CONNECTOR_INSPECTION", "CORROSION_INSPECTION", "CASE_INSPECTION", "GROUND_IMBALANCE_INSPECTION",
+				"BASELINE_SUMMARY_REVIEWED", "RETURN_TO_SERVICE_CONFIRMATION"));
+		case SIX_MONTH_INSPECTION -> {
+			var result = new ArrayList<>(initialMissingEvidence(CalibrationEventType.INITIAL_BASELINE));
+			result.removeAll(List.of("CHARGE_SETPOINTS_REVIEWED", "BOOST_TARGET_REVIEWED", "FLOAT_MODE_REVIEWED"));
+			if (!stages.isEmpty() && stages.stream().noneMatch(stage -> stage.type() == CalibrationStageType.BASELINE_CAPTURE)) {
+				result.removeAll(List.of("LOAD_CONNECTED_CONFIRMATION", "RIPPLE_AFTER_LOAD",
+						"CHARGER_MCB_OPEN_CONFIRMATION", "VOC_BASELINE_CONFIRMATION"));
+			}
+			yield result;
+		}
+		default -> new ArrayList<>(initialMissingEvidence(type));
 		};
 	}
 

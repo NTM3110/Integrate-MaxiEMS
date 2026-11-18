@@ -3,6 +3,7 @@ package io.openems.edge.bms.service.calibration.implement;
 import io.openems.edge.bms.service.calibration.implement.persistence.CalibrationStoreTestAccess;
 import io.openems.edge.bms.service.calibration.implement.monitors.ChargeStageMonitor;
 import io.openems.edge.bms.service.calibration.implement.monitors.CooldownStageMonitor;
+import io.openems.edge.bms.service.calibration.implement.monitors.DischargeStageMonitor;
 import io.openems.edge.bms.service.calibration.implement.monitors.FloatChargeStageMonitor;
 import io.openems.edge.bms.service.calibration.implement.monitors.InspectionStageMonitor;
 import io.openems.edge.bms.service.calibration.implement.monitors.VocBaselineMonitor;
@@ -15,12 +16,15 @@ import io.openems.edge.bms.service.calibration.model.CalibrationStageType;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
+import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 
 import org.junit.Test;
@@ -38,6 +42,35 @@ public class CalibrationMeasurementAndStageMonitorTest {
 		assertEquals(List.of(), CalibrationDischargeSampling.ratedCapacityMilestones(100, 5.2, 9.9));
 		assertEquals(List.of(10.0, 20.0), CalibrationDischargeSampling.ratedCapacityMilestones(200, 9, 20.5));
 		assertEquals(List.of(7.5, 15.0), CalibrationDischargeSampling.ratedCapacityMilestones(150, 7, 15));
+	}
+
+	@Test
+	public void workerPublishesZeroAhSafetyCutoffAndContinuesToTrackTheStoppedCurrent() {
+		var config = CalibrationTestFixtures.initial(DischargeCurrentDirection.POSITIVE);
+		long firstAt = CalibrationTestFixtures.BASE_TIME;
+		var underLoad = CalibrationTestFixtures.measurement(config, 1, firstAt, 20, 25, 1.6, 2.2, 2.2);
+		var monitor = new DischargeStageMonitor();
+		var latch = monitor.evaluate(config, CalibrationStageType.DISCHARGE, underLoad, null, firstAt).checkpoint();
+		assertEquals(DischargeStageMonitor.SafetyState.LATCHED, latch.effectiveSafetyState());
+		assertEquals(0d, latch.frozenUsedAh(), 0d);
+		assertEquals(0d, latch.perCellState().get(1).cellUsableCapacityAh(), 0d);
+
+		var event = new CalibrationEventModels.WorkerEvent(1, 2, UUID.randomUUID(), "str1", config,
+				1, CalibrationStageType.DISCHARGE, CalibrationEventModels.StageState.ACTIVE, new JsonObject(),
+				null, null, null, 3L, 1, "CONTROLLED_DISCHARGE", CalibrationEventModels.ProcessState.ACTIVE,
+				"CONTINUOUS", new JsonObject(), new Gson().toJsonTree(latch));
+		var progress = CalibrationEventWorker.estimatorContext(event, firstAt).cells().get(1);
+		assertTrue(progress.cutoffReached());
+		assertNull(progress.cutoffCapacityAh());
+
+		long stoppedAt = firstAt + 1_000;
+		var disconnected = CalibrationTestFixtures.measurement(config, 2, stoppedAt, 0, 25, 1.95, 2.2, 2.2);
+		var next = (DischargeStageMonitor.Checkpoint) CalibrationEventWorker.evaluate(event, disconnected, stoppedAt)
+				.checkpoint();
+		assertEquals(DischargeStageMonitor.SafetyState.LATCHED, next.effectiveSafetyState());
+		assertEquals(0d, next.frozenUsedAh(), 0d);
+		assertEquals(stoppedAt, next.lastCurrentMeasuredAt());
+		assertEquals(0d, next.lastDomainCurrentA(), 0d);
 	}
 
 	@Test

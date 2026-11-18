@@ -52,7 +52,11 @@ public interface MonitoringAlarmService {
 		}
 	}
 
-    record TriggerFacts(String referenceKind,Double referenceValue,String unit) { }
+	record TriggerFacts(String referenceKind, Double referenceValue, String unit, Long sampleId) {
+		public TriggerFacts(String referenceKind, Double referenceValue, String unit) {
+			this(referenceKind, referenceValue, unit, null);
+		}
+	}
 	/** Last publication committed by the alarm processor for one string. */
 	record ProcessorCheckpoint(UUID publicationGeneration, Long publicationRevision, Instant processedAt) {
 		public static ProcessorCheckpoint unavailable() {

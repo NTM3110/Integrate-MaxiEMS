@@ -16,7 +16,17 @@ public record InitialBaselineReferenceDataset(long calibrationEventId, UUID stri
 		int cellCount, double ratedCapacityAh, Instant completedAt, Instant approvedAt, UUID approvedBy,
 		CurveVersion curve, PersistedSnapshot recoveryFloatSnapshot, PersistedSnapshot vocSnapshot,
 		Map<String, Evidence> evidence, List<CellCutoff> cellCutoffs, List<CurvePoint> curvePoints,
-		Map<Integer, CellCapacityReference> cellCapacityReferences, Instant selectedAt) {
+		Map<Integer, CellCapacityReference> cellCapacityReferences, Instant selectedAt, Long selectionEpoch) {
+
+	public InitialBaselineReferenceDataset(long calibrationEventId, UUID stringId, String stringKey,
+			int cellCount, double ratedCapacityAh, Instant completedAt, Instant approvedAt, UUID approvedBy,
+			CurveVersion curve, PersistedSnapshot recoveryFloatSnapshot, PersistedSnapshot vocSnapshot,
+			Map<String, Evidence> evidence, List<CellCutoff> cellCutoffs, List<CurvePoint> curvePoints,
+			Map<Integer, CellCapacityReference> cellCapacityReferences, Instant selectedAt) {
+		this(calibrationEventId, stringId, stringKey, cellCount, ratedCapacityAh, completedAt, approvedAt, approvedBy,
+				curve, recoveryFloatSnapshot, vocSnapshot, evidence, cellCutoffs, curvePoints, cellCapacityReferences,
+				selectedAt, null);
+	}
 
 	public InitialBaselineReferenceDataset {
 		evidence = Map.copyOf(evidence);
@@ -48,7 +58,8 @@ public record InitialBaselineReferenceDataset(long calibrationEventId, UUID stri
 	public io.openems.edge.bms.service.calculation.model.SocEstimatorCheckpoint.BaselineSelection selection() {
 		return this.curve == null || this.selectedAt == null ? null
 				: new io.openems.edge.bms.service.calculation.model.SocEstimatorCheckpoint.BaselineSelection(
-						this.calibrationEventId, this.curve.calibrationProcessId(), this.curve.processAttemptNumber(), this.selectedAt);
+						this.calibrationEventId, this.curve.calibrationProcessId(), this.curve.processAttemptNumber(),
+						this.selectedAt, this.selectionEpoch);
 	}
 
 	private static Map<Integer, CellCapacityReference> capacityReferences(List<CellCutoff> cutoffs) {

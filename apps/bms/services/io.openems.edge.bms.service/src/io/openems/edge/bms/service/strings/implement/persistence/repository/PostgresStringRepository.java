@@ -25,6 +25,11 @@ public class PostgresStringRepository implements StringRepository {
 	private BmsDatabase database;
 
 	@Override
+	public boolean requiresNominalVoltages() {
+		return this.database.usesR3Schema();
+	}
+
+	@Override
 	public List<Definition> list() throws SQLException {
 		if (this.database.usesR3Schema()) {
 			return new R3StringRepository(this.database).list();
@@ -156,13 +161,18 @@ public class PostgresStringRepository implements StringRepository {
 	}
 
 	static Definition map(ResultSet result) throws SQLException {
+		return map(result, null, null);
+	}
+
+	static Definition map(ResultSet result, Double nominalCellVoltageV, Integer ratedVoltageV) throws SQLException {
 		return new Definition(result.getObject("id", UUID.class), result.getInt("string_index"), result.getString("string_key"),
 				result.getString("display_name"), result.getInt("cell_count"), result.getString("brand"), result.getString("model"),
 				result.getDouble("capacity_ah"), requiredDouble(result, "cutoff_voltage"),
 				requiredDouble(result, "float_voltage"), requiredDouble(result, "boost_voltage"),
 				result.getDouble("rated_resistance_uohm"), 0, 0, 0, 0, result.getString("bridge_id"), result.getInt("start_ta_unit_id"),
 				io.openems.edge.bms.service.strings.model.SocCheckpointPolicy.parse(result.getString("soc_checkpoint_policy")),
-				result.getDouble("float_voltage_tolerance_v"), result.getDouble("boost_voltage_tolerance_v"));
+				result.getDouble("float_voltage_tolerance_v"), result.getDouble("boost_voltage_tolerance_v"),
+				nominalCellVoltageV, ratedVoltageV);
 	}
 
 	private static UUID resolveIdentity(java.sql.Connection connection, int stringIndex, String stringKey)

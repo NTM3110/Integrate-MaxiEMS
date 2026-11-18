@@ -167,6 +167,15 @@ public class BmsMonitoringJsonApi implements JsonApi {
 		json.addProperty("publicationGeneration", value.publicationGeneration().toString());
 		json.addProperty("publicationRevision", value.publicationRevision());
 		json.addProperty("referenceAvailable", value.referenceAvailable());
+		var testReference = value.alarmTestReference();
+		if (testReference != null) {
+			var reference = new JsonObject();
+			reference.addProperty("calibrationEventId", testReference.calibrationEventId());
+			reference.addProperty("eventType", testReference.eventType());
+			reference.addProperty("approvedAt", testReference.approvedAt().toString());
+			reference.addProperty("floatSampleId", testReference.floatSampleId());
+			json.add("alarmTestReference", reference);
+		}
 		var evaluations = new JsonObject();
 		value.alarmEvaluations().forEach((alarm, evaluation) -> evaluations.addProperty(alarm.name(), evaluation.name()));
 		json.add("alarmEvaluations", evaluations);
@@ -336,6 +345,14 @@ public class BmsMonitoringJsonApi implements JsonApi {
         json.addProperty("triggerPolicyVersion",value.triggerPolicyVersion());
         json.addProperty("triggerReferenceKind",value.triggerFacts()==null?null:value.triggerFacts().referenceKind());
         json.addProperty("triggerReferenceValue",value.triggerFacts()==null?null:value.triggerFacts().referenceValue());
+		json.addProperty("triggerReferenceSampleId", value.triggerFacts() == null ? null : value.triggerFacts().sampleId());
+		if (value.reference() != null) {
+			var reference = new JsonObject();
+			reference.addProperty("calibrationEventId", value.reference().calibrationEventId());
+			reference.addProperty("calibrationProcessId", value.reference().calibrationProcessId());
+			reference.addProperty("processAttemptNumber", value.reference().processAttemptNumber());
+			json.add("triggerReference", reference);
+		}
         json.addProperty("unit",value.triggerFacts()==null?null:value.triggerFacts().unit());
 		json.addProperty("raiseSamples", value.raiseSamples());
 		json.addProperty("clearSamples", value.clearSamples());

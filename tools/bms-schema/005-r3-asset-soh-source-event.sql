@@ -6,7 +6,7 @@ DECLARE
     installed integer;
 BEGIN
     SELECT installed_schema_version INTO installed FROM bms.site WHERE id=1;
-    IF installed IN (5, 6) THEN
+    IF installed IN (5, 6, 7, 8, 9, 10, 11, 12) THEN
         RETURN;
     END IF;
     IF installed IS DISTINCT FROM 4 THEN

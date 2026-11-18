@@ -18,6 +18,7 @@ import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot.AlarmE
 import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot.CellMeasurementQuality;
 import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot.ModeEvidence;
 import io.openems.edge.bms.service.calibration.model.InitialBaselineReferenceDataset;
+import io.openems.edge.bms.service.reference.model.ApprovedTestReference;
 
 /** Pure function that derives the complete monitoring frame from one snapshot. */
 public final class BmsMonitoringEvaluator {
@@ -54,13 +55,14 @@ public final class BmsMonitoringEvaluator {
 			InitialBaselineReferenceDataset baseline, ActiveCalibrationContext context,
 			BmsMonitoringPolicy policy, BmsCurrentDirectionMapping currentDirectionMapping,
 			ModeEvidence mode, long nowMillis) {
-		return evaluate(stringKey, snapshot, baseline, context, policy, currentDirectionMapping, mode, nowMillis, false);
+		return evaluate(stringKey, snapshot, baseline, context, policy, currentDirectionMapping, mode, nowMillis, false, false, null);
 	}
 
 	static BmsMonitoringSnapshot evaluate(String stringKey, BmsCalculationSnapshot snapshot,
 			InitialBaselineReferenceDataset baseline, ActiveCalibrationContext context,
 			BmsMonitoringPolicy policy, BmsCurrentDirectionMapping currentDirectionMapping,
-			ModeEvidence mode, long nowMillis, boolean sourceUnavailable) {
+			ModeEvidence mode, long nowMillis, boolean sourceUnavailable, boolean usesApprovedTestReference,
+			ApprovedTestReference testReference) {
 		if (snapshot == null) throw new IllegalArgumentException("snapshot is required");
 		if (context == null) context = ActiveCalibrationContext.none();
 		if (policy == null) policy = BmsMonitoringPolicy.defaults();
@@ -70,11 +72,13 @@ public final class BmsMonitoringEvaluator {
 		var alarms = EnumSet.noneOf(Alarm.class);
 		var details = new ArrayList<AlarmDetail>();
 		var cells = new LinkedHashMap<Integer, BmsMonitoringSnapshot.CellMeasurements>();
-		var resistanceReferences = new LinkedHashMap<Integer, Integer>();
-		if (baseline != null && baseline.recoveryFloatSnapshot() != null) {
+		var resistanceReferences = new LinkedHashMap<Integer, Double>();
+		if (usesApprovedTestReference && testReference != null) {
+			resistanceReferences.putAll(testReference.cellResistancesUohm());
+		} else if (!usesApprovedTestReference && baseline != null && baseline.recoveryFloatSnapshot() != null) {
 			for (var referenceCell : baseline.recoveryFloatSnapshot().cells()) {
 				if (referenceCell.resistanceUohm() != null) {
-					resistanceReferences.put(referenceCell.cellIndex(), referenceCell.resistanceUohm());
+					resistanceReferences.put(referenceCell.cellIndex(), referenceCell.resistanceUohm().doubleValue());
 				}
 			}
 		}
@@ -137,7 +141,8 @@ public final class BmsMonitoringEvaluator {
 			var resistanceThreshold = cell.resistanceAlarmThresholdUohm();
 			if (finite(cell.resistanceUohm()) && resistanceThreshold != null && cell.resistanceUohm() > resistanceThreshold) {
 				add(alarms, details, Alarm.CELL_RESISTANCE, entry.getKey(), cell.resistanceUohm(),
-						resistanceThreshold, "Cell resistance exceeds its Initial Baseline");
+						resistanceThreshold, usesApprovedTestReference ? "Cell resistance exceeds the approved test reference"
+								: "Cell resistance exceeds its Initial Baseline");
 			}
 			if (finite(cell.temperatureC())) {
 				if (finite(averageTemperature)
@@ -175,8 +180,12 @@ public final class BmsMonitoringEvaluator {
 					imbalance, policy.midpointImbalanceV(), "Midpoint half-string imbalance is high");
 		}
 
-		var floatEvidence = baseline == null ? null : baseline.evidence().get("CHARGER_OUTPUT_CURRENT");
-		Double floatReference = floatEvidence == null ? null : floatEvidence.numericValue();
+		var floatEvidence = usesApprovedTestReference || baseline == null
+				? null : baseline.evidence().get("CHARGER_OUTPUT_CURRENT");
+		Double floatReference = usesApprovedTestReference
+				? testReference == null || testReference.floatCurrentA() == null
+						? null : testReference.floatCurrentA().doubleValue()
+				: floatEvidence == null ? null : floatEvidence.numericValue();
 		Double floatThreshold = finite(floatReference) && floatReference >= 0
 				? floatReference * policy.floatCurrentBaselineMultiplier() : null;
         Double chargeThreshold=context.chargeCurrentLimitA();
@@ -193,7 +202,8 @@ public final class BmsMonitoringEvaluator {
 		boolean chargeMode = validMode && (mode.mode() == BmsMonitoringSnapshot.OperatingMode.CHARGING || floatMode);
 		if (floatMode && chargeCurrent != null && floatThreshold != null && chargeCurrent > floatThreshold) add(alarms, details,
 				Alarm.FLOAT_CHARGE_OVERCURRENT, null, chargeCurrent, floatThreshold,
-				"Float current exceeds Initial Baseline multiplier");
+				usesApprovedTestReference ? "Float current exceeds the approved test reference multiplier"
+						: "Float current exceeds Initial Baseline multiplier");
 		if (chargeMode && chargeCurrent != null && chargeThreshold != null && chargeCurrent > chargeThreshold) add(alarms, details,
 				Alarm.CHARGE_OVERCURRENT, null, chargeCurrent, chargeThreshold, "Charge current exceeds applied limit");
 
@@ -272,7 +282,7 @@ public final class BmsMonitoringEvaluator {
 				Instant.ofEpochMilli(snapshot.capturedAt()), snapshot.currentMeasuredAt(), snapshot.currentQuality(), stale,
 				reference, string, cells, thresholds, context, mode, currentDirectionMapping, alarms, alarmMask, details,
 				snapshot.stringWarning(), snapshot, snapshot.generation(), snapshot.sequence(), evaluations,
-				snapshot.socEstimator(), snapshot.sohEstimator());
+				snapshot.socEstimator(), snapshot.sohEstimator(), testReference == null ? null : testReference.identity());
 	}
 
 	private static CellMeasurementQuality cellQuality(BmsCalculationSnapshot.CellQuality quality, Long ageMs,

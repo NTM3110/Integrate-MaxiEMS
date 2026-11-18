@@ -6,6 +6,7 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
 
+import io.openems.edge.bms.service.history.model.Section14Selection.Code;
 import io.openems.edge.bms.service.history.model.Section14Selection.Reason;
 import io.openems.edge.bms.service.measurement.implement.persistence.MeasurementSampleStore;
 import io.openems.edge.bms.service.measurement.implement.persistence.MeasurementSampleStore.R3Context;
@@ -23,7 +24,8 @@ public final class R3HistoryStore {
 		}
 		for (var reason : reasons) {
 			switch (reason.code()) {
-			case PERIODIC_30M, CURRENT_ABOVE_0_1C, VOLTAGE_OUTSIDE_FLOAT_BAND, DISCHARGING_30M -> {
+			case PERIODIC_30M, CURRENT_ABOVE_0_1C, VOLTAGE_OUTSIDE_FLOAT_BAND, FLOAT_VOLTAGE_ALARM,
+					DISCHARGING_30M -> {
 			}
 			default -> throw new IllegalArgumentException("Reason cannot be written to R3 history: " + reason.code());
 			}
@@ -48,9 +50,9 @@ public final class R3HistoryStore {
 		}
 		try (var insert = connection.prepareStatement("""
 				INSERT INTO bms.measurement_reason (use_id, ordinal, reason_code, occurrence_number,
-				    due_at, threshold_value, observed_value, reference_value, milestone_value)
+				    due_at, threshold_value, observed_value, reference_value, milestone_value, alarm_occurrence_id)
 				SELECT ?, (SELECT COALESCE(max(ordinal), 0) + 1 FROM bms.measurement_reason WHERE use_id=?),
-				    ?, ?, ?, ?, ?, ?, ?
+				    ?, ?, ?, ?, ?, ?, ?, ?
 				WHERE NOT EXISTS (
 				    SELECT 1 FROM bms.measurement_reason
 				    WHERE use_id=? AND reason_code=? AND occurrence_number IS NOT DISTINCT FROM ?
@@ -63,8 +65,10 @@ public final class R3HistoryStore {
 				insert.setLong(1, useId);
 				insert.setLong(2, useId);
 				setReason(insert, 3, reason);
-				insert.setLong(10, useId);
-				setReason(insert, 11, reason);
+				insert.setObject(10, reason.code() == Code.FLOAT_VOLTAGE_ALARM ? reason.occurrenceNumber() : null,
+						java.sql.Types.BIGINT);
+				insert.setLong(11, useId);
+				setReason(insert, 12, reason);
 				insert.executeUpdate();
 			}
 		}

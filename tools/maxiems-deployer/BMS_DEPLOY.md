@@ -253,7 +253,7 @@ ls -lah /opt/maxiems/releases
 ```
 
 Thư mục release chứa `manifest.json`, `release.txt`, `edge/openems.jar`, `ui/`,
-`bootstrap/`, `components/`, `remote/` và `prerequisites/`. Cấu hình, database
+`bootstrap/`, `components/`, `database/bms-schema/`, `remote/` và `prerequisites/`. Cấu hình, database
 và cache runtime nằm ngoài release như sơ đồ trên. Release cũ chưa có
 `release.txt` thì đọc `manifest.json` thay thế:
 
@@ -264,6 +264,18 @@ jq '{releaseId, buildTimestampUtc, gitRevision, payloadHash}' /opt/maxiems/curre
 Máy cũ có `openems` home `/var/lib/maxiems` được chấp nhận; installer giữ nguyên
 home đó và không mở rộng quyền thư mục để upload. Dữ liệu được giữ khi rollback
 release; schema migration chỉ đi tiến, không tự downgrade/xóa database.
+
+### PostgreSQL R3 trong bản v0.0.37
+
+Payload chứa SQL 001–012 trong `database/bms-schema/`. Khi cài mới hoặc
+nâng cấp database R3 được quản lý, helper áp dụng toàn bộ chuỗi trong một
+transaction bằng role `maxiems_bms` rồi bật `r3Schema=true`. Schema đích là
+v12, gồm 29 bảng, 778 cột và 70 khóa ngoại. Lỗi migration hoàn tác transaction.
+
+Database legacy có `bms.schema_version` cần chuyển dữ liệu sang R3 trước khi
+triển khai bản này. Helper báo lỗi khi gặp schema legacy và giữ dữ liệu hiện có.
+Với bản cài mới, tài khoản BMS đầu tiên dùng `admin/admin`. Với database R3
+đã có tài khoản, bước nâng cấp giữ mật khẩu và dữ liệu tài khoản đã lưu.
 
 ## Kiểm tra và truy cập
 

@@ -4,13 +4,17 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.lang.reflect.Field;
 import java.util.List;
+import java.util.UUID;
 
 import org.junit.Test;
 
 import io.openems.edge.bms.service.strings.contracts.BmsStringManager;
+import io.openems.edge.bms.service.strings.contracts.StringRepository;
 import io.openems.edge.bms.service.strings.implement.lifecycle.BmsStringDataReader;
 import io.openems.edge.bms.service.strings.model.BmsStringModels.Definition;
 import io.openems.edge.bms.service.strings.model.BmsStringModels.Detail;
@@ -86,6 +90,33 @@ public class StringManagementServiceTest {
 		assertEquals(1, manager.updateCount);
 		assertEquals("Legacy display name", manager.lastUpdated.stringName());
 		assertSame(manager.lastUpdated, reader.lastDefinition);
+	}
+
+	@Test
+	public void r3AdminMutationsRequireNominalVoltagesAndPreserveKnownSelectionsOnCompatibleUpdate() throws Exception {
+		var actor = UUID.randomUUID();
+		var plain = definition(1, "String 1");
+		var selected = plain.withNominalVoltages(1.2, 220);
+		var manager = new RecordingManager(null);
+		var repository = mock(StringRepository.class);
+		when(repository.requiresNominalVoltages()).thenReturn(true);
+		var service = new StringManagementService();
+		setField(service, "stringManager", manager);
+		setField(service, "dataReader", new RecordingReader(new Detail(selected, false, "test", null, List.of(), null)));
+		setField(service, "repository", repository);
+
+		assertThrows(IllegalArgumentException.class, () -> service.create(plain, actor));
+		assertEquals(0, manager.createCount);
+		service.create(selected, actor);
+		assertEquals(1.2, manager.lastCreated.nominalCellVoltageV(), 0);
+		assertEquals(Integer.valueOf(220), manager.lastCreated.ratedVoltageV());
+
+		service.update(plain, null, actor);
+		assertEquals(1.2, manager.lastUpdated.nominalCellVoltageV(), 0);
+		assertEquals(Integer.valueOf(220), manager.lastUpdated.ratedVoltageV());
+		manager.definition = plain;
+		assertThrows(IllegalArgumentException.class, () -> service.update(plain, null, actor));
+		assertEquals(1, manager.updateCount);
 	}
 
 	private static Definition definition() {

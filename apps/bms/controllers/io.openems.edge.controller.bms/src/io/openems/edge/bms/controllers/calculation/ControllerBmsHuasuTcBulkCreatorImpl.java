@@ -178,7 +178,7 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 	}
 
 	@Deactivate
-	protected void deactivate() {
+	protected synchronized void deactivate() {
 		this.socEngines.clear();
 		this.estimatorStates.clear();
 		this.floatCandidateSince.clear();
@@ -247,7 +247,7 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 	}
 
 	@Override
-	public void run() throws OpenemsNamedException {
+	public synchronized void run() throws OpenemsNamedException {
 		/*
 		 * Older installations used the default stringId="string" instance only to
 		 * force controller.bms activation. The API is now a separate immediate
@@ -710,7 +710,9 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 		var store = this.checkpointStore;
 		if (store == null) return;
 		this.lastCheckpointRestoreIdentity = referenceIdentity;
+		long configVersionId = this.config.configVersionId();
 		store.latest(this.config.stringKey())
+				.filter(value -> value.configVersionId() == null || value.configVersionId() == configVersionId)
 				.flatMap(value -> SocEstimatorCheckpointValidator.restore(value, this.config.stringKey(), cellCount,
 						referenceIdentity, currentMeasuredAt, this.config.estimatorMaximumGapSeconds() * 1_000L))
 				.ifPresent(this.estimatorStates::putAll);
@@ -900,7 +902,8 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 		}
 		store.publish(new SocEstimatorCheckpoint(SocEstimatorCheckpoint.CURRENT_SCHEMA_VERSION,
 				this.config.stringKey(), snapshot.configuredCellCount(), snapshot.generation(),
-				snapshot.sequence(), snapshot.currentMeasuredAt(), inputs.baseline().selection(), cells));
+				snapshot.sequence(), snapshot.currentMeasuredAt(), inputs.baseline().selection(), cells,
+				snapshot.configVersionId()));
 	}
 
 	static CurrentProvenance adaptCurrent(Value<Integer> value, boolean communicationFailed,

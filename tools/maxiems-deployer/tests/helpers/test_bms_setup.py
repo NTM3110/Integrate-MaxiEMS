@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 import hashlib
+import re
 
 ROOT = Path(__file__).resolve().parents[2]
 loader = importlib.machinery.SourceFileLoader('bms_setup', str(ROOT / 'remote/usr/local/libexec/maxiems-bms-setup'))
@@ -25,8 +26,12 @@ class SetupTests(unittest.TestCase):
         self.password = b'admin'
         self.role = False
         self.database = False
+        self.schema = False
+        self.legacy_schema = False
+        self.schema_version = None
         self.patches = [patch.object(module, 'sql', self.sql), patch.object(module.os, 'chown'),
-                        patch.object(module.pwd, 'getpwnam')]
+                        patch.object(module.pwd, 'getpwnam'),
+                        patch.object(module, 'SCHEMA', ROOT.parent / 'bms-schema')]
         for p in self.patches:
             p.start()
             self.addCleanup(p.stop)
@@ -43,9 +48,20 @@ class SetupTests(unittest.TestCase):
             self.role = True
         if query.startswith('CREATE DATABASE'):
             self.database = True
+        if query.startswith("SELECT to_regnamespace"):
+            return 't' if self.schema else 'f'
+        if query.startswith("SELECT to_regclass('bms.schema_version')"):
+            return 't' if self.legacy_schema else 'f'
+        if query.startswith("SELECT to_regclass('bms.site')"):
+            return 't' if self.schema and not self.legacy_schema else 'f'
+        if query.startswith('SELECT installed_schema_version'):
+            return str(self.schema_version) if self.schema_version else ''
+        if query.startswith('BEGIN;\nSET LOCAL ROLE maxiems_bms;'):
+            self.schema, self.schema_version = True, 12
+            return ''
         if 'schema_version' in query:
             return '8'
-        if 'JOIN bms.auth_user_role' in query:
+        if 'JOIN bms.auth_user_role' in query or query.startswith('SELECT count(*) FROM bms.account'):
             return '1'
         if 'encode(password_hash' in query:
             salt = b'0123456789abcdef'
@@ -169,7 +185,12 @@ class SetupTests(unittest.TestCase):
         self.assertTrue(all('batchLogMode="SUMMARY_AND_FAILURES"' in bridge for bridge in bridges))
         self.assertIn('bootstrapAdminPassword="admin"', module.config_path(module.AUTH_PID).read_text())
         self.assertEqual(0o600, (module.STATE / 'database.json').stat().st_mode & 0o777)
-        self.assertFalse(any('CREATE TABLE' in q for q in self.statements))
+        self.assertIn('r3Schema=B"true"', module.config_path(module.DB_PID).read_text())
+        migration = next(q for q in self.statements if q.startswith('BEGIN;'))
+        self.assertEqual(1, len(re.findall(r'^BEGIN;$', migration, re.M)))
+        self.assertEqual(1, len(re.findall(r'^COMMIT;$', migration, re.M)))
+        self.assertIn('CREATE TABLE bms.account', migration)
+        self.assertIn('trigger_reference_sample_id', migration)
         module.ready()
         self.assertTrue((module.STATE / 'ready').exists())
 
@@ -183,9 +204,63 @@ class SetupTests(unittest.TestCase):
         self.password = b'changed-password'
         module.setup('real')
         module.ready()
-        self.assertEqual('existing custom connection', db.read_text())
+        self.assertEqual('existing custom connection\nr3Schema=B"true"\n', db.read_text())
         self.assertEqual(before, (module.STATE / 'database.json').read_bytes())
         self.assertFalse(any(q.startswith('CREATE') for q in self.statements))
+
+    def test_r3_upgrade_preserves_credentials_and_enables_only_r3_setting(self):
+        module.setup('real')
+        db = module.config_path(module.DB_PID)
+        original = db.read_text().replace('r3Schema=B"true"', 'r3Schema=B"false"')
+        db.write_text(original)
+        credential = (module.STATE / 'database.json').read_bytes()
+        self.schema_version = 11
+        self.statements.clear()
+        module.setup('real')
+        self.assertEqual(12, self.schema_version)
+        self.assertEqual(original.replace('r3Schema=B"false"', 'r3Schema=B"true"'), db.read_text())
+        self.assertEqual(credential, (module.STATE / 'database.json').read_bytes())
+        self.assertFalse(any(q.startswith('CREATE ROLE') or q.startswith('CREATE DATABASE') for q in self.statements))
+
+    def test_failed_r3_upgrade_does_not_publish_config_or_profile(self):
+        self.schema, self.schema_version = True, 11
+        def fail_migration(query, database='postgres'):
+            if query.startswith('BEGIN;'):
+                raise RuntimeError('migration rejected')
+            return self.sql(query, database)
+        with patch.object(module, 'sql', side_effect=fail_migration):
+            with self.assertRaisesRegex(RuntimeError, 'migration rejected'):
+                module.setup('real')
+        self.assertFalse(module.config_path(module.DB_PID).exists())
+        self.assertFalse((module.STATE / module.PROFILE_MARKER).exists())
+        self.assertEqual(11, self.schema_version)
+
+    def test_legacy_schema_requires_explicit_migration_without_config_change(self):
+        self.schema = self.legacy_schema = True
+        with self.assertRaisesRegex(RuntimeError, 'Legacy BMS database requires an explicit data migration'):
+            module.setup('real')
+        self.assertFalse(module.config_path(module.DB_PID).exists())
+        self.assertFalse(any(q.startswith('BEGIN;') for q in self.statements))
+
+    def test_future_schema_is_rejected_before_migration(self):
+        self.schema, self.schema_version = True, 13
+        with self.assertRaisesRegex(RuntimeError, 'version is unsupported'):
+            module.setup('real')
+        self.assertFalse(any(q.startswith('BEGIN;') for q in self.statements))
+
+    def test_missing_migration_is_rejected_before_schema_queries(self):
+        with patch.object(module, 'SCHEMA', Path(self.temp.name) / 'missing'):
+            with self.assertRaisesRegex(RuntimeError, 'complete R3 migration sequence'):
+                module.provision_r3_schema()
+        self.assertEqual([], self.statements)
+
+    def test_ready_rejects_incomplete_r3_version(self):
+        module.setup('real')
+        self.schema_version = 11
+        with patch.object(module.time, 'monotonic', side_effect=[0, 1, 181]), patch.object(module.time, 'sleep'):
+            with self.assertRaisesRegex(RuntimeError, 'did not become ready'):
+                module.ready()
+        self.assertFalse((module.STATE / 'ready').exists())
 
     def test_unmanaged_database_is_never_adopted_or_reset(self):
         self.database = True

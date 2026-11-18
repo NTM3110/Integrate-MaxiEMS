@@ -6,9 +6,11 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import org.junit.Test;
@@ -30,8 +32,65 @@ import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot.ModeQu
 import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot.ModeSource;
 import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot.OperatingMode;
 import io.openems.edge.bms.service.calibration.model.InitialBaselineReferenceDataset;
+import io.openems.edge.bms.service.reference.model.ApprovedTestReference;
 
 public class BmsMonitoringEvaluatorTest {
+
+	@Test
+	public void evaluatesAllTwelveTableIiAlarmSignalsFromLiveMeasurements() {
+		long now = 1_000_000L;
+		var cells = Map.of(
+				1, new BmsCalculationSnapshot.Cell(1, 1.6, 50., 2_300, 64., 90., null, null),
+				2, new BmsCalculationSnapshot.Cell(2, 2.4, 41., 1_800, 66., 92., null, null));
+		var high = new BmsCalculationSnapshot(UUID.randomUUID(), 1, now, 2, 41., -41., now,
+				CurrentQuality.FRESH, null, 65., 90., 245., 126., 2., 45.5, 2050.,
+				2.4, 2, 1.6, 1, 50., 1, 41., 2, 2300, 1, 1800, 2, cells, null);
+		var frame = BmsMonitoringEvaluator.evaluate("str1", high, baseline(), ActiveCalibrationContext.none(),
+				BmsMonitoringPolicy.defaults(), BmsCurrentDirectionMapping.POSITIVE,
+				mode(high, OperatingMode.FLOAT), now);
+		assertEquals(Set.of(Alarm.LOW_CELL_VOLTAGE, Alarm.HIGH_CELL_VOLTAGE, Alarm.BATTERY_VOLTAGE_HIGH,
+				Alarm.CELL_RESISTANCE, Alarm.CELL_TEMPERATURE, Alarm.FLOAT_CHARGE_OVERCURRENT,
+				Alarm.CHARGE_OVERCURRENT, Alarm.LOW_SOC, Alarm.HIGH_AMBIENT_TEMPERATURE, Alarm.MIDPOINT_VOLTAGE),
+				frame.activeAlarms());
+		var expectedThresholds = Map.of(
+				Alarm.LOW_CELL_VOLTAGE, 1.7,
+				Alarm.HIGH_CELL_VOLTAGE, 2.2,
+				Alarm.BATTERY_VOLTAGE_HIGH, 242.,
+				Alarm.CELL_RESISTANCE, 2250.,
+				Alarm.FLOAT_CHARGE_OVERCURRENT, 0.3,
+				Alarm.CHARGE_OVERCURRENT, 40.,
+				Alarm.LOW_SOC, 70.,
+				Alarm.HIGH_AMBIENT_TEMPERATURE, 40.,
+				Alarm.MIDPOINT_VOLTAGE, 2.);
+		for (var entry : expectedThresholds.entrySet()) {
+			var detail = frame.alarmDetails().stream().filter(d -> d.alarm() == entry.getKey()).findFirst().orElseThrow();
+			assertEquals(entry.getKey().name(), entry.getValue(), detail.thresholdValue(), 1e-9);
+			assertEquals(AlarmEvaluation.AVAILABLE, frame.alarmEvaluations().get(entry.getKey()));
+		}
+		for (var alarm : List.of(Alarm.LOW_CELL_VOLTAGE, Alarm.HIGH_CELL_VOLTAGE, Alarm.CELL_RESISTANCE)) {
+			var cell = frame.alarmDetails().stream().filter(d -> d.alarm() == alarm).findFirst().orElseThrow().cellIndex();
+			assertEquals(Integer.valueOf(alarm == Alarm.HIGH_CELL_VOLTAGE ? 2 : 1), cell);
+		}
+		assertEquals(List.of(47., 49.5), frame.alarmDetails().stream()
+				.filter(d -> d.alarm() == Alarm.CELL_TEMPERATURE && d.cellIndex() == 1)
+				.map(d -> d.thresholdValue()).sorted().toList());
+
+		var low = snapshot(now, 199., 0., 1800, 90.);
+		frame = BmsMonitoringEvaluator.evaluate("str1", low, baseline(), ActiveCalibrationContext.none(),
+				BmsMonitoringPolicy.defaults(), BmsCurrentDirectionMapping.POSITIVE,
+				mode(low, OperatingMode.FLOAT), now);
+		var lowDetail = frame.alarmDetails().stream().filter(d -> d.alarm() == Alarm.BATTERY_VOLTAGE_LOW)
+				.findFirst().orElseThrow();
+		assertEquals(200., lowDetail.thresholdValue(), 0);
+		assertEquals(199., lowDetail.observedValue(), 0);
+
+		var missing = withFirstCell(low, now, CellQuality.UNAVAILABLE, "TA_COMMUNICATION_FAILED");
+		frame = BmsMonitoringEvaluator.evaluate("str1", missing, baseline(), ActiveCalibrationContext.none(),
+				BmsMonitoringPolicy.defaults(), BmsCurrentDirectionMapping.POSITIVE,
+				mode(missing, OperatingMode.FLOAT), now);
+		assertTrue(frame.alarmDetails().stream()
+				.anyMatch(d -> d.alarm() == Alarm.SENSOR_MODULE_FAILURE && Integer.valueOf(1).equals(d.cellIndex())));
+	}
 
 	@Test
 	public void noReferenceRetainsFullTelemetryAndIndependentAlarms() {
@@ -467,6 +526,43 @@ public class BmsMonitoringEvaluatorTest {
         assertEquals(AlarmEvaluation.INVALID, frame.alarmEvaluations().get(Alarm.CELL_RESISTANCE));
         assertNull(frame.cells().get(1).resistanceAlarmThresholdUohm());
     }
+	@Test
+	public void r3AlarmThresholdsUseLatestApprovalWithoutReplacingCapacityBaseline() {
+		long now = 1_000_000L;
+		var source = snapshot(now, 253, -0.5, 3_000, 90);
+		var capacityBaseline = baseline();
+		var identity = new ApprovedTestReference.Identity(83, "SIX_MONTH_INSPECTION", Instant.EPOCH, 132L);
+		var latest = new ApprovedTestReference(identity, null, BigDecimal.valueOf(253), BigDecimal.valueOf(0.2),
+				null, null, null, null, Map.of(1, 2_800.0));
+		var policy = BmsMonitoringPolicy.defaults();
+		var context = ActiveCalibrationContext.none();
+		var direction = BmsCurrentDirectionMapping.POSITIVE;
+		var mode = mode(source, OperatingMode.FLOAT);
+		var frame = BmsMonitoringEvaluator.evaluate("str1", source, capacityBaseline, context, policy, direction,
+				mode, now, false, true, latest);
+
+		assertEquals(42, frame.reference().calibrationEventId());
+		assertEquals(identity, frame.alarmTestReference());
+		assertEquals(0.6, frame.thresholds().floatChargeOvercurrentA(), 1e-9);
+		assertEquals(3_500.0, frame.cells().get(1).resistanceAlarmThresholdUohm(), 0);
+		assertEquals(AlarmEvaluation.INVALID, frame.cells().get(2).resistanceAlarmEvaluation());
+		assertFalse(frame.activeAlarms().contains(Alarm.CELL_RESISTANCE));
+		assertFalse(frame.activeAlarms().contains(Alarm.FLOAT_CHARGE_OVERCURRENT));
+
+		var missing = new ApprovedTestReference(identity, null, null, null, null, null, null, null, Map.of());
+		var missingFrame = BmsMonitoringEvaluator.evaluate("str1", source, capacityBaseline, context, policy,
+				direction, mode, now, false, true, missing);
+		assertEquals(AlarmEvaluation.INVALID, missingFrame.alarmEvaluations().get(Alarm.CELL_RESISTANCE));
+		assertEquals(AlarmEvaluation.INVALID, missingFrame.alarmEvaluations().get(Alarm.FLOAT_CHARGE_OVERCURRENT));
+		assertEquals(identity, missingFrame.alarmTestReference());
+		assertNull(missingFrame.thresholds().floatChargeOvercurrentA());
+
+		var afterRestart = BmsMonitoringEvaluator.evaluate("str1", source, capacityBaseline, context, policy,
+				direction, mode, now, false, true, null);
+		assertEquals(AlarmEvaluation.INVALID, afterRestart.alarmEvaluations().get(Alarm.CELL_RESISTANCE));
+		assertEquals(AlarmEvaluation.INVALID, afterRestart.alarmEvaluations().get(Alarm.FLOAT_CHARGE_OVERCURRENT));
+	}
+
 	@Test
 	public void sparseBaselineCannotSupplyAResistanceReferenceForAnotherCell() {
 		long now = 1_000_000L;

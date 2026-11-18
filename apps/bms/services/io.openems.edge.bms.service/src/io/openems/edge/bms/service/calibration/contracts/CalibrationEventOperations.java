@@ -93,6 +93,9 @@ public interface CalibrationEventOperations {
 
 	EventDetail completeProcess(CompleteProcessCommand command, AuthenticatedPrincipal principal) throws SQLException;
 
+	CalibrationEventModels.ManualCompletionPreview previewManualCompletion(StartProcessCommand command,
+			AuthenticatedPrincipal principal) throws SQLException;
+
 	EventDetail confirmDischargeStopped(ConfirmDischargeStoppedCommand command,
 			AuthenticatedPrincipal principal) throws SQLException;
 

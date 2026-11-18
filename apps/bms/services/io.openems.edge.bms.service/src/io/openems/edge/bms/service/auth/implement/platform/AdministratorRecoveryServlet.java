@@ -58,11 +58,12 @@ public class AdministratorRecoveryServlet extends AbstractServlet {
 		}
 		response.getWriter().write("""
 				<h1>BMS Administrator Recovery</h1>
-				<p>Set a new password for an active BMS administrator. This signs out all sessions for that account.</p>
+				<p>Set a temporary password for an active BMS administrator. This signs out all sessions for that account.
+				   The administrator must sign in to MAXiCom and choose a different password to regain access.</p>
 				<form method="post" autocomplete="off">
 				  <p><label>Administrator username <input name="username" required maxlength="128"></label></p>
-				  <p><label>New password <input name="password" type="password" required autocomplete="new-password"></label></p>
-				  <p><label>Confirm new password <input name="confirmation" type="password" required autocomplete="new-password"></label></p>
+				  <p><label>Temporary password <input name="password" type="password" required autocomplete="new-password"></label></p>
+				  <p><label>Confirm temporary password <input name="confirmation" type="password" required autocomplete="new-password"></label></p>
 				  <button type="submit">Recover administrator</button>
 				</form>
 				""");
@@ -77,19 +78,19 @@ public class AdministratorRecoveryServlet extends AbstractServlet {
 			return;
 		}
 		if (request.getQueryString() != null) {
-			reply(response, HttpServletResponse.SC_BAD_REQUEST, "Use the recovery form to submit a new password.");
+			reply(response, HttpServletResponse.SC_BAD_REQUEST, "Use the recovery form to submit a temporary password.");
 			return;
 		}
 		var username = request.getParameter("username");
 		var password = request.getParameter("password");
 		if (password == null || !password.equals(request.getParameter("confirmation"))) {
-			reply(response, HttpServletResponse.SC_BAD_REQUEST, "Enter and confirm the same new password.");
+			reply(response, HttpServletResponse.SC_BAD_REQUEST, "Enter and confirm the same temporary password.");
 			return;
 		}
 		var secret = password.toCharArray();
 		try {
 			this.authentication.recoverAdministrator(actor, username, secret);
-			reply(response, HttpServletResponse.SC_OK, "Administrator password updated and existing sessions revoked.");
+			reply(response, HttpServletResponse.SC_OK, "Temporary administrator password set and existing sessions revoked. Sign in to MAXiCom to change the temporary password.");
 		} catch (IllegalArgumentException e) {
 			reply(response, HttpServletResponse.SC_BAD_REQUEST, e.getMessage());
 		} catch (SQLException e) {

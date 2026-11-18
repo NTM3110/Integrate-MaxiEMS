@@ -14,6 +14,9 @@ import java.util.UUID;
 
 import org.junit.Test;
 
+import io.openems.edge.bms.service.calculation.model.BmsCalculationSnapshot;
+import io.openems.edge.bms.service.calculation.model.BmsCalculationSnapshot.Cell;
+import io.openems.edge.bms.service.calculation.model.BmsCalculationSnapshot.CellQuality;
 import io.openems.edge.bms.service.calculation.model.BmsCalculationSnapshot.CurrentQuality;
 import io.openems.edge.bms.service.calculation.model.BmsCalculationSnapshot.EstimatorProvenance;
 import io.openems.edge.bms.service.calculation.model.BmsCalculationSnapshot.EstimatorQuality;
@@ -187,7 +190,57 @@ public class BmsMonitoringModbusMapTest {
 		assertEquals(246, s32(registers, 51));
 		assertEquals(0x0404, registers.get(53) & 0x0404);
 		assertEquals(0, registers.get(46).intValue());
-		assertEquals(0, registers.get(38) & 0x14);
+		assertEquals(0x04, registers.get(38) & 0x14);
+	}
+
+	@Test
+	public void stringCurrentUsesFreshMagnitudeAndTheAppliedThreshold() {
+		var base = frame(UUID.randomUUID());
+		var lowerLimit = new BmsMonitoringSnapshot.AppliedThresholds(0.15, 0.15, 200, 242, 1.25, 4, 6, 3,
+				0.3, 10, 70, 40, 2);
+		var high = BmsMonitoringModbusMap.registers(withCollector(base, lowerLimit, CurrentQuality.FRESH, null));
+		assertEquals(0x04, high.get(37) & 0x04);
+		assertEquals(0x04, high.get(38) & 0x04);
+		var retained = BmsMonitoringModbusMap.registers(withCollector(base, lowerLimit, CurrentQuality.RETAINED, null));
+		assertEquals(0, retained.get(37) & 0x04);
+		assertEquals(0, retained.get(38) & 0x04);
+	}
+
+	@Test
+	public void collectorNeedsEvidenceFromTheConfiguredInputs() {
+		var base = frame(UUID.randomUUID());
+		var failed = new Cell(1, null, null, null, null, null, null, "MODBUS_COMMUNICATION_FAILED", null, null, null,
+				CellQuality.UNAVAILABLE);
+		var faultFrame = withCollector(base, base.thresholds(), CurrentQuality.COMMUNICATION_FAILED, failed);
+		var fault = BmsMonitoringModbusMap.registers(faultFrame);
+		assertEquals(0x10, fault.get(37) & 0x10);
+		assertEquals(0x10, fault.get(38) & 0x10);
+		var expiredFault = BmsMonitoringModbusMap.registers(qualityFrame(faultFrame, true, Map.of()));
+		assertEquals(0, expiredFault.get(37) & 0x10);
+		assertEquals(0, expiredFault.get(38) & 0x10);
+		var fresh = new Cell(1, 2.29, 25.0, 550, null, null, null, null, null, null, base.currentMeasuredAt(),
+				CellQuality.FRESH);
+		var normal = BmsMonitoringModbusMap.registers(
+				withCollector(base, base.thresholds(), CurrentQuality.COMMUNICATION_FAILED, fresh));
+		assertEquals(0, normal.get(37) & 0x10);
+		assertEquals(0x10, normal.get(38) & 0x10);
+		var unknown = BmsMonitoringModbusMap.registers(
+				withCollector(base, base.thresholds(), CurrentQuality.RETAINED, failed));
+		assertEquals(0, unknown.get(37) & 0x10);
+		assertEquals(0, unknown.get(38) & 0x10);
+	}
+
+	private static BmsMonitoringSnapshot withCollector(BmsMonitoringSnapshot base,
+			BmsMonitoringSnapshot.AppliedThresholds thresholds, CurrentQuality quality, Cell cell) {
+		var calculation = cell == null ? null : new BmsCalculationSnapshot(base.snapshotGeneration(),
+				base.snapshotSequence(), base.capturedAt().toEpochMilli(), 1, 25.0, -15.7, base.currentMeasuredAt(),
+				quality, null, 60.5, 90.0, 253.25, 126.60, 2.29, 25.0, 550.0,
+				2.29, 1, 2.29, 1, 25.0, 1, 25.0, 1, 550, 1, 550, 1, Map.of(1, cell), null);
+		return new BmsMonitoringSnapshot(base.stringKey(), base.snapshotGeneration(), base.snapshotSequence(),
+				base.capturedAt(), base.currentMeasuredAt(), quality, false, base.reference(), base.string(),
+				base.cells(), thresholds, base.activeCalibration(), base.operatingMode(), base.currentDirectionMapping(),
+				base.activeAlarms(), base.alarmMask(), base.alarmDetails(), base.qualityWarning(), calculation,
+				base.publicationGeneration(), base.publicationRevision(), base.alarmEvaluations());
 	}
 
 	private static int s32(Map<Integer, Integer> registers, int address) {

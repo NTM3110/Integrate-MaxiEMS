@@ -120,6 +120,12 @@ class BmsPayloadTest(unittest.TestCase):
                     self.assertEqual(item['length'], len(content))
                     self.assertEqual(item['sha256'], hashlib.sha256(content).hexdigest())
                 self.assertIn('remote/usr/local/libexec/maxiems-bms-setup', archive.namelist())
+                migrations = sorted(name for name in archive.namelist() if name.startswith('database/bms-schema/'))
+                self.assertEqual([f'{number:03}' for number in range(1, 13)],
+                                 [Path(name).name[:3] for name in migrations])
+                for name in migrations:
+                    self.assertEqual((payload.REPO / 'tools/bms-schema' / Path(name).name).read_bytes(),
+                                     archive.read(name))
                 self.assertIn('remote/etc/systemd/system/maxiems-kiosk.service', archive.namelist())
                 self.assertNotIn('remote/etc/systemd/user/maxiems-kiosk.service', archive.namelist())
                 self.assertIn('remote/etc/sway/maxiems-kiosk.conf', archive.namelist())

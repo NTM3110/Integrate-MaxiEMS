@@ -140,6 +140,13 @@ public class CalibrationJsonApi implements JsonApi {
 			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), detail(this.service.startProcess(
 					startProcessCommand(params), principal)));
 		});
+		builder.handleRequest("bms.calibration.previewManualCompletion", call -> {
+			var params = call.getRequest().getParams();
+			var principal = authenticate(params);
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(),
+					new Gson().toJsonTree(this.service.previewManualCompletion(startProcessCommand(params), principal))
+							.getAsJsonObject());
+		});
 		builder.handleRequest(COMPLETE_PROCESS, call -> {
 			var params = call.getRequest().getParams();
 			var principal = authenticate(params);
@@ -338,7 +345,8 @@ public class CalibrationJsonApi implements JsonApi {
 	static CompleteProcessCommand completeProcessCommand(JsonObject params) {
 		return new CompleteProcessCommand(requiredLong(params, "calibrationEventId"),
 				requiredLong(params, "calibrationStageId"), requiredLong(params, "calibrationProcessId"),
-				requiredLong(params, "expectedEventVersion"), optionalString(params, "reason"));
+				requiredLong(params, "expectedEventVersion"), optionalString(params, "reason"),
+				optionalUuid(params, "snapshotGeneration"), optionalLong(params, "snapshotSequence"));
 	}
 
 	static ConfirmDischargeStoppedCommand confirmDischargeStoppedCommand(JsonObject params) {

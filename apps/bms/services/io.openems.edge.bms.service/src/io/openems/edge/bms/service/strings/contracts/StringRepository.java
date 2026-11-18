@@ -10,6 +10,10 @@ import java.util.UUID;
 import io.openems.edge.bms.service.strings.model.PersistentStringModels.Definition;
 
 public interface StringRepository {
+	default boolean requiresNominalVoltages() {
+		return false;
+	}
+
 	List<Definition> list() throws SQLException;
 	Optional<Definition> findByIndex(int stringIndex) throws SQLException;
 	Definition synchronize(io.openems.edge.bms.service.strings.model.BmsStringModels.Definition definition) throws SQLException;

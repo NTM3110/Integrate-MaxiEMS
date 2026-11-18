@@ -56,10 +56,10 @@ public final class R3HistoryCheckpointStore {
 		}
 	}
 
-	private record Configuration(UUID id, int cellCount, double capacityAh, double floatVoltageV, long configEpoch) {
+	record Configuration(UUID id, int cellCount, double capacityAh, double floatVoltageV, long configEpoch) {
 	}
 
-	private static Configuration lockConfiguration(Connection connection, String key, long version, int capturedCellCount)
+	static Configuration lockConfiguration(Connection connection, String key, long version, int capturedCellCount)
 			throws SQLException {
 		try (var query = connection.prepareStatement("""
 				SELECT s.id, v.cell_count, v.capacity_ah, v.float_voltage, v.source_config_epoch

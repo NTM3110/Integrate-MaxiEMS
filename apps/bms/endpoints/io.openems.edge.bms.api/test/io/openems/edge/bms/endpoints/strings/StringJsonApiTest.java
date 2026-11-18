@@ -90,6 +90,43 @@ public class StringJsonApiTest {
 	}
 
 	@Test
+	public void nominalVoltagesAndDerivedChargingLimitRoundTrip() throws Exception {
+		var operations = new Operations();
+		var routes = new JsonApiBuilder();
+		api(Set.of(PlatformRole.PLATFORM_ADMIN), operations).buildJsonApiRoutes(routes);
+		var request = mutationParams(false);
+		request.addProperty("nominalCellVoltageV", 1.2);
+		request.addProperty("ratedVoltageV", 220);
+		request.addProperty("ratedCapacity", 125);
+		request.addProperty("chargeCurrentLimitA", 50);
+		assertTrue(call(routes, StringJsonApi.CREATE, request).has("result"));
+		assertEquals(1.2, operations.lastCreate.nominalCellVoltageV(), 0);
+		assertEquals(Integer.valueOf(220), operations.lastCreate.ratedVoltageV());
+		operations.listed = operations.lastCreate;
+		var result = call(routes, StringJsonApi.LIST, tokenParams()).getAsJsonObject("result")
+				.getAsJsonArray("strings").get(0).getAsJsonObject();
+		assertEquals(1.2, result.get("nominalCellVoltageV").getAsDouble(), 0);
+		assertEquals(220, result.get("ratedVoltageV").getAsInt());
+		assertEquals(12.5, result.get("chargeCurrentLimitA").getAsDouble(), 0);
+	}
+
+	@Test
+	public void invalidOrPartialNominalVoltagePairIsRejectedBeforeMutation() throws Exception {
+		var operations = new Operations();
+		var routes = new JsonApiBuilder();
+		api(Set.of(PlatformRole.PLATFORM_ADMIN), operations).buildJsonApiRoutes(routes);
+		var request = mutationParams(false);
+		request.addProperty("nominalCellVoltageV", 2);
+		assertErrorContains(call(routes, StringJsonApi.CREATE, request), "Select both");
+		request.addProperty("ratedVoltageV", 110.5);
+		assertErrorContains(call(routes, StringJsonApi.CREATE, request), "110 or 220");
+		request.addProperty("ratedVoltageV", 110);
+		request.addProperty("nominalCellVoltageV", 1.3);
+		assertErrorContains(call(routes, StringJsonApi.CREATE, request), "1.2 or 2");
+		assertEquals(0, operations.creates);
+	}
+
+	@Test
 	public void invalidVoltageTolerancesAreRejectedBeforeMutation() throws Exception {
 		var operations = new Operations();
 		var routes = new JsonApiBuilder();

@@ -12,6 +12,14 @@ public final class CalibrationProcessDefinition {
 		NONE, FINAL_SNAPSHOT, PERIODIC, CONTINUOUS
 	}
 
+	public static List<CalibrationStageType> r3Stages(CalibrationEventType eventType) {
+		if (eventType != CalibrationEventType.SIX_MONTH_INSPECTION) {
+			return stages(eventType);
+		}
+		return stages(CalibrationEventType.INITIAL_BASELINE).stream()
+				.filter(stage -> stage != CalibrationStageType.INITIAL_CHARGE).toList();
+	}
+
 	/**
 	 * A process is an operator-started automatic activity inside a persisted
 	 * stage. Checklist-only work deliberately has no process definition.

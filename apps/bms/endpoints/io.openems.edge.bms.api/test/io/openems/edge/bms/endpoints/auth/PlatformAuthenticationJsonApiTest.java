@@ -75,6 +75,41 @@ public class PlatformAuthenticationJsonApiTest {
 		assertEquals(true, result.get("expiresAt").isJsonNull());
 	}
 
+	@Test
+	public void recoveryTokenIsAcceptedForReadbackAndPasswordChangeOnly() throws Exception {
+		var principal = new AuthenticatedPrincipal(UUID.randomUUID(), "admin", "Administrator",
+				Set.of(PlatformRole.PLATFORM_ADMIN), true);
+		var api = new PlatformAuthenticationJsonApi();
+		setAuthentication(api, new AvailableAuthenticationService(true, principal));
+		var builder = new JsonApiBuilder();
+		api.buildJsonApiRoutes(builder);
+
+		var params = new JsonObject();
+		params.addProperty("token", "valid");
+		var status = new Call<JsonrpcRequest, JsonrpcResponse>(
+				new GenericJsonrpcRequest(PlatformAuthenticationJsonApi.AUTHENTICATE_TOKEN, params));
+		builder.handle(status);
+		var result = status.getResponse().toJsonObject().getAsJsonObject("result");
+		assertEquals(true, result.get("passwordChangeRequired").getAsBoolean());
+		assertEquals(0, result.getAsJsonArray("roles").size());
+
+		var updateParams = params.deepCopy();
+		updateParams.addProperty("name", "Administrator Two");
+		var update = new Call<JsonrpcRequest, JsonrpcResponse>(
+				new GenericJsonrpcRequest(PlatformAuthenticationJsonApi.UPDATE_ACCOUNT_NAME, updateParams));
+		builder.handle(update);
+		assertEquals("Session is invalid or expired",
+				update.getResponse().toJsonObject().getAsJsonObject("error").get("message").getAsString());
+
+		var credentials = params.deepCopy();
+		credentials.addProperty("oldPassword", "temporary-password");
+		credentials.addProperty("newPassword", "permanent-password");
+		var change = new Call<JsonrpcRequest, JsonrpcResponse>(
+				new GenericJsonrpcRequest(PlatformAuthenticationJsonApi.CHANGE_PASSWORD, credentials));
+		builder.handle(change);
+		assertEquals(true, change.getResponse().toJsonObject().has("result"));
+	}
+
 	private static void assertReadyResponse(boolean available) throws Exception {
 		var api = new PlatformAuthenticationJsonApi();
 		setAuthentication(api, new AvailableAuthenticationService(available));
@@ -122,6 +157,11 @@ public class PlatformAuthenticationJsonApiTest {
 
 		@Override
 		public Optional<AuthenticatedPrincipal> authenticateToken(String token) {
+			return this.authenticatePasswordChangeToken(token).filter(principal -> !principal.passwordChangeRequired());
+		}
+
+		@Override
+		public Optional<AuthenticatedPrincipal> authenticatePasswordChangeToken(String token) {
 			return "valid".equals(token) ? Optional.ofNullable(this.principal) : Optional.empty();
 		}
 
@@ -132,7 +172,7 @@ public class PlatformAuthenticationJsonApiTest {
 
 		@Override
 		public boolean changePassword(AuthenticatedPrincipal principal, char[] oldPassword, char[] newPassword) {
-			return false;
+			return principal.passwordChangeRequired();
 		}
 
 		@Override

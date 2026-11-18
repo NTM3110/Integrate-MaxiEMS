@@ -13,6 +13,7 @@ import java.util.UUID;
 
 import io.openems.edge.bms.service.calculation.model.BmsCalculationSnapshot.CurrentQuality;
 import io.openems.edge.bms.service.calculation.model.BmsCalculationSnapshot.EstimatorProvenance;
+import io.openems.edge.bms.service.reference.model.ApprovedTestReference;
 
 /** One atomic monitoring result derived from one calculator snapshot. */
 public record BmsMonitoringSnapshot(String stringKey, UUID snapshotGeneration, long snapshotSequence,
@@ -23,7 +24,7 @@ public record BmsMonitoringSnapshot(String stringKey, UUID snapshotGeneration, l
 		Set<Alarm> activeAlarms, int alarmMask, List<AlarmDetail> alarmDetails, String qualityWarning,
 		BmsCalculationSnapshot calculationSnapshot, UUID publicationGeneration, long publicationRevision,
 		Map<Alarm, AlarmEvaluation> alarmEvaluations, EstimatorProvenance socEstimator,
-		EstimatorProvenance sohEstimator) {
+		EstimatorProvenance sohEstimator, ApprovedTestReference.Identity alarmTestReference) {
 	/** Reserved source identity for an alarm frame published before any measurement. */
 	public static final UUID NO_SOURCE_GENERATION = new UUID(0L, 0L);
 
@@ -32,6 +33,20 @@ public record BmsMonitoringSnapshot(String stringKey, UUID snapshotGeneration, l
 		activeAlarms = Set.copyOf(activeAlarms);
 		alarmDetails = List.copyOf(alarmDetails);
 		alarmEvaluations = Map.copyOf(alarmEvaluations);
+	}
+
+	public BmsMonitoringSnapshot(String stringKey, UUID snapshotGeneration, long snapshotSequence,
+			Instant capturedAt, Long currentMeasuredAt, CurrentQuality currentQuality, boolean stale,
+			ReferenceIdentity reference, StringMeasurements string, Map<Integer, CellMeasurements> cells,
+			AppliedThresholds thresholds, ActiveCalibrationContext activeCalibration, ModeEvidence operatingMode,
+			BmsCurrentDirectionMapping currentDirectionMapping, Set<Alarm> activeAlarms, int alarmMask,
+			List<AlarmDetail> alarmDetails, String qualityWarning, BmsCalculationSnapshot calculationSnapshot,
+			UUID publicationGeneration, long publicationRevision, Map<Alarm, AlarmEvaluation> alarmEvaluations,
+			EstimatorProvenance socEstimator, EstimatorProvenance sohEstimator) {
+		this(stringKey, snapshotGeneration, snapshotSequence, capturedAt, currentMeasuredAt, currentQuality, stale,
+				reference, string, cells, thresholds, activeCalibration, operatingMode, currentDirectionMapping,
+				activeAlarms, alarmMask, alarmDetails, qualityWarning, calculationSnapshot, publicationGeneration,
+				publicationRevision, alarmEvaluations, socEstimator, sohEstimator, null);
 	}
 
 	/** Compatibility constructor for callers using the pre-estimator contract. */
@@ -79,7 +94,7 @@ public record BmsMonitoringSnapshot(String stringKey, UUID snapshotGeneration, l
 				this.capturedAt, this.currentMeasuredAt, this.currentQuality, this.stale, this.reference, this.string,
 				this.cells, this.thresholds, this.activeCalibration, this.operatingMode, this.currentDirectionMapping,
 				this.activeAlarms, this.alarmMask, this.alarmDetails, this.qualityWarning, this.calculationSnapshot,
-				generation, revision, this.alarmEvaluations, this.socEstimator, this.sohEstimator);
+				generation, revision, this.alarmEvaluations, this.socEstimator, this.sohEstimator, this.alarmTestReference);
 	}
 
 	private static Map<Alarm, AlarmEvaluation> availableEvaluations() {

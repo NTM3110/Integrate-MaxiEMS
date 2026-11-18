@@ -75,7 +75,8 @@ public final class R3BaselineDatasetReader {
 		var event = detail.event();
 		return new InitialBaselineReferenceDataset(eventId, event.stringId(), detail.configuration().stringKey(),
 				curve.cellCount(), detail.configuration().ratedCapacityAh(), event.closedAt(), event.baselineApprovedAt(),
-				event.baselineApprovedBy(), version, recovery, voc, evidence, cutoffs, points, null, curve.selectedAt());
+				event.baselineApprovedBy(), version, recovery, voc, evidence, cutoffs, points, null, curve.selectedAt(),
+				curve.selectionEpoch());
 	}
 
 	private static PersistedSnapshot finalSnapshot(EventDetail detail,

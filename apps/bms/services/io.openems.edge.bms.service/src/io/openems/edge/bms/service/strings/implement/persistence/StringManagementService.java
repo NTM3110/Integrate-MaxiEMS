@@ -43,7 +43,7 @@ public class StringManagementService implements StringManagementOperations {
 			throw new IllegalArgumentException("String ID str" + request.stringIndex() + " already exists");
 		}
 		var canonical = withStringName(request, "str" + request.stringIndex());
-		validate(canonical);
+		this.validate(canonical, actor);
 		return this.dataReader.read(this.stringManager.create(canonical, actor));
 	}
 
@@ -59,7 +59,10 @@ public class StringManagementService implements StringManagementOperations {
 		}
 		var previous = this.stringManager.get(request.stringIndex());
 		var definition = withStringName(request, previous.stringName());
-		validate(definition);
+		if (request.nominalCellVoltageV() == null) {
+			definition = definition.withNominalVoltages(previous.nominalCellVoltageV(), previous.ratedVoltageV());
+		}
+		this.validate(definition, actor);
 		return this.dataReader.read(this.stringManager.update(definition, expectedVersion, actor));
 	}
 
@@ -118,7 +121,15 @@ public class StringManagementService implements StringManagementOperations {
 		this.stringManager.delete(stringIndex, actor);
 	}
 
-	private static void validate(Definition request) {
+	private void validate(Definition request, UUID actor) {
+		if (actor != null && this.repository.requiresNominalVoltages()) {
+			if (request.nominalCellVoltageV() == null) {
+				throw new IllegalArgumentException("Select nominal cell and string voltages");
+			}
+			if (request.chargeCurrentLimitA() == null) {
+				throw new IllegalArgumentException("Rated capacity must be finite and positive");
+			}
+		}
 		validateVoltageRange(request.floatVoltage(), request.floatVoltageToleranceV(), "Float");
 		validateVoltageRange(request.boostVoltage(), request.boostVoltageToleranceV(), "Boost");
 		if (request.stringName() == null || request.stringName().isBlank()) throw new IllegalArgumentException("String name is required");
@@ -137,6 +148,7 @@ public class StringManagementService implements StringManagementOperations {
 				request.cellModel(), request.ratedCapacity(), request.cutoffVoltage(), request.floatVoltage(),
 				request.boostVoltage(), request.rNew(), request.highResistanceThreshold(),
 				request.highTemperatureThreshold(), request.lowVoltageThreshold(), request.highVoltageThreshold(),
-				request.bridgeId(), request.startTaUnitId(), request.socCheckpointPolicy(), request.dischargeCurrentDirection(), request.floatVoltageToleranceV(), request.boostVoltageToleranceV());
+				request.bridgeId(), request.startTaUnitId(), request.socCheckpointPolicy(), request.dischargeCurrentDirection(),
+				request.floatVoltageToleranceV(), request.boostVoltageToleranceV(), request.nominalCellVoltageV(), request.ratedVoltageV());
 	}
 }

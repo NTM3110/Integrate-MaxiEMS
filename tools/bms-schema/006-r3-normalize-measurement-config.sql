@@ -6,7 +6,7 @@ DECLARE
     installed integer;
 BEGIN
     SELECT installed_schema_version INTO installed FROM bms.site WHERE id=1;
-    IF installed = 6 THEN RETURN; END IF;
+    IF installed IN (6, 7, 8, 9, 10, 11, 12) THEN RETURN; END IF;
     IF installed IS DISTINCT FROM 5 THEN
         RAISE EXCEPTION 'BMS R3 migration 006 requires schema version 5';
     END IF;

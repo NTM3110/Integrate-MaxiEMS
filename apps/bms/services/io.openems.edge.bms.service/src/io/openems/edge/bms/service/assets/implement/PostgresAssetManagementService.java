@@ -10,6 +10,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.UUID;
 
@@ -20,6 +21,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 
+import io.openems.edge.bms.service.reference.implement.persistence.R3ApprovedTestReferenceReader;
 import io.openems.edge.bms.service.assets.contracts.AssetManagementService;
 import io.openems.edge.bms.service.persistence.implement.BmsDatabase;
 
@@ -38,6 +40,8 @@ public class PostgresAssetManagementService implements AssetManagementService {
 			"sohReplaceThreshold", "replacementDate" };
 	private static final String[] NUMERIC_FIELDS = { "normalVoltage", "currentLimit", "testOcv", "testFloatVoltage",
 			"testIr", "testNegativeTerminalTemp", "sohWarningThreshold", "sohReplaceThreshold" };
+	private static final Set<String> R3_READ_ONLY_FIELDS = Set.of("manufacturer", "normalVoltage", "currentLimit",
+			"testOcv", "testFloatVoltage", "testIr", "testNegativeTerminalTemp");
 	private static final String[] DATE_FIELDS = { "manufacturingDate", "commissioningDate", "installationDate",
 			"replacementDate" };
 	private static final String[] STRING_COLUMNS = { "dc_level", "battery_bank_id", "manufacturer", "technology",
@@ -66,13 +70,17 @@ public class PostgresAssetManagementService implements AssetManagementService {
 	@Override
 	public JsonObject save(JsonObject siteProfile, Integer stringIndex, JsonObject stringProfile, UUID updatedBy)
 			throws SQLException {
-		var site = validate(siteProfile, SITE_FIELDS);
-		var device = stringIndex == null ? null : validate(stringProfile, STRING_FIELDS);
+		var r3 = this.database.usesR3Schema();
 		if (stringIndex != null && stringIndex < 1) throw new IllegalArgumentException("Invalid stringIndex");
 		if (stringIndex != null && stringProfile == null) throw new IllegalArgumentException("stringProfile is required");
 		if (stringIndex == null && stringProfile != null) throw new IllegalArgumentException("stringIndex is required");
+		var site = validate(siteProfile, SITE_FIELDS, Set.of());
+		var device = stringIndex == null ? null : validate(stringProfile, STRING_FIELDS,
+				r3 ? R3_READ_ONLY_FIELDS : Set.of());
 		if (device != null) {
-			for (var field : NUMERIC_FIELDS) numeric(device, field);
+			for (var field : NUMERIC_FIELDS) {
+				if (device.has(field)) numeric(device, field);
+			}
 			for (var field : DATE_FIELDS) date(device, field);
 			var warning = numeric(device, "sohWarningThreshold");
 			var replacement = numeric(device, "sohReplaceThreshold");
@@ -84,7 +92,7 @@ public class PostgresAssetManagementService implements AssetManagementService {
 		try (var connection = this.database.getConnection()) {
 			connection.setAutoCommit(false);
 			try {
-				if (this.database.usesR3Schema()) {
+				if (r3) {
 					var result = saveR3(connection, site, stringIndex, device, updatedBy);
 					connection.commit();
 					return result;
@@ -147,7 +155,10 @@ public class PostgresAssetManagementService implements AssetManagementService {
 					if (row.next()) assetBefore = rowValues(row, assetBefore.length);
 				}
 			}
-			assetAfter = Arrays.stream(STRING_FIELDS).map(field -> profileValue(stringProfile, field)).toArray();
+			for (int i = 0; i < STRING_FIELDS.length; i++) {
+				var field = STRING_FIELDS[i];
+				assetAfter[i] = R3_READ_ONLY_FIELDS.contains(field) ? assetBefore[i + 2] : profileValue(stringProfile, field);
+			}
 			assetId = (UUID) assetBefore[0];
 			if (assetId == null) {
 				assetId = UUID.randomUUID();
@@ -207,6 +218,7 @@ public class PostgresAssetManagementService implements AssetManagementService {
 			var asset = string(connection, stringIndex, true);
 			result.add("stringProfile", asset.get("profile"));
 			result.add("stringId", asset.get("stringId"));
+			result.add("configuration", asset.get("configuration"));
 		}
 		return result;
 	}
@@ -314,6 +326,8 @@ public class PostgresAssetManagementService implements AssetManagementService {
 		var stringId = findStringId(connection, stringIndex, r3);
 		var result = new JsonObject();
 		result.addProperty("stringId", stringId.toString());
+		var configuration = r3 ? currentConfiguration(connection, stringId) : null;
+		if (r3) result.add("configuration", configuration);
 		result.add("reference", r3 ? testReferenceR3(connection, stringId) : testReference(connection, stringId));
 		result.add("profile", JsonNull.INSTANCE);
 		result.add("updatedAt", JsonNull.INSTANCE);
@@ -330,8 +344,18 @@ public class PostgresAssetManagementService implements AssetManagementService {
 				if (rows.next()) {
 					var profile = new JsonObject();
 					for (int i = 0; i < STRING_FIELDS.length; i++) {
+						var field = STRING_FIELDS[i];
+						if (r3 && R3_READ_ONLY_FIELDS.contains(field)) {
+							var source = configuration.get(switch (field) {
+							case "normalVoltage" -> "ratedVoltageV";
+							case "currentLimit" -> "chargeCurrentLimitA";
+							default -> field;
+							});
+							addString(profile, field, source == null || source.isJsonNull() ? null : source.getAsString());
+							continue;
+						}
 						var value = rows.getObject(i + 1);
-						addString(profile, STRING_FIELDS[i], value instanceof BigDecimal decimal
+						addString(profile, field, value instanceof BigDecimal decimal
 								? decimal.toPlainString() : value == null ? null : value.toString());
 					}
 					result.add("profile", profile);
@@ -341,6 +365,36 @@ public class PostgresAssetManagementService implements AssetManagementService {
 			}
 		}
 		return result;
+	}
+
+	private static JsonObject currentConfiguration(Connection connection, UUID stringId) throws SQLException {
+		try (var statement = connection.prepareStatement("""
+				SELECT v.id,v.brand,v.capacity_ah,v.cell_count,v.float_voltage,v.boost_voltage,
+				    v.float_voltage_tolerance_v,v.boost_voltage_tolerance_v,v.nominal_cell_voltage_v,v.rated_voltage_v
+				FROM bms.battery_string s JOIN bms.battery_string_config_version v
+				    ON v.string_id=s.id AND v.id=s.current_config_version_id
+				WHERE s.id=? AND s.config_present
+				""")) {
+			statement.setObject(1, stringId);
+			try (var row = statement.executeQuery()) {
+				if (!row.next()) throw new IllegalArgumentException("Battery string does not have a current configuration");
+				var configuration = new JsonObject();
+				configuration.addProperty("versionId", Long.toString(row.getLong(1)));
+				configuration.addProperty("manufacturer", row.getString(2));
+				var capacity = row.getBigDecimal(3);
+				configuration.addProperty("ratedCapacity", capacity);
+				configuration.addProperty("cellQty", row.getObject(4, Integer.class));
+				configuration.addProperty("floatVoltage", row.getBigDecimal(5));
+				configuration.addProperty("boostVoltage", row.getBigDecimal(6));
+				configuration.addProperty("floatVoltageToleranceV", row.getBigDecimal(7));
+				configuration.addProperty("boostVoltageToleranceV", row.getBigDecimal(8));
+				configuration.addProperty("nominalCellVoltageV", row.getBigDecimal(9));
+				configuration.addProperty("ratedVoltageV", row.getObject(10, Integer.class));
+				configuration.addProperty("chargeCurrentLimitA",
+						capacity == null || capacity.signum() <= 0 ? null : capacity.movePointLeft(1));
+				return configuration;
+			}
+		}
 	}
 
 	private static com.google.gson.JsonElement testReference(Connection connection, UUID stringId) throws SQLException {
@@ -397,42 +451,22 @@ public class PostgresAssetManagementService implements AssetManagementService {
 	}
 
 	private static com.google.gson.JsonElement testReferenceR3(Connection connection, UUID stringId) throws SQLException {
-		try (var query = connection.prepareStatement("""
-				SELECT e.id,e.event_type,approved.approved_at,voc.battery_voltage_v,
-				    floated.battery_voltage_v,abs(floated.domain_current_a),floated.average_cell_resistance_uohm,
-				    floated.average_cell_temperature_c,floated.battery_soc_pct,floated.battery_soh_average_pct
-				FROM bms.calibration_event e
-				JOIN LATERAL (
-				    SELECT a.recorded_at AS approved_at FROM bms.calibration_action c
-				    JOIN bms.audit_action a ON a.id=c.action_id
-				    WHERE c.event_id=e.id AND c.effect_kind='BASELINE_APPROVAL'
-				    ORDER BY c.event_action_order DESC LIMIT 1
-				) approved ON true
-				LEFT JOIN LATERAL (
-				    SELECT m.battery_voltage_v FROM bms.calibration_step stage
-				    JOIN bms.calibration_step step ON step.parent_stage_id=stage.id
-				    JOIN bms.measurement_use u ON u.run_id=step.current_run_id AND u.purpose='CALIBRATION'
-				    JOIN bms.measurement m ON m.id=u.measurement_id
-				    JOIN bms.measurement_reason reason ON reason.use_id=u.id AND reason.reason_code='FINAL_SNAPSHOT'
-				    WHERE stage.event_id=e.id AND step.step_type='VOC_BASELINE_CAPTURE' AND u.quality='VALID'
-				    ORDER BY m.measured_at DESC,u.id DESC LIMIT 1
-				) voc ON true
-				LEFT JOIN LATERAL (
-				    SELECT m.* FROM bms.calibration_step stage
-				    JOIN bms.calibration_step step ON step.parent_stage_id=stage.id
-				    JOIN bms.measurement_use u ON u.run_id=step.current_run_id AND u.purpose='CALIBRATION'
-				    JOIN bms.measurement m ON m.id=u.measurement_id
-				    JOIN bms.measurement_reason reason ON reason.use_id=u.id AND reason.reason_code='FINAL_SNAPSHOT'
-				    WHERE stage.event_id=e.id AND step.step_type='RECOVERY_FLOAT_STABILIZATION' AND u.quality='VALID'
-				    ORDER BY m.measured_at DESC,u.id DESC LIMIT 1
-				) floated ON true
-				WHERE e.string_id=? AND e.status='COMPLETED'
-				    AND e.event_type IN ('INITIAL_BASELINE','SIX_MONTH_INSPECTION')
-				ORDER BY approved.approved_at DESC,e.id DESC LIMIT 1
-				""")) {
-			query.setObject(1, stringId);
-			return readReference(query);
+		var reference = R3ApprovedTestReferenceReader.read(connection, stringId);
+		if (reference == null) {
+			return JsonNull.INSTANCE;
 		}
+		var result = new JsonObject();
+		result.addProperty("eventId", reference.identity().calibrationEventId());
+		result.addProperty("eventType", reference.identity().eventType());
+		result.addProperty("approvedAt", reference.identity().approvedAt().toString());
+		result.addProperty("vocV", reference.vocV());
+		result.addProperty("floatVoltageV", reference.floatVoltageV());
+		result.addProperty("floatCurrentA", reference.floatCurrentA());
+		result.addProperty("averageResistanceUohm", reference.averageResistanceUohm());
+		result.addProperty("averageCellTemperatureC", reference.averageCellTemperatureC());
+		result.addProperty("socPct", reference.socPct());
+		result.addProperty("sohPct", reference.sohPct());
+		return result;
 	}
 
 	private static void addString(JsonObject json, String key, String value) {
@@ -494,7 +528,7 @@ public class PostgresAssetManagementService implements AssetManagementService {
 		return false;
 	}
 
-	private static JsonObject validate(JsonObject input, String[] allowed) {
+	private static JsonObject validate(JsonObject input, String[] allowed, Set<String> readOnly) {
 		if (input == null) throw new IllegalArgumentException("Profile must be an object");
 		var normalized = new JsonObject();
 		for (var entry : input.entrySet()) {
@@ -503,6 +537,7 @@ public class PostgresAssetManagementService implements AssetManagementService {
 			if (!known) throw new IllegalArgumentException("Unknown profile field: " + entry.getKey());
 		}
 		for (var field : allowed) {
+			if (readOnly.contains(field)) continue;
 			var value = input.get(field);
 			if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString())
 				throw new IllegalArgumentException(field + " must be a string");

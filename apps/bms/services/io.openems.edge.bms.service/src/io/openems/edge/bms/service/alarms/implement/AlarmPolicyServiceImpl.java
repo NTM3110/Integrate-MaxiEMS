@@ -4,7 +4,9 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -17,14 +19,17 @@ import org.slf4j.LoggerFactory;
 import io.openems.edge.bms.service.monitoring.contracts.AlarmPolicyService;
 import io.openems.edge.bms.service.monitoring.model.AlarmPolicy;
 import io.openems.edge.bms.service.persistence.implement.BmsDatabase;
+import io.openems.edge.bms.service.reference.implement.persistence.R3ApprovedTestReferenceReader;
+import io.openems.edge.bms.service.reference.model.ApprovedTestReference;
 
 @Component(service = AlarmPolicyService.class, immediate = true)
 public final class AlarmPolicyServiceImpl implements AlarmPolicyService {
 	private static final Logger LOG = LoggerFactory.getLogger(AlarmPolicyServiceImpl.class);
 	private static final String COLUMNS = "low_cell_deviation_fraction,high_cell_deviation_fraction,battery_voltage_low_v,battery_voltage_high_v,resistance_baseline_multiplier,cell_temperature_above_average_c,cell_temperature_above_ambient_c,float_current_baseline_multiplier,charge_overcurrent_capacity_fraction,low_soc_pct,high_ambient_temperature_c,midpoint_imbalance_v";
 	@Reference private BmsDatabase database;
-	private record Cache(Map<String,AlarmPolicy> policies,Map<String,Double> capacities) { }
-	private volatile Cache cache = new Cache(Map.of(),Map.of());
+	private record Cache(Map<String, AlarmPolicy> policies, Map<String, Double> capacities,
+			Map<String, ApprovedTestReference> testReferences, Map<String, Double> configuredFloatVoltages) { }
+	private volatile Cache cache = new Cache(Map.of(), Map.of(), Map.of(), Map.of());
 	private ScheduledExecutorService executor;
 	@Activate protected void activate() {
 		this.executor = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -39,7 +44,10 @@ public final class AlarmPolicyServiceImpl implements AlarmPolicyService {
 	@Override public AlarmPolicy cached(String key) { return this.cache.policies().getOrDefault(key, AlarmPolicy.defaults(key)); }
 	@Override public CachedConfiguration cachedConfiguration(String key) {
 		var snapshot=this.cache;
-		return new CachedConfiguration(snapshot.policies().getOrDefault(key,AlarmPolicy.defaults(key)),snapshot.capacities().getOrDefault(key,Double.NaN));
+		boolean r3 = this.database.usesR3Schema();
+		return new CachedConfiguration(snapshot.policies().getOrDefault(key, AlarmPolicy.defaults(key)),
+				snapshot.capacities().getOrDefault(key, Double.NaN), r3, r3 ? snapshot.testReferences().get(key) : null,
+				r3 ? snapshot.configuredFloatVoltages().getOrDefault(key, Double.NaN) : Double.NaN);
 	}
 
 	@Override public synchronized AlarmPolicy get(String key) throws SQLException {
@@ -191,22 +199,58 @@ public final class AlarmPolicyServiceImpl implements AlarmPolicyService {
 	}
 
 	private synchronized void remember(AlarmPolicy value) {
-		var next = new java.util.HashMap<>(this.cache.policies()); next.put(value.stringKey(), value); this.cache = new Cache(Map.copyOf(next),this.cache.capacities());
+		var next = new HashMap<>(this.cache.policies());
+		next.put(value.stringKey(), value);
+		this.cache = new Cache(Map.copyOf(next), this.cache.capacities(), this.cache.testReferences(), this.cache.configuredFloatVoltages());
 	}
-	private synchronized void refresh() {
-		if (!this.database.isAvailable()) return;
+
+	synchronized void refresh() {
+		boolean r3 = this.database.usesR3Schema();
+		if (!this.database.isAvailable()) {
+			this.clearTestReferences();
+			return;
+		}
 		try (var connection = this.database.getConnection();
-				var query = connection.prepareStatement(this.database.usesR3Schema() ? """
-					SELECT s.string_key,v.capacity_ah FROM bms.battery_string s
+				var query = connection.prepareStatement(r3 ? """
+					SELECT s.string_key,v.capacity_ah,s.id,v.float_voltage*v.cell_count FROM bms.battery_string s
 					JOIN bms.battery_string_config_version v ON (v.string_id,v.id)=(s.id,s.current_config_version_id)
 					WHERE s.config_present
 					""" : "SELECT string_key,capacity_ah FROM bms.bms_string"); var rows = query.executeQuery()) {
-			var next = new java.util.HashMap<String, AlarmPolicy>();
-			var capacity = new java.util.HashMap<String,Double>();
-			while (rows.next()) { var key = rows.getString(1); next.put(key, this.database.usesR3Schema() ? readR3(connection, key) : read(connection, key));var value=rows.getBigDecimal(2);if(value!=null)capacity.put(key,value.doubleValue()); }
-			synchronized (this) { this.cache = new Cache(Map.copyOf(next),Map.copyOf(capacity)); }
-		} catch (Exception error) { LOG.warn("Unable to refresh alarm policy; retaining last-known-good cache", error); }
+			var policies = new HashMap<String, AlarmPolicy>();
+			var capacities = new HashMap<String, Double>();
+			var references = new HashMap<String, ApprovedTestReference>();
+			var configuredFloatVoltages = new HashMap<String, Double>();
+			while (rows.next()) {
+				var key = rows.getString(1);
+				policies.put(key, r3 ? readR3(connection, key) : read(connection, key));
+				var capacity = rows.getBigDecimal(2);
+				if (capacity != null) {
+					capacities.put(key, capacity.doubleValue());
+				}
+				if (r3) {
+					var floatVoltage = rows.getBigDecimal(4);
+					if (floatVoltage != null && floatVoltage.signum() > 0) {
+						configuredFloatVoltages.put(key, floatVoltage.doubleValue());
+					}
+					var reference = R3ApprovedTestReferenceReader.read(connection, rows.getObject(3, UUID.class));
+					if (reference != null) {
+						references.put(key, reference);
+					}
+				}
+			}
+			this.cache = new Cache(Map.copyOf(policies), Map.copyOf(capacities), Map.copyOf(references), Map.copyOf(configuredFloatVoltages));
+		} catch (SQLException | RuntimeException error) {
+			this.clearTestReferences();
+			LOG.warn("Unable to refresh alarm configuration; approved test references are unavailable", error);
+		}
 	}
+
+	private void clearTestReferences() {
+		if (!this.cache.testReferences().isEmpty()) {
+			this.cache = new Cache(this.cache.policies(), this.cache.capacities(), Map.of(), this.cache.configuredFloatVoltages());
+		}
+	}
+
 	private static void validateKey(String key) {
 		if (key == null || !key.matches("str[1-9][0-9]*")) throw new IllegalArgumentException("Invalid stringKey");
 	}

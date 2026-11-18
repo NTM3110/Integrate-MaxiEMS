@@ -143,7 +143,8 @@ public class MonitoringAlarmProcessor implements MonitoringAlarmService {
 				var identity = new SourceIdentity(frame.publicationGeneration(), frame.publicationRevision());
 				var result = identity.equals(this.lastPolled.get(frame.stringKey()))
 						? MonitoringAlarmStore.ProcessResult.DUPLICATE
-						: store.process(frame, this.policy, Instant.now());
+						: store.process(frame, this.policy, Instant.now(), provider.currentDeadbandA(),
+								provider.snapshotFreshnessSeconds());
 				if (result != MonitoringAlarmStore.ProcessResult.STRING_NOT_FOUND) {
 					this.lastPolled.put(frame.stringKey(), identity);
 					if (result == MonitoringAlarmStore.ProcessResult.PROCESSED

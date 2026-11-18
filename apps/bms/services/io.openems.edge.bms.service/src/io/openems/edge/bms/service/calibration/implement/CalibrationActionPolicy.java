@@ -110,7 +110,7 @@ public final class CalibrationActionPolicy {
 		var recommendation = text(properties, "recommendation");
 		return switch (stage.type()) {
 		case PREREQUISITES -> requireEvidence(properties, "BATTERY_CHARGER_CONNECTIONS_CHECKED",
-				"LOAD_MCB_OPEN_CONFIRMED", "SAFETY_VISUAL_INSPECTION_CONFIRMED", "OPEN_CIRCUIT_VOLTAGE_REVIEWED");
+				"LOAD_MCB_OPEN_CONFIRMED", "SAFETY_VISUAL_INSPECTION_CONFIRMED");
 		case INITIAL_CHARGE -> first(requireRecommendation(recommendation), requireEvidence(properties,
 				"CHARGE_SETPOINTS_REVIEWED", "BOOST_TARGET_REVIEWED", "FLOAT_MODE_REVIEWED"));
 		case PRE_DISCHARGE_FLOAT -> requireEvidence(properties, "CHARGER_MCB_OPEN_FOR_COOLDOWN",

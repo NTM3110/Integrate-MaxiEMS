@@ -17,6 +17,11 @@ public interface PlatformAuthenticationService {
 
 	Optional<AuthenticatedPrincipal> authenticateToken(String token);
 
+	/** Authenticates sessions for session status and password rotation, including recovery sessions. */
+	default Optional<AuthenticatedPrincipal> authenticatePasswordChangeToken(String token) {
+		return this.authenticateToken(token);
+	}
+
 	boolean logout(String token);
 
 	boolean changePassword(AuthenticatedPrincipal principal, char[] oldPassword, char[] newPassword);
