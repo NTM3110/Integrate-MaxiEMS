@@ -27,11 +27,23 @@ final class SchemaContractGuard {
 				    to_regclass('bms.schema_version') IS NULL
 				FROM bms.site WHERE id=1
 				"""); var result = query.executeQuery()) {
-			if (!result.next() || result.getInt(1) != 12 || result.getInt(2) != 29 || !result.getBoolean(3)) {
-				throw new SQLException("Expected pre-provisioned BMS R3 schema version 12 with 29 tables", "55000");
+			if (!result.next() || result.getInt(1) != 15 || result.getInt(2) != 29 || !result.getBoolean(3)) {
+				throw new SQLException("Expected pre-provisioned BMS R3 schema version 15 with 29 tables", "55000");
 			}
 		}
-		assertTypedStorage(connection);
+		assertTypedStorage(connection, true);
+		try (var query = connection.prepareStatement("""
+				SELECT count(*) = 2 AND to_regprocedure('bms.audit_jsonb_diff(jsonb,jsonb)') IS NOT NULL
+				FROM information_schema.columns
+				WHERE table_schema = 'bms' AND table_name IN ('asset_change', 'string_change')
+				    AND column_name = 'changes' AND udt_schema = 'pg_catalog' AND udt_name = 'jsonb'
+				    AND domain_name IS NULL AND is_nullable = 'NO'
+				"""); var result = query.executeQuery()) {
+			if (!result.next() || !result.getBoolean(1)) {
+				throw new SQLException("Expected native JSONB audit diffs in bms.asset_change and bms.string_change",
+						"55000");
+			}
+		}
 	}
 
 	static void requireSupportedVersion(Connection connection) throws SQLException {
@@ -75,12 +87,18 @@ final class SchemaContractGuard {
 	}
 
 	static void assertTypedStorage(Connection connection) throws SQLException {
-		try(var query=connection.prepareStatement("""
+		assertTypedStorage(connection, false);
+	}
+
+	private static void assertTypedStorage(Connection connection, boolean allowAuditDiffs) throws SQLException {
+		try (var query = connection.prepareStatement("""
 			WITH RECURSIVE reachable(relation_name,column_name,type_oid,visited) AS (
 			 SELECT relation.relname,attribute.attname,attribute.atttypid,ARRAY[attribute.atttypid]
 			 FROM pg_class relation JOIN pg_namespace ns ON ns.oid=relation.relnamespace
 			 JOIN pg_attribute attribute ON attribute.attrelid=relation.oid AND attribute.attnum>0 AND NOT attribute.attisdropped
 			 WHERE ns.nspname='bms' AND relation.relkind IN ('r','p')
+			 AND NOT (? AND relation.relname IN ('asset_change','string_change')
+			     AND attribute.attname='changes' AND attribute.atttypid='pg_catalog.jsonb'::regtype)
 			 UNION ALL
 			 SELECT parent.relation_name,parent.column_name,edge.type_oid,parent.visited||edge.type_oid
 			 FROM reachable parent JOIN pg_type datatype ON datatype.oid=parent.type_oid
@@ -92,8 +110,14 @@ final class SchemaContractGuard {
 			)
 			SELECT DISTINCT relation_name,column_name FROM reachable JOIN pg_type datatype ON datatype.oid=reachable.type_oid
 			WHERE datatype.typname IN ('json','jsonb') ORDER BY relation_name,column_name
-			""");var row=query.executeQuery()) {
-			if(row.next())throw new SQLException("Unmigrated JSON storage remains: bms."+row.getString(1)+"."+row.getString(2),"55000");
+			""")) {
+			query.setBoolean(1, allowAuditDiffs);
+			try (var row = query.executeQuery()) {
+				if (row.next()) {
+					throw new SQLException("Unmigrated JSON storage remains: bms." + row.getString(1) + "." + row.getString(2),
+							"55000");
+				}
+			}
 		}
 		try(var query=connection.prepareStatement("""
 			SELECT table_name,column_name FROM information_schema.columns WHERE table_schema='bms'

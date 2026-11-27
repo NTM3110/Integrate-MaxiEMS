@@ -29,6 +29,8 @@ public class StringManagementService implements StringManagementOperations {
 	private BmsStringDataReader dataReader;
 	@Reference
 	private BmsStringReadinessDiagnostics readinessDiagnostics;
+	@Reference
+	private io.openems.edge.bms.service.strings.implement.lifecycle.BmsStringRuntimeHealthDiagnostics runtimeHealthDiagnostics;
 
 	public synchronized Detail create(Definition request) throws Exception {
 		return this.create(request, null);
@@ -82,6 +84,11 @@ public class StringManagementService implements StringManagementOperations {
 	public Detail getData(int stringIndex) throws Exception {
 		var definition = this.stringManager.get(stringIndex);
 		return this.dataReader.read(definition);
+	}
+
+	@Override
+	public RuntimeHealth runtimeHealth(int stringIndex) throws Exception {
+		return this.runtimeHealthDiagnostics.read(this.stringManager.get(stringIndex));
 	}
 
 	@Override

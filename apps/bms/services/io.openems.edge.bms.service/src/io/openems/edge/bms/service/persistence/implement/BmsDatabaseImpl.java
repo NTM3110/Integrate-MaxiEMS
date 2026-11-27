@@ -60,6 +60,7 @@ public class BmsDatabaseImpl implements BmsDatabase {
 				BmsSchema.migrate(this);
 				FeatureSchemaMigration.migrate(this);
 			}
+			DeviceSerialDefaults.initialize(this);
 			this.available = true;
 			this.log.info("MaxiEMS BMS PostgreSQL schemas are ready.");
 		} catch (Exception e) {

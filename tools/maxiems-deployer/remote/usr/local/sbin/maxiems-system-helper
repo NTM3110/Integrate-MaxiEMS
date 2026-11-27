@@ -1,14 +1,18 @@
 #!/usr/bin/python3
-"""Allow only an appliance reboot, never arbitrary systemctl arguments."""
+"""Allow only fixed appliance actions, never arbitrary systemctl arguments."""
 import os
 import subprocess
 import sys
 
 
 def main(args):
-    if os.geteuid() != 0 or args != ['reboot']:
-        raise ValueError('Root and exactly the reboot action are required')
-    subprocess.run(['/usr/bin/systemctl', 'reboot', '--no-block'], check=True, timeout=10,
+    commands = {
+        'reboot': ['/usr/bin/systemctl', 'reboot', '--no-block'],
+        'restart-kiosk': ['/usr/bin/systemctl', 'restart', 'maxiems-kiosk.service', '--no-block'],
+    }
+    if os.geteuid() != 0 or len(args) != 1 or args[0] not in commands:
+        raise ValueError('Root and exactly one approved system action are required')
+    subprocess.run(commands[args[0]], check=True, timeout=10,
                    env={'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LC_ALL': 'C'})
 
 
@@ -16,5 +20,5 @@ if __name__ == '__main__':
     try:
         main(sys.argv[1:])
     except (ValueError, OSError, subprocess.SubprocessError):
-        print('Reboot command was rejected', file=sys.stderr)
+        print('System command was rejected', file=sys.stderr)
         sys.exit(1)

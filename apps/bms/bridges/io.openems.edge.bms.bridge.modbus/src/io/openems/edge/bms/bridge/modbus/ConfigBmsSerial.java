@@ -8,7 +8,7 @@ import io.openems.edge.bridge.modbus.api.Parity;
 import io.openems.edge.bridge.modbus.api.Stopbit;
 import io.openems.edge.bms.bridge.modbus.api.BatchLogMode;
 
-@ObjectClassDefinition(name = "BMS Modbus/RTU Serial Bridge", description = "Reads registered BMS TA/TC protocols in complete acquisition batches.")
+@ObjectClassDefinition(name = "BMS Modbus/RTU Serial Bridge", description = "One worker per port: complete TA/TC acquisition batches or an exclusive I/O protocol.")
 @interface ConfigBmsSerial {
 	@AttributeDefinition(name = "Component-ID")
 	String id() default "modbus0";

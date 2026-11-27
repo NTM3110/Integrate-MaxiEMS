@@ -10,6 +10,9 @@ import io.openems.edge.common.component.OpenemsComponent;
  */
 public interface BmsStringCalculator extends OpenemsComponent {
 	BmsCalculationSnapshot latestSnapshot();
+
+	/** A complete configured acquisition was attempted, even if every device failed. */
+	default boolean firstAcquisitionBatchComplete() { return this.latestSnapshot() != null; }
 	String lastCalculationError();
 	double cellCutoffVoltage();
 	double cellFloatVoltage();

@@ -43,6 +43,7 @@ Cmnd_Alias MAXIEMS_BMS = /usr/local/sbin/maxiems-time-helper status, \
  /usr/local/sbin/maxiems-journal-helper status, \
  /usr/local/sbin/maxiems-journal-helper configure *, \
  /usr/local/sbin/maxiems-system-helper reboot, \
+ /usr/local/sbin/maxiems-system-helper restart-kiosk, \
  /usr/local/sbin/maxiems-wifi status, \
  /usr/local/sbin/maxiems-wifi scan, \
  /usr/local/sbin/maxiems-wifi connect *, \
@@ -52,6 +53,7 @@ Cmnd_Alias MAXIEMS_BMS = /usr/local/sbin/maxiems-time-helper status, \
  /usr/local/sbin/maxiems-gpio switch, \
  /usr/local/sbin/maxiems-gpio drive, \
  /usr/local/sbin/maxiems-keyboard normal, \
+ /usr/local/sbin/maxiems-keyboard force-normal, \
  /usr/local/sbin/maxiems-keyboard dialer, \
  /usr/local/sbin/maxiems-keyboard hide
 openems ALL=(root) NOPASSWD: MAXIEMS_BMS

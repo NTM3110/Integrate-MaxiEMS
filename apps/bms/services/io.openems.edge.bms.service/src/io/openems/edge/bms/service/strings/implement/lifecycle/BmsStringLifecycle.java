@@ -25,6 +25,7 @@ import io.openems.common.utils.ConfigUtils;
 import io.openems.edge.bms.service.calculation.model.EstimatorMode;
 import io.openems.edge.bms.service.discharge.model.DischargeCurrentDirection;
 import io.openems.edge.bms.service.strings.model.BmsStringModels.Definition;
+import io.openems.edge.bms.service.serial.implement.SerialResourceGate;
 
 /**
  * Creates and deletes exactly one Huasu TA/TC string at a time.
@@ -49,6 +50,12 @@ public class BmsStringLifecycle {
 	private BmsStringReadinessDiagnostics readinessDiagnostics;
 
 	public synchronized Definition create(Definition request) throws Exception {
+		synchronized (SerialResourceGate.LOCK) {
+			return this.createLocked(request);
+		}
+	}
+
+	private Definition createLocked(Definition request) throws Exception {
 		if (request.stringIndex() < 1) {
 			throw new IllegalArgumentException("String ID must use a positive index, for example str1");
 		}
@@ -96,6 +103,12 @@ public class BmsStringLifecycle {
 
 	/** Reconciles one string without replacing unchanged component configurations. */
 	public synchronized Definition update(Definition request) throws Exception {
+		synchronized (SerialResourceGate.LOCK) {
+			return this.updateLocked(request);
+		}
+	}
+
+	private Definition updateLocked(Definition request) throws Exception {
 		if (request.stringIndex() < 1) {
 			throw new IllegalArgumentException("String index is required for an update");
 		}
@@ -455,15 +468,40 @@ public class BmsStringLifecycle {
 	}
 
 	private void rejectReservedBridge(String bridgeId) throws Exception {
+		if (SerialResourceGate.ioAssigned(this.configurationAdmin,bridgeId)) {
+			throw new IllegalStateException("Bridge ["+bridgeId+"] is assigned to I/O mode");
+		}
+		if (SerialResourceGate.IO_BRIDGE_ID.equals(bridgeId)) {
+			throw new IllegalStateException("Bridge [" + bridgeId + "] is managed by I/O Module");
+		}
 		var bridges = this.configurationAdmin.listConfigurations("(&(|(" + ConfigurationAdmin.SERVICE_FACTORYPID
 				+ "=Bridge.Modbus.Serial)(" + ConfigurationAdmin.SERVICE_FACTORYPID
 				+ "=Bridge.BmsModbus.Serial))(id=" + bridgeId.replace("\\", "\\5c").replace("*", "\\2a")
 						.replace("(", "\\28").replace(")", "\\29") + "))");
 		if (bridges == null) return;
+		var paths = new LinkedHashSet<String>();
 		for (var bridge : bridges) {
 			var properties = bridge.getProperties();
 			if (properties != null && !string(properties.get("maxiems.modbusServerReservedBy")).isBlank()) {
 				throw new IllegalStateException("Bridge [" + bridgeId + "] is reserved by the BMS Modbus Server");
+			}
+			if (properties != null && !string(properties.get(SerialResourceGate.IO_RESERVED_BY)).isBlank()) {
+				throw new IllegalStateException("Bridge [" + bridgeId + "] is reserved by I/O Module");
+			}
+			if (properties != null && !string(properties.get(SerialResourceGate.IO_OWNER)).isBlank()) {
+				throw new IllegalStateException("Bridge [" + bridgeId + "] is managed by I/O Module");
+			}
+			if (properties != null && !string(properties.get("portName")).isBlank()) {
+				paths.add(SerialResourceGate.canonicalPort(string(properties.get("portName"))));
+			}
+		}
+		var ioBridges = this.configurationAdmin.listConfigurations("(" + SerialResourceGate.IO_OWNER + "=*)");
+		if (ioBridges != null) for (var bridge : ioBridges) {
+			var properties = bridge.getProperties();
+			if (properties != null && Boolean.parseBoolean(string(properties.get("enabled")))
+					&& !string(properties.get("portName")).isBlank()
+					&& paths.contains(SerialResourceGate.canonicalPort(string(properties.get("portName"))))) {
+				throw new IllegalStateException("Bridge [" + bridgeId + "] shares a serial port with I/O Module");
 			}
 		}
 	}

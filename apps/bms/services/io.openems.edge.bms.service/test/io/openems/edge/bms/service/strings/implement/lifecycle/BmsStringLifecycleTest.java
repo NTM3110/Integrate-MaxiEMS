@@ -111,6 +111,60 @@ public class BmsStringLifecycleTest {
 	}
 
 	@Test
+	public void createCannotAttachBatteryComponentsToManagedIoBridge() throws Exception {
+		var fixture = new Fixture();
+		var source = definition(1);
+		var request = new BmsStringModels.Definition(source.stringIndex(), source.stringName(), source.cellQty(),
+				source.cellBrand(), source.cellModel(), source.ratedCapacity(), source.cutoffVoltage(), source.floatVoltage(),
+				source.boostVoltage(), source.rNew(), source.highResistanceThreshold(), source.highTemperatureThreshold(),
+				source.lowVoltageThreshold(), source.highVoltageThreshold(), "modbusIo0", source.startTaUnitId(),
+				source.socCheckpointPolicy());
+		var error = assertThrows(IllegalStateException.class, () -> fixture.lifecycle.create(request));
+		assertTrue(error.getMessage().contains("managed by I/O Module"));
+		assertEquals(0, fixture.admin.createdCount);
+	}
+
+	@Test
+	public void onboardIoReservationRejectsBatteryAllocationBeforeDriverExists() throws Exception {
+		var fixture = new Fixture();
+		var bridge = fixture.admin.create("Bridge.BmsModbus.Serial");
+		Dictionary<String, Object> properties = new Hashtable<>();
+		properties.put("id", "modbus0"); properties.put("enabled", false);
+		properties.put("maxiems.ioModuleReservedBy", "ioLonhand0");
+		bridge.update(properties);
+		var error = assertThrows(IllegalStateException.class, () -> fixture.lifecycle.create(definition(1)));
+		assertTrue(error.getMessage().contains("reserved by I/O Module"));
+		assertEquals(1, fixture.admin.createdCount);
+	}
+
+	@Test
+	public void createAndUpdateRejectAnotherBridgeUsingActiveIoPhysicalPort() throws Exception {
+		var fixture = new Fixture();
+		fixture.lifecycle.create(definition(1));
+		var selected = fixture.admin.create("Bridge.Modbus.Serial");
+		Dictionary<String, Object> port = new Hashtable<>();
+		port.put("id", "modbus0"); port.put("portName", "/dev/ttyUSB0"); port.put("enabled", false);
+		selected.update(port);
+		var io = fixture.admin.create("Bridge.Modbus.Serial");
+		Dictionary<String, Object> ioProperties = new Hashtable<>();
+		ioProperties.put("id", "modbusIo0"); ioProperties.put("portName", "/dev/ttyUSB0");
+		ioProperties.put("enabled", true); ioProperties.put("maxiems.ioModuleOwner", "ioLonhand0");
+		io.update(ioProperties);
+		var before = fixture.admin.createdCount;
+		var update = assertThrows(IllegalStateException.class, () -> fixture.lifecycle.update(definition(1)));
+		assertTrue(update.getMessage().contains("shares a serial port with I/O Module"));
+		assertEquals(before, fixture.admin.createdCount);
+
+		fixture.lifecycle.delete(1);
+		var create = assertThrows(IllegalStateException.class, () -> fixture.lifecycle.create(definition(1)));
+		assertTrue(create.getMessage().contains("shares a serial port with I/O Module"));
+		assertEquals(before, fixture.admin.createdCount);
+
+		ioProperties.put("enabled", false); io.update(ioProperties);
+		assertEquals("str1", fixture.lifecycle.create(definition(1)).id());
+	}
+
+	@Test
 	public void updateKeepsTheStoredLegacyName() throws Exception {
 		var fixture = seeded(1);
 		fixture.admin.byId("bmsHuasuTc-str1").properties.put("maxiems.stringName", "Legacy display name");

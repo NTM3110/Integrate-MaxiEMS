@@ -16,6 +16,12 @@ public interface StringManagementOperations {
 			String tcState, int calculatorFailureCount, int observedFailureCount, int restartCount) {
 	}
 
+	record RuntimeHealth(int expectedCellCount, boolean componentsReady, List<Integer> readyTaComponentIndices,
+			boolean tcComponentReady, int availableTaCount, String tcDataState, Long snapshotSequence,
+			Long snapshotCapturedAt) { }
+
+	default RuntimeHealth runtimeHealth(int stringIndex) throws Exception { return null; }
+
 	Detail create(Definition request) throws Exception;
 
 	Detail update(Definition request) throws Exception;

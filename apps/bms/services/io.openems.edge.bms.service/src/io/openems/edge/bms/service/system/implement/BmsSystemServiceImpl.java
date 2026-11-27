@@ -15,7 +15,7 @@ import org.osgi.service.metatype.annotations.Designate;
 
 import io.openems.common.exceptions.OpenemsException;
 
-/** Runs only the sudoers-approved appliance reboot helper. */
+/** Runs only the sudoers-approved appliance system helper. */
 @Designate(ocd = Config.class)
 @Component(name = "BMS.System", immediate = true)
 public class BmsSystemServiceImpl implements BmsSystemService {
@@ -31,25 +31,30 @@ public class BmsSystemServiceImpl implements BmsSystemService {
 
 	@Override
 	public void reboot() throws OpenemsException {
-		this.run("/usr/bin/sudo", "-n", "/usr/local/sbin/maxiems-system-helper", "reboot");
+		this.run("Reboot", "/usr/bin/sudo", "-n", "/usr/local/sbin/maxiems-system-helper", "reboot");
 	}
 
-	private void run(String... command) throws OpenemsException {
+	@Override
+	public void restartKiosk() throws OpenemsException {
+		this.run("Kiosk browser restart", "/usr/bin/sudo", "-n", "/usr/local/sbin/maxiems-system-helper", "restart-kiosk");
+	}
+
+	protected void run(String label, String... command) throws OpenemsException {
 		try {
 			var process = new ProcessBuilder(command).redirectErrorStream(true).start();
 			if (!process.waitFor(COMMAND_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS)) {
 				process.destroyForcibly();
-				throw new OpenemsException("Reboot command timed out");
+				throw new OpenemsException(label + " command timed out");
 			}
 			var output = new String(process.getInputStream().readAllBytes(), UTF_8).trim();
 			if (process.exitValue() != 0) {
-				throw new OpenemsException(output.isBlank() ? "Reboot command was rejected" : output);
+				throw new OpenemsException(output.isBlank() ? label + " command was rejected" : output);
 			}
 		} catch (IOException e) {
-			throw new OpenemsException("Unable to execute reboot command: " + e.getMessage());
+			throw new OpenemsException("Unable to execute " + label.toLowerCase() + " command: " + e.getMessage());
 		} catch (InterruptedException e) {
 			Thread.currentThread().interrupt();
-			throw new OpenemsException("Reboot command was interrupted");
+			throw new OpenemsException(label + " command was interrupted");
 		}
 	}
 }

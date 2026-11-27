@@ -68,13 +68,15 @@ internal static class DeploymentFailureRecovery
         {
             try
             {
-                await restoreComponents().ConfigureAwait(false);
+                await run.RecoveryTaskAsync(DeploymentPhase.Rollback, "restore-components", "Restore managed component checkpoint",
+                    restoreComponents).ConfigureAwait(false);
                 if (resetAdministrator)
                 {
                     // Abort restores the unknown previous password. Verify while the new one still works.
                     if (verifyComponents is null)
                         throw new IOException("Recovery API verification is unavailable.");
-                    await verifyComponents().ConfigureAwait(false);
+                    await run.RecoveryTaskAsync(DeploymentPhase.Rollback, "verify-restored-components", "Verify restored managed component state",
+                    verifyComponents).ConfigureAwait(false);
                 }
                 componentsRestored = true;
             }
@@ -94,7 +96,8 @@ internal static class DeploymentFailureRecovery
             try
             {
                 // Always attempt file/credential recovery, even if component restoration or verification failed.
-                await abortRelease().ConfigureAwait(false);
+                await run.RecoveryTaskAsync(DeploymentPhase.Rollback, "restore-release", "Restore previous release, configuration, credentials and service state",
+                    abortRelease).ConfigureAwait(false);
                 releaseRestored = true;
             }
             catch (Exception exception)
@@ -108,8 +111,10 @@ internal static class DeploymentFailureRecovery
         {
             try
             {
-                await prepareRestoredApi(releaseRestored).ConfigureAwait(false);
-                await verifyComponents().ConfigureAwait(false);
+                await run.RecoveryTaskAsync(DeploymentPhase.Rollback, "restore-api-ready", "Await restored OpenEMS API readiness",
+                    () => prepareRestoredApi(releaseRestored)).ConfigureAwait(false);
+                await run.RecoveryTaskAsync(DeploymentPhase.Rollback, "verify-restored-components", "Verify restored managed component state",
+                    verifyComponents).ConfigureAwait(false);
             }
             catch (Exception exception)
             {

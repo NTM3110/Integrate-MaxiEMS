@@ -71,15 +71,17 @@ public sealed class OpenEmsBootstrapConfigurationTests
     }
 
     [TestMethod]
-    public void ShortNonEmptyAdministratorPasswordIsAccepted()
+    [DataRow("x")]
+    [DataRow("fixture-deploy-27")]
+    public void ShortNonEmptyAdministratorPasswordIsAccepted(string password)
     {
-        var configuration = OpenEmsBootstrapConfiguration.Create("x", new IncrementingEntropy());
+        var configuration = OpenEmsBootstrapConfiguration.Create(password, new IncrementingEntropy());
 
         var user = Properties(Text(configuration, "Core/User.config"));
         var adminSalt = Convert.FromBase64String(user["adminSalt"]);
         CollectionAssert.AreEqual(
             Convert.FromBase64String(user["adminPassword"]),
-            OpenEmsPasswordHasher.Derive("x", adminSalt));
+            OpenEmsPasswordHasher.Derive(password, adminSalt));
     }
 
     [TestMethod]
@@ -120,14 +122,20 @@ public sealed class OpenEmsBootstrapConfigurationTests
     }
 
     [TestMethod]
-    public async Task ExplicitResetUpdatesAdministratorOnExistingTargetWithoutFreshInstall()
+    [DataRow(AdministratorPassword)]
+    [DataRow("fixture-deploy-27")]
+    public async Task ExplicitResetUpdatesAdministratorOnExistingTargetWithoutFreshInstall(string password)
     {
         var store = new RecordingStore(exists: true);
         var coordinator = new OpenEmsBootstrapCoordinator(store, new IncrementingEntropy());
-        var result = await coordinator.EnsureAsync(AdministratorPassword.AsMemory(), resetAdministrator: true, CancellationToken.None);
+        var result = await coordinator.EnsureAsync(password.AsMemory(), resetAdministrator: true, CancellationToken.None);
         Assert.AreEqual(OpenEmsBootstrapDisposition.UpdatedAdministrator, result);
         Assert.AreEqual(1, store.UpdateCount);
         Assert.AreEqual(0, store.InstallCount);
+        var userConfig = Encoding.UTF8.GetString(store.InstalledFiles.Single(file => file.Name == "Core/User.config").Content);
+        var user = Properties(userConfig);
+        CollectionAssert.AreEqual(Convert.FromBase64String(user["adminPassword"]),
+            OpenEmsPasswordHasher.Derive(password, Convert.FromBase64String(user["adminSalt"])));
     }
 
     [TestMethod]

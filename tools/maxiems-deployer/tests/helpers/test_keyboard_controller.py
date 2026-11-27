@@ -35,6 +35,64 @@ class KeyboardControllerTests(unittest.TestCase):
             self.assertEqual(result.returncode, 124)
             self.assertIn('did not accept the command', result.stderr)
 
+    def test_force_helper_has_legacy_normal_fallback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fifo = root / 'kbd-command'
+            os.mkfifo(fifo)
+            reader = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
+            helper = root / 'helper'
+            helper.write_text(HELPER.read_text().replace(
+                "readonly fifo='/var/lib/maxiems/kbd/kbd-command'", f"readonly fifo='{fifo}'"))
+            helper.chmod(0o755)
+            try:
+                result = subprocess.run([str(helper), 'force-normal'], capture_output=True, text=True, timeout=3)
+                self.assertEqual(0, result.returncode)
+                commands = os.read(reader, 4096).decode().splitlines()
+                self.assertEqual(['force-normal', 'normal'], commands)
+                self.assertEqual(['normal'], [c for c in commands if c in {'normal', 'dialer', 'hide'}])
+                invalid = subprocess.run([str(helper), 'force-normal;reboot'], capture_output=True, timeout=3)
+                self.assertNotEqual(0, invalid.returncode)
+            finally:
+                os.close(reader)
+
+    def test_force_restarts_keyboard_and_survives_obsolete_hide(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fifo, keyboard = root / 'kbd-command', root / 'fake-wvkbd'
+            keyboard.write_text('#!/usr/bin/env bash\nexec -a "$0" /usr/bin/python3 -c '
+                                "'import signal; signal.signal(signal.SIGUSR2, signal.SIG_IGN); signal.pause()'\n")
+            keyboard.chmod(0o755)
+            controller = root / 'controller'
+            controller.write_text(CONTROLLER.read_text().replace(
+                'fifo=/var/lib/maxiems/kbd/kbd-command', f'fifo={fifo}').replace(
+                'keyboard=/opt/maxiems/current/helpers/wvkbd-mobintl', f'keyboard={keyboard}').replace('chgrp openems "$fifo"', ':'))
+            controller.chmod(0o755)
+            process = subprocess.Popen([str(controller)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                deadline = time.monotonic() + 2
+                while not fifo.is_fifo() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self._send(fifo, 'normal')
+                original = self._wait_for_keyboard(keyboard)
+                self._send(fifo, 'hide\nforce-normal\nnormal')
+                replacement = self._wait_for_keyboard(keyboard, excluding=original)
+                self.assertNotEqual(original, replacement)
+                self._send(fifo, 'hide')
+                time.sleep(0.25)
+                self.assertEqual([replacement], self._keyboard_pids(keyboard))
+                time.sleep(2.05)
+                self._send(fifo, 'hide')
+                deadline = time.monotonic() + 2
+                while self._keyboard_pids(keyboard) and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertEqual([], self._keyboard_pids(keyboard))
+            finally:
+                process.terminate()
+                try: process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    process.kill(); process.wait(timeout=3)
+
     def test_unresponsive_keyboard_does_not_block_fifo(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -73,6 +73,39 @@ public sealed class BootstrapPayloadAssetsTests
     }
 
     [TestMethod]
+    public void OptionalSwayRejectsMissingWallpaperRenderer()
+    {
+        using var complete = CreatePayload(ProfileAwareSudoers +
+            "/usr/local/libexec/maxiems-deploy-helper install-sway,\n", supportSway: true);
+        using (var archive = ZipFile.Open(complete.Path, ZipArchiveMode.Update))
+            archive.GetEntry("prerequisites/ubuntu-24.04/arm64/swaybg_1_arm64.deb")!.Delete();
+        // Legacy payloads without opt-in are still accepted.
+        BootstrapPayloadAssets.ValidateCompatibility(complete.Path);
+        Assert.Throws<InvalidDataException>(() => BootstrapPayloadAssets.ValidateCompatibility(complete.Path, installSway: true));
+    }
+
+    [TestMethod]
+    public void ReferencedWallpaperMustExistBeforeTargetConnection()
+    {
+        using var payload = CreatePayload(ProfileAwareSudoers);
+        using (var archive = ZipFile.Open(payload.Path, ZipArchiveMode.Update))
+        {
+            var entry = archive.GetEntry("remote/etc/sway/maxiems-kiosk.conf")!;
+            using var reader = new StreamReader(entry.Open());
+            var sway = reader.ReadToEnd();
+            reader.Dispose();
+            entry.Delete();
+            using var writer = new StreamWriter(archive.CreateEntry("remote/etc/sway/maxiems-kiosk.conf").Open());
+            writer.Write(sway + "\noutput * bg /opt/maxiems/current/remote/usr/share/maxiems/logoAT_1280x800.png fit #ffffff\n");
+        }
+        Assert.Throws<InvalidDataException>(() => BootstrapPayloadAssets.ValidateCompatibility(payload.Path));
+        using (var archive = ZipFile.Open(payload.Path, ZipArchiveMode.Update))
+        using (var stream = archive.CreateEntry("remote/usr/share/maxiems/logoAT_1280x800.png").Open())
+            stream.Write(new byte[] { 137, 80, 78, 71 });
+        BootstrapPayloadAssets.ValidateCompatibility(payload.Path);
+    }
+
+    [TestMethod]
     public void ProfileAwareBootstrapProtocolIsAccepted()
     {
         using var payload = CreatePayload(ProfileAwareSudoers);
@@ -267,6 +300,22 @@ public sealed class BootstrapPayloadAssetsTests
             () => BootstrapPayloadAssets.ValidateCompatibility(payload.Path));
     }
 
+    [TestMethod]
+    public void MissingFixedKeyboardRecoveryCommandIsRejected()
+    {
+        using var payload = CreatePayload(ProfileAwareSudoers.Replace(
+            "/usr/local/sbin/maxiems-keyboard force-normal\n", string.Empty, StringComparison.Ordinal));
+        Assert.Throws<InvalidDataException>(() => BootstrapPayloadAssets.ValidateCompatibility(payload.Path));
+    }
+
+    [TestMethod]
+    public void AdditionalArbitraryKeyboardCommandIsRejected()
+    {
+        using var payload = CreatePayload(ProfileAwareSudoers +
+            "/usr/local/sbin/maxiems-keyboard reboot\n");
+        Assert.Throws<InvalidDataException>(() => BootstrapPayloadAssets.ValidateCompatibility(payload.Path));
+    }
+
     private const string ProfileAwareSudoers =
         "/usr/local/libexec/maxiems-deploy-helper bootstrap-admin-password *, \\\n" +
         "/usr/local/libexec/maxiems-deploy-helper runtime-config managed, \\\n" +
@@ -279,7 +328,8 @@ public sealed class BootstrapPayloadAssetsTests
         "/usr/local/sbin/maxiems-journal-helper configure *, \\\n" +
         "/usr/local/sbin/maxiems-keyboard normal, \\\n" +
         "/usr/local/sbin/maxiems-keyboard dialer, \\\n" +
-        "/usr/local/sbin/maxiems-keyboard hide\n";
+        "/usr/local/sbin/maxiems-keyboard hide\n" +
+        "/usr/local/sbin/maxiems-keyboard force-normal\n";
 
     private static TemporaryPayload CreatePayload(
         string sudoers, string? deployHelper = null, bool includeKiosk = true,
@@ -326,7 +376,7 @@ public sealed class BootstrapPayloadAssetsTests
             (supportSway ? "install-sway) /usr/local/libexec/maxiems-prerequisite-ops --install-sway ;;\n" : string.Empty) +
             (supportChromium ? "install-chromium) /usr/local/libexec/maxiems-prerequisite-ops --install-chromium ;;\n" : string.Empty));
         if (supportSway)
-            foreach (var package in new[] { "sway", "xwayland", "dbus-user-session", "fonts-dejavu-core" })
+            foreach (var package in new[] { "sway", "swaybg", "xwayland", "dbus-user-session", "fonts-dejavu-core" })
                 Add(archive, $"prerequisites/ubuntu-24.04/arm64/{package}_1_arm64.deb", "fixture");
         Add(archive, "remote/usr/local/libexec/maxiems-bms-setup",
             "if os.geteuid() != 0 or (sys.argv[1:] not in (['setup', 'real'], ['setup', 'demo'], ['ready'], ['migrate-demo-to-real'])):\n");
@@ -369,7 +419,7 @@ public sealed class BootstrapPayloadAssetsTests
                 "if stop_keyboard; then\n\"$keyboard\" --non-exclusive &\nfi\n" +
                 "\"$keyboard\" --non-exclusive -l dialer &\n");
             Add(archive, "remote/usr/local/sbin/maxiems-keyboard",
-                "case \"$1\" in normal|dialer|hide) ;; esac\n");
+                "case \"$1\" in normal|dialer|hide|force-normal) ;; esac\n");
             var keyboard = new byte[20];
             keyboard[0] = 0x7f;
             keyboard[1] = (byte)'E';

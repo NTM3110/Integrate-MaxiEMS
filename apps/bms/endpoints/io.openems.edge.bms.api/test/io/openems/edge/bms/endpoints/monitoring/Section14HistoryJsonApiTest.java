@@ -3,6 +3,7 @@ package io.openems.edge.bms.endpoints.monitoring;
 import static org.junit.Assert.*;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.verifyZeroInteractions;
 
 import java.time.Instant;
 import java.util.List;
@@ -26,6 +27,11 @@ import io.openems.edge.bms.service.history.contracts.Section14HistoryService.Det
 import io.openems.edge.bms.service.history.contracts.Section14HistoryService.Filter;
 import io.openems.edge.bms.service.history.contracts.Section14HistoryService.Page;
 import io.openems.edge.bms.service.history.contracts.Section14HistoryService.Row;
+import io.openems.edge.bms.service.history.contracts.Section14HistoryService.AggregateFilter;
+import io.openems.edge.bms.service.history.contracts.Section14HistoryService.AggregatePage;
+import io.openems.edge.bms.service.history.contracts.Section14HistoryService.AggregateRow;
+import io.openems.edge.bms.service.history.contracts.Section14HistoryService.Aggregation;
+import io.openems.edge.bms.service.history.contracts.Section14HistoryService.Period;
 import io.openems.edge.bms.service.history.model.Section14Selection.Code;
 import io.openems.edge.bms.service.history.model.Section14Selection.Reason;
 import io.openems.edge.bms.service.measurement.model.CanonicalMeasurement;
@@ -33,6 +39,61 @@ import io.openems.edge.common.jsonapi.Call;
 import io.openems.edge.common.jsonapi.JsonApiBuilder;
 
 public class Section14HistoryJsonApiTest {
+    @Test
+    public void aggregateRoutesAuthenticateBeforeParsingAndKeepComputedValuesAndCounts() throws Exception {
+        var history = mock(Section14HistoryService.class);
+        var auth = mock(PlatformAuthenticationService.class);
+        when(auth.authenticateToken("viewer")).thenReturn(Optional.of(new AuthenticatedPrincipal(
+                UUID.randomUUID(), "viewer", "Viewer", Set.of(PlatformRole.BMS_VIEWER))));
+        var api = new Section14HistoryJsonApi();
+        set(api, "history", history);
+        set(api, "authentication", auth);
+        var routes = new JsonApiBuilder();
+        api.buildJsonApiRoutes(routes);
+        var query = new JsonObject();
+        query.addProperty("period", "invalid");
+        var denied = call(routes, Section14HistoryJsonApi.AGGREGATE, query);
+        assertTrue(denied.has("error"));
+        assertTrue(denied.getAsJsonObject("error").get("message").getAsString().contains("session"));
+		verifyZeroInteractions(history);
+        query.addProperty("token", "viewer");
+        query.addProperty("period", "MONTH");
+        query.addProperty("aggregation", "AVERAGE");
+        query.addProperty("stringKey", "str1");
+        query.addProperty("quality", "FRESH");
+        query.addProperty("limit", 1);
+        var filter = new AggregateFilter(new Filter("str1", null, null, null, "FRESH", null, 1, null), Period.MONTH, Aggregation.AVERAGE);
+        var values = new java.util.LinkedHashMap<String, Double>();
+        var counts = new java.util.LinkedHashMap<String, Long>();
+        for (var key : Section14HistoryService.AGGREGATE_FIELDS) {
+            values.put(key, null);
+            counts.put(key, 0L);
+        }
+        values.put("batteryVoltageV", 0.0);
+        counts.put("batteryVoltageV", 2L);
+        var row = new AggregateRow(Instant.parse("2026-10-31T17:00:00Z"), "11/2026", "str1", values, counts);
+        when(history.aggregate(filter)).thenReturn(new AggregatePage(List.of(row), "next-group"));
+        var result = call(routes, Section14HistoryJsonApi.AGGREGATE, query).getAsJsonObject("result");
+        var record = result.getAsJsonArray("rows").get(0).getAsJsonObject();
+        assertEquals("2026-10-31T17:00:00Z", record.get("periodStart").getAsString());
+        assertEquals(17, record.getAsJsonObject("values").size());
+        assertEquals(0, record.getAsJsonObject("values").get("batteryVoltageV").getAsDouble(), 0);
+        assertTrue(record.getAsJsonObject("values").get("batteryCurrentA").isJsonNull());
+        assertEquals(2, record.getAsJsonObject("counts").get("batteryVoltageV").getAsLong());
+        assertEquals("next-group", result.get("nextCursor").getAsString());
+        var exported = call(routes, Section14HistoryJsonApi.EXPORT, query).getAsJsonObject("result");
+        assertEquals("section14-aggregate-measurements.csv", exported.get("filename").getAsString());
+        assertTrue(exported.get("content").getAsString().contains("\"11/2026\",\"str1\",\"AVERAGE\",\"0.0\",\"2\""));
+        assertEquals("next-group", exported.get("nextCursor").getAsString());
+        query.addProperty("period", "WEEK");
+        assertTrue(call(routes, Section14HistoryJsonApi.AGGREGATE, query).has("error"));
+        query.addProperty("period", "MONTH");
+        query.addProperty("aggregation", "SUM");
+        assertTrue(call(routes, Section14HistoryJsonApi.EXPORT, query).has("error"));
+        query.remove("aggregation");
+        assertTrue(call(routes, Section14HistoryJsonApi.EXPORT, query).has("error"));
+    }
+
     @Test
     public void historyRoutesKeepTheAppliedFiltersAndReportTheSettingsUsed() throws Exception {
         var measuredAt = Instant.parse("2026-11-13T02:30:00Z");

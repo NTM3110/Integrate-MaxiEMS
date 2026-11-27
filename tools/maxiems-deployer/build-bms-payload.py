@@ -105,7 +105,19 @@ def utc_timestamp(value, label):
     return stamp.astimezone(dt.timezone.utc)
 
 
-def build(jar, ui, packages, architectures, output, revision, source_timestamp, build_timestamp):
+def validate_arm64_binary(path, label):
+    if path is None or path.is_symlink() or not path.is_file():
+        raise ValueError(f'Missing regular file for {label}')
+    with path.open('rb') as stream:
+        header = stream.read(64)
+    if (len(header) != 64 or header[:7] != b'\x7fELF\x02\x01\x01'
+            or int.from_bytes(header[16:18], 'little') not in (2, 3)
+            or int.from_bytes(header[18:20], 'little') != 183):
+        raise ValueError(f'{label} must be a 64-bit little-endian AArch64 ELF executable')
+
+
+def build(jar, ui, packages, architectures, output, revision, source_timestamp, build_timestamp,
+          keyboard_gesture=None):
     if not re.fullmatch(r'[0-9a-f]{40}', revision):
         raise ValueError('Git revision must be a full SHA-1 commit ID')
     if jar.is_symlink() or not jar.is_file():
@@ -166,6 +178,9 @@ def build(jar, ui, packages, architectures, output, revision, source_timestamp, 
         'helpers/maxiems-keyboard-controller': keyboard_controller,
         'helpers/wvkbd-mobintl': keyboard_binary,
     }
+    if 'arm64' in architectures:
+        validate_arm64_binary(keyboard_gesture, 'MAXIEMS_KEYBOARD_GESTURE_BINARY')
+        files['helpers/maxiems-keyboard-gesture'] = keyboard_gesture
     for directory, prefix in [(ui, 'ui'), (REPO / 'tools/bms-schema', 'database/bms-schema'),
                               (ROOT / 'payload/bootstrap', 'bootstrap'),
                               (ROOT / 'payload/components', 'components'),
@@ -248,6 +263,10 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--build-backend', action='store_true')
     args = parser.parse_args()
+    gesture_path = os.environ.get('MAXIEMS_KEYBOARD_GESTURE_BINARY')
+    keyboard_gesture = Path(gesture_path) if gesture_path else None
+    if 'arm64' in args.architecture:
+        validate_arm64_binary(keyboard_gesture, 'MAXIEMS_KEYBOARD_GESTURE_BINARY')
     if args.build_backend:
         subprocess.run(['bash', './gradlew', ':io.openems.core.logger:jar', ':io.openems.edge.bms.bridge.modbus:jar',
                         ':io.openems.edge.bms.service:jar',
@@ -260,7 +279,7 @@ def main():
         ['git', 'show', '-s', '--format=%cI', 'HEAD'], cwd=REPO, text=True).strip()
     build_timestamp = dt.datetime.now(dt.timezone.utc).isoformat()
     release_info = build(args.jar, args.ui_dist, args.packages, sorted(set(args.architecture)),
-                         args.output, revision, source_timestamp, build_timestamp)
+                         args.output, revision, source_timestamp, build_timestamp, keyboard_gesture)
     print(json.dumps({'releaseId': release_info['releaseId'], 'output': str(args.output),
                       'payloadArchiveSha256': release_info['payloadArchiveSha256']}))
 

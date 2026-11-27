@@ -29,11 +29,11 @@ public class BmsKeyboardServiceImpl implements BmsKeyboardService {
 	}
 
 	@Override
-	public void command(Action action) throws OpenemsException {
+	public synchronized void command(Action action) throws OpenemsException {
 		var path = Path.of(this.config.helperPath());
 		if (!Files.isRegularFile(path)) throw new OpenemsException("Keyboard helper was not found: " + path);
 		try {
-			var process = new ProcessBuilder("sudo", "-n", path.toString(), action.wireName()).redirectErrorStream(true).start();
+			var process = this.startCommand(new String[] { "sudo", "-n", path.toString(), action.wireName() });
 			if (!process.waitFor(COMMAND_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS)) {
 				process.destroyForcibly();
 				throw new OpenemsException("Keyboard command timed out");
@@ -46,5 +46,9 @@ public class BmsKeyboardServiceImpl implements BmsKeyboardService {
 			Thread.currentThread().interrupt();
 			throw new OpenemsException("Keyboard command was interrupted");
 		}
+	}
+
+	protected Process startCommand(String[] arguments) throws IOException {
+		return new ProcessBuilder(arguments).redirectErrorStream(true).start();
 	}
 }

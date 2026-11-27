@@ -20,6 +20,7 @@ public final class AlarmEmailStore {
 			connection.setAutoCommit(false);
 			try {
 				if (this.database.usesR3Schema()) {
+					io.openems.edge.bms.service.alarms.implement.persistence.AlarmHistoryClearStore.lockMutation(connection);
 					enqueueR3(connection, settings, now);
 					connection.commit();
 					return;

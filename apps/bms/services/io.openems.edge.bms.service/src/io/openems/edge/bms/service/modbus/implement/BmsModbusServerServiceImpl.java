@@ -23,6 +23,7 @@ import io.openems.edge.bms.service.modbus.model.BmsModbusServerModels.RuntimeSta
 import io.openems.edge.bms.service.modbus.model.BmsModbusServerModels.SerialPort;
 import io.openems.edge.bms.service.modbus.model.BmsModbusServerModels.ServerState;
 import io.openems.edge.bms.service.modbus.model.BmsModbusServerModels.Transport;
+import io.openems.edge.bms.service.serial.implement.SerialResourceGate;
 
 /** ConfigAdmin-backed owner of the single BMS Modbus server and serial reservations. */
 @Component(name = "io.openems.edge.bms.service.modbus.BmsModbusServerService", service = BmsModbusServerService.class)
@@ -50,14 +51,23 @@ public class BmsModbusServerServiceImpl implements BmsModbusServerService {
 	}
 
 	@Override
-	public synchronized ServerState get() throws Exception {
-		var server = this.server(false);
-		var properties = server == null ? null : server.getProperties();
-		return this.state(properties);
+	public ServerState get() throws Exception {
+		synchronized (SerialResourceGate.LOCK) {
+			var server = this.server(false);
+			var properties = server == null ? null : server.getProperties();
+			return this.state(properties);
+		}
 	}
 
 	@Override
-	public synchronized ServerState update(boolean enabled, Transport transport, int unitId, String bindAddress, int tcpPort,
+	public ServerState update(boolean enabled, Transport transport, int unitId, String bindAddress, int tcpPort,
+			String serialPortId) throws Exception {
+		synchronized (SerialResourceGate.LOCK) {
+			return this.updateLocked(enabled, transport, unitId, bindAddress, tcpPort, serialPortId);
+		}
+	}
+
+	private ServerState updateLocked(boolean enabled, Transport transport, int unitId, String bindAddress, int tcpPort,
 			String serialPortId) throws Exception {
 		if (transport == null) throw new IllegalArgumentException("Transport is required");
 		if (unitId < 1 || unitId > 247) throw new IllegalArgumentException("Unit ID must be between 1 and 247");
@@ -106,8 +116,12 @@ public class BmsModbusServerServiceImpl implements BmsModbusServerService {
 				}
 			}
 			if (enabled && transport == Transport.SERIAL_RTU) {
+				if(SerialResourceGate.ioAssigned(this.configurationAdmin,serialPortId))throw new IllegalStateException("Serial port is assigned to I/O mode");
 				var selected = exactBridge(bridges, serialPortId);
 				var selectedProperties = selected.getProperties();
+				if (!string(selectedProperties, SerialResourceGate.IO_RESERVED_BY).isBlank()) {
+					throw new IllegalStateException("Serial port is reserved by I/O Module");
+				}
 				var owners = this.ownerIds(serialPortId);
 				if (!owners.isEmpty()) throw new IllegalStateException(displayName(serialPortId) + " is used by " + String.join(", ", owners));
 				var reservedBy = string(selectedProperties, RESERVED_BY);
@@ -160,10 +174,19 @@ public class BmsModbusServerServiceImpl implements BmsModbusServerService {
 			var p = bridge.getProperties();
 			var id = string(p, "id");
 			var owners = this.ownerIds(id);
+			var physicalOwners = this.physicalOwnerIds(bridge);
+			owners.addAll(physicalOwners);
 			var reservedBy = string(p, RESERVED_BY);
+			var ioReservedBy = string(p, SerialResourceGate.IO_RESERVED_BY);
+			var ioAssigned = SerialResourceGate.ioAssigned(this.configurationAdmin,id);
 			var selectedHere = enabled && transport == Transport.SERIAL_RTU && selected.equals(id);
-			var available = owners.isEmpty() && (reservedBy.isBlank() || SERVER_ID.equals(reservedBy));
-			var owner = !owners.isEmpty() ? "BMS_STRING" : !reservedBy.isBlank() ? "MODBUS_SERVER" : "NONE";
+			var available = owners.isEmpty() && ioReservedBy.isBlank() && !ioAssigned
+					&& (reservedBy.isBlank() || SERVER_ID.equals(reservedBy));
+			var owner = !physicalOwners.isEmpty() ? "SERIAL_RESOURCE"
+					: ioAssigned || !ioReservedBy.isBlank() ? "IO_MODULE"
+					: !owners.isEmpty() ? "BMS_STRING" : !reservedBy.isBlank() ? "MODBUS_SERVER" : "NONE";
+			if (ioAssigned) owners.add("ioLonhand0");
+			if (!ioReservedBy.isBlank()) owners.add(ioReservedBy);
 			ports.add(new SerialPort(id, displayName(id), string(p, "portName"), serialFormat(p), available,
 					selectedHere, owner, List.copyOf(owners)));
 		}
@@ -243,25 +266,33 @@ public class BmsModbusServerServiceImpl implements BmsModbusServerService {
 
 	private void assertPhysicalPathAvailable(Configuration selected) throws Exception {
 		var selectedPath = string(selected.getProperties(), "portName");
-		var selectedId = string(selected.getProperties(), "id");
 		if (selectedPath.isBlank()) throw new IllegalStateException("Selected serial port has no device path");
-		var configurations = this.configurationAdmin.listConfigurations("(portName=" + escape(selectedPath) + ")");
-		if (configurations == null) return;
+		var owners = this.physicalOwnerIds(selected);
+		if (!owners.isEmpty()) throw new IllegalStateException("Physical serial path is already owned by "
+				+ String.join(", ", owners));
+	}
+
+	private Set<String> physicalOwnerIds(Configuration selected) throws Exception {
+		var selectedPath = string(selected.getProperties(), "portName");
+		var selectedId = string(selected.getProperties(), "id");
+		var result = new LinkedHashSet<String>();
+		if (selectedPath.isBlank()) return result;
+		var configurations = this.configurationAdmin.listConfigurations("(portName=*)");
+		if (configurations == null) return result;
 		for (var configuration : configurations) {
 			var properties = configuration.getProperties();
+			if (properties == null || !SerialResourceGate.samePort(selectedPath, string(properties, "portName"))) continue;
 			if (configuration == selected || SERVER_FACTORY.equals(configuration.getFactoryPid())
 					|| ((SERIAL_FACTORY.equals(configuration.getFactoryPid())
 							|| BMS_SERIAL_FACTORY.equals(configuration.getFactoryPid()))
 							&& selectedId.equals(string(properties, "id")))) continue;
-			if (properties != null && (bool(properties, "enabled", false) || !string(properties, RESERVED_BY).isBlank())) {
-				throw new IllegalStateException("Physical serial path is already owned by " + string(properties, "id"));
+			if (bool(properties, "enabled", false) || !string(properties, RESERVED_BY).isBlank()
+					|| !string(properties, SerialResourceGate.IO_RESERVED_BY).isBlank()) {
+				var id = string(properties, "id");
+				result.add(id.isBlank() ? configuration.getPid() : id);
 			}
 		}
-	}
-
-	private static String escape(String value) {
-		return value.replace("\\", "\\5c").replace("*", "\\2a").replace("(", "\\28").replace(")", "\\29")
-				.replace("\u0000", "\\00");
+		return result;
 	}
 
 	private static void copySerialSettings(Dictionary<String, Object> source, Dictionary<String, Object> target) {

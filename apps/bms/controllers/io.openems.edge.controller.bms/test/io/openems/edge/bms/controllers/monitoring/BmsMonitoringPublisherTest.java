@@ -24,7 +24,7 @@ import io.openems.edge.bms.service.reference.model.ApprovedTestReference;
 public class BmsMonitoringPublisherTest {
 
 	@Test
-	public void missingCalculatorPublishesImmediateStaleEvidenceAndRecoveryRetainsMeasurementIdentity() {
+	public void startupWaitsWithoutSensorAlarmAndLaterOutageRetainsMeasurementIdentity() {
 		var publisher = new BmsMonitoringPublisher();
 		long now = 1_000_000L;
 		var source = BmsMonitoringEvaluatorTest.snapshot(now, 253.0, 0.1, 1_800, 95.0);
@@ -33,11 +33,11 @@ public class BmsMonitoringPublisherTest {
 		var direction = BmsCurrentDirectionMapping.NEGATIVE;
 		var missing = publisher.evaluate("str1", null, null, context, policy, direction, now);
 		assertTrue(missing.stale());
-		assertTrue(missing.activeAlarms().contains(Alarm.SENSOR_MODULE_FAILURE));
+		assertFalse(missing.activeAlarms().contains(Alarm.SENSOR_MODULE_FAILURE));
 		assertNull(missing.calculationSnapshot());
 		assertNull(missing.string().batteryVoltageV());
 		assertTrue(missing.cells().isEmpty());
-		assertEquals(AlarmEvaluation.AVAILABLE, missing.alarmEvaluations().get(Alarm.SENSOR_MODULE_FAILURE));
+		assertEquals(AlarmEvaluation.UNAVAILABLE, missing.alarmEvaluations().get(Alarm.SENSOR_MODULE_FAILURE));
 		for (var alarm : Alarm.values()) {
 			if (alarm != Alarm.SENSOR_MODULE_FAILURE) {
 				assertEquals(AlarmEvaluation.UNAVAILABLE, missing.alarmEvaluations().get(alarm));
@@ -60,6 +60,19 @@ public class BmsMonitoringPublisherTest {
 		assertFalse(recovered.activeAlarms().contains(Alarm.SENSOR_MODULE_FAILURE));
 		assertEquals(outage.publicationRevision() + 1, recovered.publicationRevision());
 		assertEquals(first.sourceSequence(), recovered.sourceSequence());
+	}
+
+	@Test
+	public void completedFailedAcquisitionArmsFaultEvenWithoutCalculatedSnapshot() {
+		var publisher=new BmsMonitoringPublisher();var context=ActiveCalibrationContext.none();var policy=BmsMonitoringPolicy.defaults();
+		var direction=BmsCurrentDirectionMapping.NEGATIVE;long now=1_000_000L;
+		var waiting=publisher.evaluate("str1",null,null,context,policy,direction,now,false,null,Double.NaN,false);
+		assertFalse(waiting.activeAlarms().contains(Alarm.SENSOR_MODULE_FAILURE));
+		var failed=publisher.evaluate("str1",null,null,context,policy,direction,now+1000,false,null,Double.NaN,true);
+		assertTrue(failed.activeAlarms().contains(Alarm.SENSOR_MODULE_FAILURE));
+		assertEquals(AlarmEvaluation.AVAILABLE,failed.alarmEvaluations().get(Alarm.SENSOR_MODULE_FAILURE));
+		assertEquals(waiting.publicationRevision()+1,failed.publicationRevision());
+		assertSame(failed,publisher.evaluate("str1",null,null,context,policy,direction,now+2000,false,null,Double.NaN,false));
 	}
 
 	@Test

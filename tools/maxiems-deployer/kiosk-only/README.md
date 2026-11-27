@@ -24,3 +24,8 @@ hoặc reboot để cấu hình autostart mới có hiệu lực và tránh hai 
 chạy trong phiên cũ. Service chờ trang BMS tại `http://localhost:80`; nếu máy
 chưa cài UI, browser hiển thị trang chờ và tự chuyển khi UI sẵn sàng. Bàn phím ảo trong Sway chỉ
 hoạt động khi helper của full release được cài.
+
+Nếu full release nguồn có hình nền AT Energy, gói kiosk-only mang cả ảnh và
+tham chiếu qua `kiosk-autostart/current`. Installer bổ sung `swaybg` cùng Sway
+khi cần và reload phiên Sway hiện có sau khi áp dụng. Full release cũ không có
+hình nền vẫn được hỗ trợ; gói không tự thêm tham chiếu tới ảnh vắng mặt.

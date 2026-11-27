@@ -14,6 +14,10 @@ import io.openems.edge.bms.service.history.contracts.Section14HistoryService;
 import io.openems.edge.bms.service.history.contracts.Section14HistoryService.Filter;
 import io.openems.edge.bms.service.history.contracts.Section14HistoryService.Page;
 import io.openems.edge.bms.service.history.contracts.Section14HistoryService.Row;
+import io.openems.edge.bms.service.history.contracts.Section14HistoryService.AggregateFilter;
+import io.openems.edge.bms.service.history.contracts.Section14HistoryService.AggregatePage;
+import io.openems.edge.bms.service.history.contracts.Section14HistoryService.Aggregation;
+import io.openems.edge.bms.service.history.contracts.Section14HistoryService.Period;
 import io.openems.edge.common.jsonapi.JsonApi;
 import io.openems.edge.common.jsonapi.JsonApiBuilder;
 
@@ -21,6 +25,7 @@ import io.openems.edge.common.jsonapi.JsonApiBuilder;
 @Component(property="entry=edge.websocket.root")
 public final class Section14HistoryJsonApi implements JsonApi {
 	public static final String LIST="bms.monitoring.measurementHistory.list",GET="bms.monitoring.measurementHistory.get",EXPORT="bms.monitoring.measurementHistory.export";
+	public static final String AGGREGATE = "bms.monitoring.measurementHistory.aggregate";
 	private static final Gson GSON=new GsonBuilder().serializeNulls().create();
 	@Reference private PlatformAuthenticationService authentication;
 	@Reference private Section14HistoryService history;
@@ -30,7 +35,37 @@ public final class Section14HistoryJsonApi implements JsonApi {
 			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(),result);});
 		builder.handleRequest(GET,call->{var p=call.getRequest().getParams();authorize(p);long id=positiveLong(p,"recordId");var detail=this.history.get(id);
 			var result=new JsonObject();result.add("record",row(detail.record()));result.add("cells",GSON.toJsonTree(detail.cells()));result.add("usedConfig",GSON.toJsonTree(detail.usedConfig()));return new GenericJsonrpcResponseSuccess(call.getRequest().getId(),result);});
-		builder.handleRequest(EXPORT,call->{var p=call.getRequest().getParams();authorize(p);var page=this.history.list(filter(p));
+		builder.handleRequest(AGGREGATE, call -> {
+			var params = call.getRequest().getParams();
+			authorize(params);
+			var page = this.history.aggregate(aggregateFilter(params));
+			var result = new JsonObject();
+			var rows = new JsonArray();
+			for (var value : page.rows()) {
+				var row = new JsonObject();
+				row.addProperty("periodStart", value.periodStart().toString());
+				row.addProperty("periodLabel", value.periodLabel());
+				row.addProperty("stringKey", value.stringKey());
+				row.add("values", GSON.toJsonTree(value.values()));
+				row.add("counts", GSON.toJsonTree(value.counts()));
+				rows.add(row);
+			}
+			result.add("rows", rows);
+			result.addProperty("nextCursor", page.nextCursor());
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), result);
+		});
+		builder.handleRequest(EXPORT,call->{var p=call.getRequest().getParams();authorize(p);
+			if (p.has("period") || p.has("aggregation")) {
+				var request = aggregateFilter(p);
+				var page = this.history.aggregate(request);
+				var result = new JsonObject();
+				result.addProperty("filename", "section14-aggregate-measurements.csv");
+				result.addProperty("contentType", "text/csv");
+				result.addProperty("content", aggregateCsv(page, request.aggregation()));
+				result.addProperty("nextCursor", page.nextCursor());
+				return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), result);
+			}
+			var page=this.history.list(filter(p));
 			var result=new JsonObject();result.addProperty("filename","section14-measurements.csv");result.addProperty("contentType","text/csv");result.addProperty("content",csv(page));result.addProperty("nextCursor",page.nextCursor());
 			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(),result);});
 	}
@@ -45,6 +80,41 @@ public final class Section14HistoryJsonApi implements JsonApi {
 		if(requested>500)throw new IllegalArgumentException("History limit must be 1..500");
 		return new Filter(text(p,"stringKey"),time(p,"from"),time(p,"to"),text(p,"reason"),text(p,"quality"),
 				p.has("eventId")&&!p.get("eventId").isJsonNull()?positiveLong(p,"eventId"):null,(int)requested,text(p,"cursor"));
+	}
+	private static AggregateFilter aggregateFilter(JsonObject params) {
+		var period = text(params, "period");
+		var aggregation = text(params, "aggregation");
+		if (period == null || aggregation == null) {
+			throw new IllegalArgumentException("Aggregate history requires period and aggregation");
+		}
+		return new AggregateFilter(filter(params), Period.valueOf(period), Aggregation.valueOf(aggregation));
+	}
+
+	static String aggregateCsv(AggregatePage page, Aggregation aggregation) {
+		var fields = new java.util.ArrayList<String>();
+		fields.addAll(java.util.List.of("periodStart", "periodLabel", "stringKey", "aggregation"));
+		for (var metric : Section14HistoryService.AGGREGATE_FIELDS) {
+			fields.add(metric);
+			fields.add(metric + "Count");
+		}
+		var output = new StringBuilder(String.join(",", fields)).append("\r\n");
+		for (var row : page.rows()) {
+			var values = new java.util.ArrayList<String>();
+			values.add(row.periodStart().toString());
+			values.add(row.periodLabel());
+			values.add(row.stringKey());
+			values.add(aggregation.name());
+			for (var metric : Section14HistoryService.AGGREGATE_FIELDS) {
+				var value = row.values().get(metric);
+				values.add(value == null ? "" : value.toString());
+				values.add(Long.toString(row.counts().getOrDefault(metric, 0L)));
+			}
+			output.append(values.stream().map(value -> {
+				var safe = value.startsWith("=") || value.startsWith("+") || value.startsWith("@") ? "'" + value : value;
+				return "\"" + safe.replace("\"", "\"\"") + "\"";
+			}).collect(java.util.stream.Collectors.joining(","))).append("\r\n");
+		}
+		return output.toString();
 	}
 
 	public static JsonObject row(Row value){

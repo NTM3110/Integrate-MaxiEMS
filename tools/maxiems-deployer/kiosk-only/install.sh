@@ -29,10 +29,16 @@ release_id=$(sed -n 's/^releaseId=//p' "$release/release.txt")
     echo 'Invalid kiosk release ID.' >&2; exit 65;
 }
 asset="$release/assets/remote"
+if grep -Fq 'logoAT_1280x800.png' "$asset/etc/sway/maxiems-kiosk.conf"; then
+    [[ -f "$asset/usr/share/maxiems/logoAT_1280x800.png" ]] || {
+        echo 'Sway wallpaper is missing from this kiosk package.' >&2; exit 66;
+    }
+fi
 unit=/etc/systemd/system/maxiems-kiosk.service
 dropin=/etc/systemd/system/maxiems-kiosk.service.d/90-maxiems-standalone.conf
 sway_include=/home/admin/.config/sway/config.d/maxiems-kiosk.conf
 sway_config=/home/admin/.config/sway/config
+sway_defaults=/etc/sway/maxiems-base.conf
 profile=/etc/profile.d/90-maxiems-kiosk-sway.sh
 getty=/etc/systemd/system/getty@tty1.service.d/90-maxiems-kiosk-autologin.conf
 selector=/usr/local/libexec/maxiems-kiosk-supervisor-selector
@@ -73,16 +79,23 @@ is_known_kiosk_unit() {
 }
 admin_group=$(id -gn admin)
 for path in /home/admin/.config /home/admin/.config/sway /home/admin/.config/sway/config.d \
+    /etc/sway \
     /etc/systemd/system/getty@tty1.service.d /etc/systemd/system/maxiems-kiosk.service.d \
     /usr/local/libexec /opt/maxiems "$standalone_root" "$standalone_root/releases"; do
     safe_dir_or_absent "$path"
 done
-for path in "$unit" "$getty" "$profile" "$selector" "$sway_include" "$sway_config" "$dropin"; do
+for path in "$unit" "$getty" "$profile" "$selector" "$sway_include" "$sway_config" "$sway_defaults" "$dropin"; do
     if [[ "$path" == "$unit" && -L "$path" && "$(readlink -- "$path")" == /dev/null ]]; then
         continue
     fi
     safe_file_or_absent "$path"
 done
+if [[ -e "$sway_defaults" ]]; then
+    [[ "$(stat -c '%U:%G' "$sway_defaults")" == root:root ]] && \
+        grep -Fqx '# Managed by MAXiEMS: stock Sway defaults without the packaged background.' "$sway_defaults" || {
+        echo 'Unknown managed Sway defaults; refusing to replace them.' >&2; exit 65;
+    }
+fi
 if [[ ! -L "$unit" ]]; then
     if [[ -e "$unit" ]] && ! cmp -s -- "$unit" "$asset/etc/systemd/system/maxiems-kiosk.service" && \
         ! is_known_kiosk_unit; then
@@ -121,7 +134,11 @@ if [[ -e "$dropin" && "$(<"$dropin")" != "$dropin_text" ]]; then
 fi
 if [[ -e "$sway_include" ]] && \
     ! cmp -s "$sway_include" "$asset/etc/sway/maxiems-kiosk.conf" && \
-    ! cmp -s "$sway_include" "$release/assets/legacy/maxiems-sway-kiosk.conf"; then
+    ! cmp -s "$sway_include" "$release/assets/legacy/maxiems-sway-kiosk.conf" && \
+    ! cmp -s "$sway_include" "$release/assets/legacy/maxiems-source-sway.conf" && \
+    ! cmp -s "$sway_include" "$release/assets/legacy/maxiems-full-sway-before-gesture.conf" && \
+    ! cmp -s "$sway_include" "$release/assets/legacy/maxiems-kiosk-sway-before-gesture.conf" && \
+    ! cmp -s "$sway_include" "$release/assets/legacy/maxiems-sway-before-background.conf"; then
     echo "Unknown Sway kiosk include: $sway_include" >&2; exit 65
 fi
 if [[ -e "$sway_config" ]] && grep -Eq '^[[:space:]]*exec([[:space:]]|_).*chromium' "$sway_config"; then
@@ -164,12 +181,15 @@ fi
 chromium_ready || {
     echo 'Chromium is still unavailable after installation.' >&2; exit 66;
 }
-if [[ ! -x /usr/bin/sway ]]; then
-    echo 'Sway is missing; installing sway.'
+if [[ ! -x /usr/bin/sway ]] || { grep -Fq 'logoAT_1280x800.png' "$asset/etc/sway/maxiems-kiosk.conf" && [[ ! -x /usr/bin/swaybg ]]; }; then
+    echo 'Sway/background renderer is missing; installing sway and swaybg.'
     apt-get update
-    DEBIAN_FRONTEND=noninteractive apt-get install -y sway
+    DEBIAN_FRONTEND=noninteractive apt-get install -y sway swaybg
 fi
 [[ -x /usr/bin/sway ]] || { echo 'Sway is still unavailable.' >&2; exit 66; }
+if grep -Fq 'logoAT_1280x800.png' "$asset/etc/sway/maxiems-kiosk.conf"; then
+    [[ -x /usr/bin/swaybg ]] || { echo 'swaybg is still unavailable.' >&2; exit 66; }
+fi
 
 install -d -m 0755 /opt/maxiems "$standalone_root" "$standalone_root/releases" \
     "$standalone_root/backups" \
@@ -198,9 +218,13 @@ install -m 0644 "$asset/etc/systemd/system/getty@tty1.service.d/90-maxiems-kiosk
 install -m 0644 "$asset/etc/profile.d/90-maxiems-kiosk-sway.sh" "$profile"
 install -d -o admin -g "$admin_group" -m 0700 /home/admin/.config \
     /home/admin/.config/sway /home/admin/.config/sway/config.d
+install -d -o root -g root -m 0755 /etc/sway
+# shellcheck source=/dev/null
+source "$asset/usr/local/libexec/maxiems-helper-common"
+configure_managed_sway_defaults "$sway_config" /etc/sway/config "$sway_defaults" "$admin_group"
 install -o admin -g "$admin_group" -m 0644 "$asset/etc/sway/maxiems-kiosk.conf" "$sway_include"
 if [[ ! -e "$sway_config" ]]; then
-    printf 'include /etc/sway/config\ninclude ~/.config/sway/config.d/maxiems-kiosk.conf\n' > "$sway_config"
+    printf 'include %s\ninclude ~/.config/sway/config.d/maxiems-kiosk.conf\n' "$sway_defaults" > "$sway_config"
     chown admin:"$admin_group" "$sway_config"
     chmod 0644 "$sway_config"
 elif ! grep -Fqx 'include ~/.config/sway/config.d/maxiems-kiosk.conf' "$sway_config" && \
@@ -232,3 +256,7 @@ systemctl is-active --quiet maxiems-kiosk.service || {
     echo 'Kiosk service did not remain active.' >&2; exit 66
 }
 echo 'Kiosk autostart installed. If tty1 already has a Sway session, reboot or log out there to load its new configuration.'
+
+if grep -Fq 'logoAT_1280x800.png' "$asset/etc/sway/maxiems-kiosk.conf"; then
+    reload_managed_sway
+fi

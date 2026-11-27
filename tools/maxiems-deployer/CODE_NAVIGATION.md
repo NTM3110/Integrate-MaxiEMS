@@ -57,6 +57,9 @@ Nó thay secret value và credential pattern bằng `[REDACTED]` trước khi d�
 | `DeploymentEngine` | Project | `src/Maxiems.Deployer.Infrastructure/Deployment/DeploymentEngine.cs` |
 | `DeploymentExecutionRequest` | Project | `src/Maxiems.Deployer.Infrastructure/Deployment/DeploymentExecution.cs` |
 | `DeploymentRunBuilder` | Project | `src/Maxiems.Deployer.Infrastructure/Deployment/DeploymentRunBuilder.cs` |
+| `DeploymentTaskPlans` | Project | `src/Maxiems.Deployer.Infrastructure/Deployment/DeploymentTaskPlans.cs` |
+| `HelperTaskProgress` / `HelperProgressProtocol` | Project | `src/Maxiems.Deployer.Infrastructure/Deployment/HelperTaskProgress.cs` |
+| `BoundedRemoteOutput` | Project | `src/Maxiems.Deployer.Infrastructure/Ssh/BoundedRemoteOutput.cs` |
 | `DeploymentFailureRecovery` | Project | `src/Maxiems.Deployer.Infrastructure/Deployment/DeploymentFailureRecovery.cs` |
 | `SshBootstrapSession` | Project | `src/Maxiems.Deployer.Infrastructure/Deployment/SshBootstrapSession.cs` |
 | `SshReleaseTransactionClient` | Project | `src/Maxiems.Deployer.Infrastructure/Deployment/SshReleaseTransactionClient.cs` |

@@ -12,11 +12,14 @@ import io.openems.edge.bms.service.journal.contracts.BmsJournalService;
 import io.openems.edge.bms.service.journal.model.BmsJournalLimits;
 import io.openems.edge.common.jsonapi.JsonApi;
 import io.openems.edge.common.jsonapi.JsonApiBuilder;
+import io.openems.edge.common.jsonapi.JournalRequestTrace;
 
 @Component(name = "io.openems.edge.bms.api.journal.BmsJournalJsonApi", property = "entry=edge.websocket.root")
 public class BmsJournalJsonApi implements JsonApi {
 	public static final String STATUS = "bms.tools.journal.status";
 	public static final String CONFIGURE = "bms.tools.journal.configure";
+	public static final String REQUEST_TRACE_STATUS = "bms.tools.journal.requestTrace.status";
+	public static final String REQUEST_TRACE_CONFIGURE = "bms.tools.journal.requestTrace.configure";
 
 	@Reference
 	private PlatformAuthenticationService authentication;
@@ -38,6 +41,30 @@ public class BmsJournalJsonApi implements JsonApi {
 					integer(params, "rateLimitBurst"));
 			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), json(this.journal.configure(request)));
 		});
+		builder.handleRequest(REQUEST_TRACE_STATUS, call -> {
+			this.authorize(call.getRequest().getParams(), true);
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), traceJson(JournalRequestTrace.isEnabled()));
+		});
+		builder.handleRequest(REQUEST_TRACE_CONFIGURE, call -> {
+			var params = call.getRequest().getParams();
+			this.authorize(params, true);
+			var enabled = JournalRequestTrace.configure(traceEnabled(params));
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), traceJson(enabled));
+		});
+	}
+
+	static boolean traceEnabled(JsonObject params) {
+		var value = params.get("enabled");
+		if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isBoolean()) {
+			throw new IllegalArgumentException("enabled must be a boolean");
+		}
+		return value.getAsBoolean();
+	}
+
+	private static JsonObject traceJson(boolean enabled) {
+		var json = new JsonObject();
+		json.addProperty("enabled", enabled);
+		return json;
 	}
 
 	void authorize(JsonObject params, boolean administrator) {

@@ -12,6 +12,7 @@ import static org.mockito.Mockito.when;
 
 import java.util.Dictionary;
 import java.util.Hashtable;
+import java.nio.file.Files;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.Test;
@@ -20,8 +21,102 @@ import org.osgi.service.cm.ConfigurationAdmin;
 
 import io.openems.edge.bms.service.modbus.model.BmsModbusServerModels.Transport;
 import io.openems.edge.bms.service.modbus.model.IpLiteral;
+import io.openems.edge.bms.service.serial.implement.SerialResourceGate;
 
 public class BmsModbusServerServiceImplTest {
+	@Test
+	public void persistedIoReservationIsUnavailableEvenBeforeIoDriverActivates() throws Exception {
+		var server = configuration(BmsModbusServerServiceImpl.SERVER_FACTORY, values(
+				"id", BmsModbusServerServiceImpl.SERVER_ID, "enabled", false, "port", 1502, "unitId", 1));
+		var port = configuration(BmsModbusServerServiceImpl.BMS_SERIAL_FACTORY, bridge("modbus2", "/dev/ttyS9"));
+		port.properties.get().put("enabled", false);
+		port.properties.get().put(SerialResourceGate.IO_RESERVED_BY, "ioLonhand0");
+		var admin = mock(ConfigurationAdmin.class);
+		when(admin.listConfigurations(any())).thenAnswer(call -> {
+			String filter = call.getArgument(0);
+			if(filter==null)return new Configuration[]{server.configuration,port.configuration};
+			if (filter.contains(BmsModbusServerServiceImpl.SERVER_FACTORY)) return new Configuration[] { server.configuration };
+			if (filter.contains(BmsModbusServerServiceImpl.SERIAL_FACTORY)) return new Configuration[] { port.configuration };
+			return null;
+		});
+		var service = new BmsModbusServerServiceImpl();
+		var field = BmsModbusServerServiceImpl.class.getDeclaredField("configurationAdmin");
+		field.setAccessible(true); field.set(service, admin);
+		var state = service.get();
+		assertFalse(state.ports().get(0).available());
+		assertEquals("IO_MODULE", state.ports().get(0).owner());
+		assertEquals(java.util.List.of("ioLonhand0"), state.ports().get(0).ownerIds());
+		var error = assertThrows(IllegalStateException.class,
+				() -> service.update(true, Transport.SERIAL_RTU, 1, "0.0.0.0", 1502, "modbus2"));
+		assertTrue(error.getMessage().contains("reserved by I/O Module"));
+		assertFalse(bool(server.properties.get(), "enabled"));
+		assertEquals("ioLonhand0", port.properties.get().get(SerialResourceGate.IO_RESERVED_BY));
+	}
+
+	@Test
+	public void enabledIoDeviceBindingIsUnavailableWithoutLegacyBaseReservation() throws Exception {
+		var server=configuration(BmsModbusServerServiceImpl.SERVER_FACTORY,values("id",BmsModbusServerServiceImpl.SERVER_ID,"enabled",false,"port",1502,"unitId",1));
+		var port=configuration(BmsModbusServerServiceImpl.BMS_SERIAL_FACTORY,bridge("modbus2","/dev/ttyS9"));
+		var io=configuration("BMS.IoModule.Device",values("id","ioLonhand0",SerialResourceGate.IO_OWNER,"ioLonhand0","enabled",true,"modbus.id","modbus2"));
+		var admin=mock(ConfigurationAdmin.class);
+		when(admin.listConfigurations(any())).thenAnswer(call->{String filter=call.getArgument(0);
+			if(filter==null)return new Configuration[]{server.configuration,port.configuration,io.configuration};
+			if(filter.contains(BmsModbusServerServiceImpl.SERVER_FACTORY))return new Configuration[]{server.configuration};
+			if(filter.contains(BmsModbusServerServiceImpl.SERIAL_FACTORY))return new Configuration[]{port.configuration};
+			return null;
+		});
+		var service=new BmsModbusServerServiceImpl();var field=BmsModbusServerServiceImpl.class.getDeclaredField("configurationAdmin");field.setAccessible(true);field.set(service,admin);
+		var state=service.get().ports().getFirst();assertFalse(state.available());assertEquals("IO_MODULE",state.owner());assertEquals(java.util.List.of("ioLonhand0"),state.ownerIds());
+		assertThrows(IllegalStateException.class,()->service.update(true,Transport.SERIAL_RTU,1,"0.0.0.0",1502,"modbus2"));assertNull(port.properties.get().get(BmsModbusServerServiceImpl.RESERVED_BY));
+		io.properties.get().put("enabled",false);assertTrue(service.get().ports().getFirst().available());assertEquals("NONE",service.get().ports().getFirst().owner());
+	}
+
+	@Test
+	public void ioOwnerThroughSerialAliasIsUnavailableAndCannotBeReserved() throws Exception {
+		var directory = Files.createTempDirectory("bms-serial-alias-");
+		try {
+			var actual = Files.createFile(directory.resolve("ttyUSB0"));
+			var alias = Files.createSymbolicLink(directory.resolve("module-by-id"), actual);
+			var server = configuration(BmsModbusServerServiceImpl.SERVER_FACTORY, values(
+					"id", BmsModbusServerServiceImpl.SERVER_ID, "enabled", false, "port", 1502, "unitId", 1));
+			var port = configuration(BmsModbusServerServiceImpl.SERIAL_FACTORY, bridge("modbus0", alias.toString()));
+			var io = configuration(BmsModbusServerServiceImpl.SERIAL_FACTORY,
+					bridge(SerialResourceGate.IO_BRIDGE_ID, actual.toString()));
+			io.properties.get().put(SerialResourceGate.IO_OWNER, "ioLonhand0");
+			var admin = mock(ConfigurationAdmin.class);
+			when(admin.listConfigurations(any())).thenAnswer(call -> {
+				String filter = call.getArgument(0);
+				if(filter==null)return new Configuration[]{server.configuration,port.configuration,io.configuration};
+				if (filter.contains(BmsModbusServerServiceImpl.SERVER_FACTORY)) return new Configuration[] { server.configuration };
+				if (filter.contains(BmsModbusServerServiceImpl.SERIAL_FACTORY) || filter.equals("(portName=*)"))
+					return new Configuration[] { port.configuration, io.configuration };
+				return null;
+			});
+			var service = new BmsModbusServerServiceImpl();
+			var field = BmsModbusServerServiceImpl.class.getDeclaredField("configurationAdmin");
+			field.setAccessible(true);
+			field.set(service, admin);
+			var state = service.get();
+			assertFalse(state.ports().get(0).available());
+			assertEquals(java.util.List.of("modbusIo0"), state.ports().get(0).ownerIds());
+			var failure = assertThrows(IllegalStateException.class,
+					() -> service.update(true, Transport.SERIAL_RTU, 1, "0.0.0.0", 1502, "modbus0"));
+			assertTrue(failure.getMessage().contains("modbusIo0"));
+			assertNull(port.properties.get().get(BmsModbusServerServiceImpl.RESERVED_BY));
+			assertFalse(bool(server.properties.get(), "enabled"));
+
+			// Disabling I/O releases its physical claim but not ownership of its settings.
+			io.properties.get().put("enabled", false);
+			assertTrue(service.get().ports().get(0).available());
+			assertEquals(Transport.SERIAL_RTU,
+					service.update(true, Transport.SERIAL_RTU, 1, "0.0.0.0", 1502, "modbus0").transport());
+		} finally {
+			Files.deleteIfExists(directory.resolve("module-by-id"));
+			Files.deleteIfExists(directory.resolve("ttyUSB0"));
+			Files.deleteIfExists(directory);
+		}
+	}
+
 
 	@Test
 	public void stateListsOnlyConfiguredManagedPorts() throws Exception {
@@ -65,6 +160,7 @@ public class BmsModbusServerServiceImplTest {
 		var admin = mock(ConfigurationAdmin.class);
 		when(admin.listConfigurations(any())).thenAnswer(invocation -> {
 			var filter = (String) invocation.getArgument(0);
+			if(filter==null)return new Configuration[]{server.configuration,port0.configuration,port1.configuration,port2.configuration};
 			if (filter.contains(BmsModbusServerServiceImpl.SERVER_FACTORY)) return new Configuration[] { server.configuration };
 			if (filter.contains(BmsModbusServerServiceImpl.SERIAL_FACTORY)) return new Configuration[] { port0.configuration, port1.configuration, port2.configuration };
 			if (filter.equals("(modbusId=*)")) return null;
@@ -124,6 +220,7 @@ public class BmsModbusServerServiceImplTest {
 		var admin = mock(ConfigurationAdmin.class);
 		when(admin.listConfigurations(any())).thenAnswer(invocation -> {
 			var filter = (String) invocation.getArgument(0);
+			if(filter==null)return selectedPorts;
 			if (filter.contains(BmsModbusServerServiceImpl.SERVER_FACTORY)) return new Configuration[] { server.configuration };
 			if (filter.contains(BmsModbusServerServiceImpl.SERIAL_FACTORY)) return selectedPorts;
 			return null;

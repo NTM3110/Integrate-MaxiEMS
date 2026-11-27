@@ -83,8 +83,13 @@ public class BridgeModbusSerialImpl extends AbstractModbusBridge
 	private void modified(ComponentContext context, ConfigSerial config) {
 		super.modified(context, new Config(config.id(), config.alias(), config.enabled(), config.logVerbosity(),
 				config.invalidateElementsAfterReadErrors()));
-		this.applyConfig(config);
-		this.closeModbusConnection();
+		// A worker transaction may hold this monitor across settings validation and
+		// send. Publish the new settings only while closing the old connection in
+		// the same critical section; worker lifecycle joins must remain outside it.
+		synchronized (this) {
+			this.applyConfig(config);
+			this.closeModbusConnection();
+		}
 	}
 
 	private void applyConfig(ConfigSerial config) {

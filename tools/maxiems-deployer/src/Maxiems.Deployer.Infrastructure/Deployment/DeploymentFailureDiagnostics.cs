@@ -1,3 +1,5 @@
+using Maxiems.Deployer.Core.Contracts;
+
 namespace Maxiems.Deployer.Infrastructure.Deployment;
 
 internal static class DeploymentFailureDiagnostics
@@ -17,12 +19,12 @@ internal static class DeploymentFailureDiagnostics
 
         try
         {
-            var output = await operations
-                .RunAsync(
+            var output = await run.RecoveryTaskAsync(DeploymentPhase.FailureDiagnostics, "collect-diagnostics",
+                "Collect bounded service, listener and journal diagnostics", () => operations.RunAsync(
                     "diagnostics",
                     arguments: null,
                     timeoutOverride: CollectionTimeout,
-                    cancellationToken: CancellationToken.None)
+                    cancellationToken: CancellationToken.None))
                 .ConfigureAwait(false);
             if (output.Length > MaximumOutputCharacters)
             {

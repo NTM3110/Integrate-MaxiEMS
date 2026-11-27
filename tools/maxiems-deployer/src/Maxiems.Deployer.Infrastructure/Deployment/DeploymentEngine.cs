@@ -199,9 +199,9 @@ public sealed class DeploymentEngine(
     {
         var snapshot = await run.PhaseAsync(DeploymentPhase.Preflight, async () =>
         {
-            var collected = await new UbuntuPreflightCollector(bootstrap)
-                .CollectAsync(cancellationToken)
-                .ConfigureAwait(false);
+            var collected = await run.TaskAsync(DeploymentPhase.Preflight, "target-inspection",
+                "[1/2] Inspect OS, architecture, capacity and services",
+                () => new UbuntuPreflightCollector(bootstrap).CollectAsync(cancellationToken)).ConfigureAwait(false);
 
             var localTime = this.clock.GetUtcNow();
             var evaluation = UbuntuPreflightEvaluator.Evaluate(
@@ -224,20 +224,27 @@ public sealed class DeploymentEngine(
                     "Target preflight failed: " + string.Join(", ", issues));
             }
 
-            var installed = await bootstrap.ExecuteAsync(new(RemoteProgram.InstalledDeploymentProbe,
-                [], TimeSpan.FromSeconds(20)), cancellationToken).ConfigureAwait(false);
-            if (installed.ExitCode != 0)
-            {
-                throw InstalledDeploymentPreflight.ProbeFailure(installed);
-            }
-            await InstalledDeploymentPreflight.VerifyAsync(installed.StandardOutput, request.TargetProfile,
+            var installed = await run.TaskAsync(DeploymentPhase.Preflight, "installed-probe",
+                "[2/2] Inspect installed deployment",
+                async () =>
+                {
+                    var result = await bootstrap.ExecuteAsync(new(RemoteProgram.InstalledDeploymentProbe,
+                        [], TimeSpan.FromSeconds(20)), cancellationToken).ConfigureAwait(false);
+                    if (result.ExitCode != 0)
+                    {
+                        throw InstalledDeploymentPreflight.ProbeFailure(result);
+                    }
+                    return result;
+                }).ConfigureAwait(false);
+            await run.TaskAsync(DeploymentPhase.Preflight, "verify-installed", "Verify installed profile and management authentication",
+                () => InstalledDeploymentPreflight.VerifyAsync(installed.StandardOutput, request.TargetProfile,
                 request.ProfileMigration, async token =>
                 {
                     using var forward = bootstrap.OpenManagementForward();
                     using var api = new DeploymentApiSession(forward, request.AdministratorPassword.Span);
                     _ = await new OpenEmsReadinessProbe(api.Client).WaitAsync(TimeSpan.FromSeconds(30),
                         TimeSpan.FromSeconds(2), token).ConfigureAwait(false);
-                }, cancellationToken, request.ManagementPasswordMode == OpenEmsManagementPasswordMode.ResetAdministrator)
+                }, cancellationToken, request.ManagementPasswordMode == OpenEmsManagementPasswordMode.ResetAdministrator))
                 .ConfigureAwait(false);
 
             return collected;
@@ -278,10 +285,10 @@ public sealed class DeploymentEngine(
             }
 
             var assets = BootstrapPayloadAssets.Read(request.PayloadPath, publicKey);
-            await bootstrap
-                .InstallAsync(assets, publicKey, localBootstrap: request.LocalBootstrap,
-                    cancellationToken)
-                .ConfigureAwait(false);
+            await run.TaskAsync(DeploymentPhase.ProvisionIdentity, "install-identity",
+                "Install verified restricted identity and helper assets",
+                () => bootstrap.InstallAsync(assets, publicKey, localBootstrap: request.LocalBootstrap,
+                    cancellationToken)).ConfigureAwait(false);
         });
     }
 
@@ -324,19 +331,20 @@ public sealed class DeploymentEngine(
         operations.RunAsync("runtime-config", [request.EffectiveKioskMode.ToString().ToLowerInvariant()], cancellationToken);
 
     internal static async Task InstallPrerequisitesAsync(
-        DeploymentRemoteOperations operations, bool installSway, bool installChromium = false, CancellationToken cancellationToken = default)
+        DeploymentRemoteOperations operations, bool installSway, bool installChromium = false,
+        Action<HelperTaskProgress>? progress = null, CancellationToken cancellationToken = default)
     {
-        await operations.RunAsync("install-prerequisites", cancellationToken: cancellationToken).ConfigureAwait(false);
+        await operations.RunAsync("install-prerequisites", null, null, progress, cancellationToken).ConfigureAwait(false);
         if (installSway)
         {
-            await operations.RunAsync("install-sway", cancellationToken: cancellationToken).ConfigureAwait(false);
+            await operations.RunAsync("install-sway", null, null, progress, cancellationToken).ConfigureAwait(false);
         }
         if (installChromium)
         {
             // Online APT update/install and Snap seed/install have independent
             // bounded deadlines; the transport must allow their combined budget.
             await operations.RunAsync("install-chromium", arguments: null,
-                timeoutOverride: TimeSpan.FromMinutes(25), cancellationToken: cancellationToken).ConfigureAwait(false);
+                timeoutOverride: TimeSpan.FromMinutes(25), cancellationToken: cancellationToken, progress: progress).ConfigureAwait(false);
         }
     }
 
@@ -352,7 +360,12 @@ public sealed class DeploymentEngine(
 
         await run.PhaseAsync(
             DeploymentPhase.InstallPrerequisites,
-            () => InstallPrerequisitesAsync(operations, request.EffectiveInstallSway, request.EffectiveInstallChromium, cancellationToken)).ConfigureAwait(false);
+            () => InstallPrerequisitesAsync(operations, request.EffectiveInstallSway, request.EffectiveInstallChromium,
+                update => run.TaskProgress(DeploymentPhase.InstallPrerequisites, update), cancellationToken),
+            "Tasks: backend offline cache, Java/nginx/PostgreSQL/network tools, binary checks and services"
+                + (request.EffectiveInstallSway ? "; Sway/swaybg offline install and verification" : "")
+                + (request.EffectiveInstallChromium ? "; Chromium check, online APT, snapd readiness, Snap install and verification" : ""))
+            .ConfigureAwait(false);
 
         state.PreviousRelease = await operations
             .RunAsync("current-release", cancellationToken: cancellationToken)
@@ -374,25 +387,31 @@ public sealed class DeploymentEngine(
             }
 
             var transaction = state.RequireTransaction();
-            await transaction.BeginAsync(releaseId, cancellationToken).ConfigureAwait(false);
+            await run.TaskAsync(DeploymentPhase.StageRelease, "begin-transaction", "[1/3] Begin release transaction",
+                () => transaction.BeginAsync(releaseId, cancellationToken)).ConfigureAwait(false);
             state.TransactionActive = true;
 
+            if (!quiesceLegacy)
+            {
+                run.TaskProgress(DeploymentPhase.StageRelease, new("quiesce-legacy", DeploymentPhaseOutcome.Skipped,
+                    "[2/3] Quiesce legacy service: Skipped (not required)"));
+            }
             if (quiesceLegacy)
             {
-                await operations
-                    .RunAsync("quiesce-legacy", [releaseId.Value], cancellationToken)
-                    .ConfigureAwait(false);
+                await run.TaskAsync(DeploymentPhase.StageRelease, "quiesce-legacy", "[2/3] Quiesce legacy service",
+                    () => operations.RunAsync("quiesce-legacy", [releaseId.Value], cancellationToken)).ConfigureAwait(false);
             }
 
             if (redeploy)
             {
+                run.TaskProgress(DeploymentPhase.StageRelease, new("upload-payload", DeploymentPhaseOutcome.Skipped,
+                    "[3/3] Upload release payload: Skipped (same verified release already present)"));
                 return;
             }
 
             await using var payload = File.OpenRead(request.PayloadPath);
-            await transaction
-                .StageAsync(releaseId, payload, cancellationToken)
-                .ConfigureAwait(false);
+            await run.TaskAsync(DeploymentPhase.StageRelease, "upload-payload", "[3/3] Upload and remotely verify release payload",
+                () => transaction.StageAsync(releaseId, payload, cancellationToken)).ConfigureAwait(false);
         }).ConfigureAwait(false);
 
         var verificationMessage = redeploy
@@ -422,17 +441,18 @@ public sealed class DeploymentEngine(
         {
             if (!releasePlan.Redeploy)
             {
-                await state.RequireTransaction()
-                    .ActivateAsync(releaseId, cancellationToken)
-                    .ConfigureAwait(false);
+                await run.TaskAsync(DeploymentPhase.ActivateRelease, "activate-release", "[1/4] Activate verified release",
+                    () => state.RequireTransaction().ActivateAsync(releaseId, cancellationToken)).ConfigureAwait(false);
             }
 
-            await ConfigureRuntimeAsync(operations, request, cancellationToken).ConfigureAwait(false);
+            await run.TaskAsync(DeploymentPhase.ActivateRelease, "configure-runtime", "[2/4] Configure runtime and selected kiosk mode",
+                () => ConfigureRuntimeAsync(operations, request, cancellationToken)).ConfigureAwait(false);
 
             if (request.ManagementPasswordMode == OpenEmsManagementPasswordMode.ResetAdministrator)
             {
                 // ConfigAdmin must be stopped before changing on-disk administrator credentials.
-                await operations.RunAsync("service", ["stop"], cancellationToken).ConfigureAwait(false);
+                await run.TaskAsync(DeploymentPhase.ActivateRelease, "stop-edge", "Stop Edge before changing on-disk configuration",
+                    () => operations.RunAsync("service", ["stop"], cancellationToken)).ConfigureAwait(false);
             }
             var bootstrapStore = new SshOpenEmsBootstrapStore(
                 restricted,
@@ -440,32 +460,33 @@ public sealed class DeploymentEngine(
                 TimeSpan.FromMinutes(2));
             var bootstrapCoordinator = new OpenEmsBootstrapCoordinator(bootstrapStore);
 
-            await bootstrapCoordinator
-                .EnsureAsync(request.AdministratorPassword,
-                    request.ManagementPasswordMode == OpenEmsManagementPasswordMode.ResetAdministrator, cancellationToken)
+            await run.TaskAsync(DeploymentPhase.ActivateRelease, "management-config", "[3/4] Ensure OpenEMS management configuration",
+                () => bootstrapCoordinator.EnsureAsync(request.AdministratorPassword,
+                    request.ManagementPasswordMode == OpenEmsManagementPasswordMode.ResetAdministrator, cancellationToken))
                 .ConfigureAwait(false);
 
             if (request.ProfileMigration == DeploymentProfileMigration.DemoToReal)
             {
                 // ConfigAdmin must not republish stale port settings during on-disk migration.
-                await operations.RunAsync("service", ["stop"], cancellationToken).ConfigureAwait(false);
-                await operations.RunAsync("bms-migrate-demo-to-real", [], cancellationToken).ConfigureAwait(false);
+                await run.TaskAsync(DeploymentPhase.ActivateRelease, "stop-edge", "Stop Edge before changing on-disk configuration",
+                    () => operations.RunAsync("service", ["stop"], cancellationToken)).ConfigureAwait(false);
+                await run.TaskAsync(DeploymentPhase.ActivateRelease, "bms-profile", "[4/4] Migrate BMS demo profile to real devices",
+                    () => operations.RunAsync("bms-migrate-demo-to-real", [], cancellationToken)).ConfigureAwait(false);
             }
             else
             {
-                await operations.RunAsync("bms-setup", [request.TargetProfile.ToString().ToLowerInvariant()],
-                    cancellationToken).ConfigureAwait(false);
+                await run.TaskAsync(DeploymentPhase.ActivateRelease, "bms-profile", "[4/4] Ensure selected BMS profile",
+                    () => operations.RunAsync("bms-setup", [request.TargetProfile.ToString().ToLowerInvariant()],
+                        cancellationToken)).ConfigureAwait(false);
             }
         }).ConfigureAwait(false);
 
         await run.PhaseAsync(DeploymentPhase.StartServices, async () =>
         {
-            await operations
-                .RunAsync("service", ["restart"], cancellationToken)
-                .ConfigureAwait(false);
-            await operations
-                .RunAsync("nginx", ["reload"], cancellationToken)
-                .ConfigureAwait(false);
+            await run.TaskAsync(DeploymentPhase.StartServices, "start-edge", "[1/2] Restart OpenEMS Edge",
+                () => operations.RunAsync("service", ["restart"], cancellationToken)).ConfigureAwait(false);
+            await run.TaskAsync(DeploymentPhase.StartServices, "reload-nginx", "[2/2] Reload nginx",
+                () => operations.RunAsync("nginx", ["reload"], cancellationToken)).ConfigureAwait(false);
         }).ConfigureAwait(false);
     }
 
@@ -479,26 +500,19 @@ public sealed class DeploymentEngine(
     {
         await run.PhaseAsync(DeploymentPhase.HealthCheck, async () =>
         {
-            await VerifyRuntimeAsync(
-                manifest,
-                verifyDefaultLogin: true,
-                state,
-                cancellationToken).ConfigureAwait(false);
+            await run.TaskAsync(DeploymentPhase.HealthCheck, "verify-runtime", "Verify service listeners, database and BMS/OpenEMS API readiness",
+                () => VerifyRuntimeAsync(manifest, verifyDefaultLogin: true, state, cancellationToken)).ConfigureAwait(false);
 
             if (request.RequireRebootAcceptance)
             {
-                await RebootAndVerifyAsync(
-                    request,
-                    run,
-                    state,
-                    cancellationToken).ConfigureAwait(false);
+                await run.TaskAsync(DeploymentPhase.HealthCheck, "reboot-verify", "Reboot target and verify readiness after reconnect",
+                    () => RebootAndVerifyAsync(request, run, state, cancellationToken)).ConfigureAwait(false);
             }
 
             if (state.TransactionActive)
             {
-                await state.RequireTransaction()
-                    .CommitAsync(releaseId, cancellationToken)
-                    .ConfigureAwait(false);
+                await run.TaskAsync(DeploymentPhase.HealthCheck, "commit-release", "Commit verified release transaction",
+                    () => state.RequireTransaction().CommitAsync(releaseId, cancellationToken)).ConfigureAwait(false);
                 state.TransactionActive = false;
             }
         }).ConfigureAwait(false);
@@ -873,7 +887,11 @@ public sealed class DeploymentEngine(
         await run.PhaseAsync(DeploymentPhase.ConfigureTailscale, async () =>
         {
             if (!request.ConfigureTailscale)
+            {
+                run.TaskProgress(DeploymentPhase.ConfigureTailscale, new("tailscale-login", DeploymentPhaseOutcome.Skipped,
+                    "Tailscale authentication: Skipped (not requested)"));
                 return;
+            }
             var coordinator = new TailscaleLoginCoordinator(this.tailscaleFactory.Create(session), this.clock);
             var result = await coordinator.LoginAsync(this.options.TailscaleTimeout, this.options.TailscalePollInterval,
                 uri => run.TailscaleUri(DeploymentPhase.ConfigureTailscale, uri), cancellationToken).ConfigureAwait(false);
@@ -899,20 +917,27 @@ public sealed class DeploymentEngine(
         OpenEmsManagedCheckpoint? checkpoint = null;
         await run.PhaseAsync(DeploymentPhase.ReconcileComponents, async () =>
         {
-            await new OpenEmsReadinessProbe(api.Client).WaitAsync(TimeSpan.FromMinutes(3), TimeSpan.FromSeconds(2),
-                cancellationToken).ConfigureAwait(false);
+            await run.TaskAsync(DeploymentPhase.ReconcileComponents, "management-readiness", "Wait for OpenEMS management API readiness",
+                () => new OpenEmsReadinessProbe(api.Client).WaitAsync(TimeSpan.FromMinutes(3), TimeSpan.FromSeconds(2),
+                    cancellationToken)).ConfigureAwait(false);
             if (manifest is null)
+            {
+                run.TaskProgress(DeploymentPhase.ReconcileComponents, new("reconcile-components", DeploymentPhaseOutcome.Skipped,
+                    "Managed component reconciliation: Skipped (no manifest)"));
                 return;
+            }
             var recoveryRestarted = false;
             var reconciler = new OpenEmsComponentReconciler(api.Client);
-            checkpoint = await reconciler.CaptureAsync(manifest, cancellationToken).ConfigureAwait(false);
-            var result = await reconciler.ReconcileAsync(manifest, async token =>
+            checkpoint = await run.TaskAsync(DeploymentPhase.ReconcileComponents, "capture-components", "Capture managed component checkpoint",
+                () => reconciler.CaptureAsync(manifest, cancellationToken)).ConfigureAwait(false);
+            var result = await run.TaskAsync(DeploymentPhase.ReconcileComponents, "reconcile-components", "Reconcile managed component properties and verify readback",
+                () => reconciler.ReconcileAsync(manifest, async token =>
             {
                 recoveryRestarted = true;
                 await operations.RunAsync("service", ["restart"], token).ConfigureAwait(false);
                 await new OpenEmsReadinessProbe(api.Client).WaitAsync(TimeSpan.FromMinutes(3), TimeSpan.FromSeconds(2), token)
                     .ConfigureAwait(false);
-            }, cancellationToken).ConfigureAwait(false);
+            }, cancellationToken)).ConfigureAwait(false);
             var created = result.Components.Count(component => component.Action == ComponentUpsertAction.Created);
             var migrated = result.Components.Count(component => component.Action == ComponentUpsertAction.Updated);
             var unchanged = result.Components.Count(component => component.Action == ComponentUpsertAction.Unchanged);
@@ -925,11 +950,15 @@ public sealed class DeploymentEngine(
                 return;
             if (!recoveryRestarted)
             {
-                await operations.RunAsync("service", ["restart"], cancellationToken).ConfigureAwait(false);
-                await new OpenEmsReadinessProbe(api.Client).WaitAsync(TimeSpan.FromMinutes(3), TimeSpan.FromSeconds(2),
-                    cancellationToken).ConfigureAwait(false);
+                await run.TaskAsync(DeploymentPhase.ReconcileComponents, "restart-components", "Restart Edge and await reconciled component readiness", async () =>
+                {
+                    await operations.RunAsync("service", ["restart"], cancellationToken).ConfigureAwait(false);
+                    await new OpenEmsReadinessProbe(api.Client).WaitAsync(TimeSpan.FromMinutes(3), TimeSpan.FromSeconds(2),
+                        cancellationToken).ConfigureAwait(false);
+                }).ConfigureAwait(false);
             }
-            await new OpenEmsComponentReconciler(api.Client).ReconcileAsync(manifest, cancellationToken).ConfigureAwait(false);
+            await run.TaskAsync(DeploymentPhase.ReconcileComponents, "verify-components", "Verify managed components after restart",
+                () => new OpenEmsComponentReconciler(api.Client).ReconcileAsync(manifest, cancellationToken)).ConfigureAwait(false);
         }).ConfigureAwait(false);
         return checkpoint;
     }

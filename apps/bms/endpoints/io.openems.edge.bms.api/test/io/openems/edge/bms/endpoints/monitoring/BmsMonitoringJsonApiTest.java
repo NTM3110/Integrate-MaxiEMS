@@ -166,6 +166,23 @@ public class BmsMonitoringJsonApiTest {
 	}
 
 	@Test
+	public void clearHistoryRequiresAdministratorAndStrictGlobalConfirmation() throws Exception {
+		var alarms=new AlarmService();
+		var denied=api(null,frame(),alarms);var malformed=params("valid");malformed.addProperty("confirm","true");
+		assertTrue(invokeRaw(denied,BmsMonitoringJsonApi.CLEAR_ALARM_HISTORY,malformed).getAsJsonObject("error").get("message").getAsString().contains("session"));
+		for(var role:List.of(PlatformRole.BMS_VIEWER,PlatformRole.BMS_OPERATOR)) {
+			assertTrue(invokeRaw(api(principal(role),frame(),alarms),BmsMonitoringJsonApi.CLEAR_ALARM_HISTORY,malformed).getAsJsonObject("error").get("message").getAsString().contains("PLATFORM_ADMIN"));
+		}
+		var admin=api(principal(PlatformRole.PLATFORM_ADMIN),frame(),alarms);
+		assertTrue(invokeRaw(admin,BmsMonitoringJsonApi.CLEAR_ALARM_HISTORY,malformed).has("error"));
+		assertTrue(invokeRaw(admin,BmsMonitoringJsonApi.CLEAR_ALARM_HISTORY,params("valid")).has("error"));
+		var confirmed=params("valid");confirmed.addProperty("confirm",true);confirmed.addProperty("stringKey","str1");
+		assertTrue(invokeRaw(admin,BmsMonitoringJsonApi.CLEAR_ALARM_HISTORY,confirmed).has("error"));assertEquals(0,alarms.historyClears);
+		confirmed.remove("stringKey");var result=invoke(admin,BmsMonitoringJsonApi.CLEAR_ALARM_HISTORY,confirmed);
+		assertEquals(4,result.get("deletedCount").getAsInt());assertEquals(12,result.get("deletedTransitionCount").getAsInt());assertEquals(2,result.get("deletedEmailCount").getAsInt());assertFalse(result.has("cutoffAt"));assertEquals(1,alarms.historyClears);
+	}
+
+	@Test
 	public void shouldRejectAmbiguousOrCrossStringProviders() throws Exception {
 		var duplicate = api(principal(PlatformRole.BMS_VIEWER), frame(), new AlarmService());
 		duplicate.addProviderForTest(provider(frame()));
@@ -204,11 +221,38 @@ public class BmsMonitoringJsonApiTest {
 		var result = invoke(api, BmsMonitoringJsonApi.LIST_ALARMS, params);
 		var alarm = result.getAsJsonArray("alarms").get(0).getAsJsonObject();
 		assertEquals("CELL:7", alarm.get("subjectKey").getAsString());
+		assertEquals(0,alarm.getAsJsonArray("affectedCellIndices").size());
 		assertEquals(43, alarm.getAsJsonObject("activeCalibration").get("calibrationEventId").getAsInt());
 		assertEquals(2, alarm.getAsJsonObject("activeCalibration").get("processAttemptNumber").getAsInt());
 		assertFalse(alarm.has("reference"));
 		assertEquals("RAISED", alarm.getAsJsonArray("transitions").get(0).getAsJsonObject()
 				.get("type").getAsString());
+	}
+
+	@Test
+	public void shouldExposeGroupedSensorMembershipAndTransitionEvidence() throws Exception {
+		var o = occurrence();
+		var oldTransition = o.transitions().getFirst();
+		var transition = new MonitoringAlarmService.AlarmTransition(oldTransition.id(), oldTransition.type(),
+				oldTransition.transitionedAt(), oldTransition.actor(), null, null, "MODBUS_COMMUNICATION_FAILED",
+				oldTransition.reference(), oldTransition.sourceGeneration(), oldTransition.sourceSequence(),
+				oldTransition.sourceCapturedAt(), oldTransition.policyVersion(), List.of(7, 8));
+		var grouped = new MonitoringAlarmService.AlarmOccurrence(o.id(), o.stringKey(), Alarm.SENSOR_MODULE_FAILURE,
+				"STRING", null, o.status(), o.conditionActive(), o.raisedAt(), o.conditionClearedAt(), o.clearedAt(),
+				o.acknowledgedAt(), o.acknowledgedBy(), null, null, "MODBUS_COMMUNICATION_FAILED", o.triggerGeneration(),
+				o.triggerSequence(), o.triggerCapturedAt(), o.reference(), o.activeCalibration(), o.policyVersion(),
+				o.raiseSamples(), o.clearSamples(), o.hysteresisValue(), o.hysteresisUnit(), o.latching(),
+				List.of(transition), o.triggerPolicyVersion(), o.triggerFacts(), List.of(7, 8, 9), List.of(9), List.of(7, 8));
+		var alarms = new AlarmService();
+		alarms.values = List.of(grouped);
+		var result = invoke(api(principal(PlatformRole.BMS_VIEWER), frame(), alarms),
+				BmsMonitoringJsonApi.LIST_ALARMS, params("valid"));
+		var alarm = result.getAsJsonArray("alarms").get(0).getAsJsonObject();
+		assertEquals("[7,8,9]", alarm.getAsJsonArray("affectedCellIndices").toString());
+		assertEquals("[9]", alarm.getAsJsonArray("currentAffectedCellIndices").toString());
+		assertEquals("[7,8]", alarm.getAsJsonArray("triggerAffectedCellIndices").toString());
+		assertEquals("[7,8]", alarm.getAsJsonArray("transitions").get(0).getAsJsonObject()
+				.getAsJsonArray("affectedCellIndices").toString());
 	}
 
 	@Test
@@ -380,6 +424,10 @@ public class BmsMonitoringJsonApiTest {
 		private ProcessorCheckpoint checkpoint = ProcessorCheckpoint.unavailable();
 		private String actor;
 		private int acknowledgements;
+		private int historyClears;
+		@Override public ClearHistoryResult clearHistory(AuthenticatedPrincipal actor) {
+			this.historyClears++;return new ClearHistoryResult(4,12,2);
+		}
 		@Override public List<AlarmOccurrence> list(String stringKey, boolean includeCleared, int offset, int limit) {
 			return this.values;
 		}

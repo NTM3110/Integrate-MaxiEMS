@@ -26,6 +26,13 @@ class KioskUpgradeTest(unittest.TestCase):
         self.assertFalse(self.recognized(previous.replace('system service discovers',
                                                           'another service discovers')))
 
+    def test_standalone_wallpaper_include_is_managed_but_operator_path_is_not(self):
+        current = CURRENT_INCLUDE.read_text()
+        self.assertTrue(self.recognized(current.replace(
+            '/opt/maxiems/current/remote/', '/opt/maxiems/kiosk-autostart/current/remote/')))
+        self.assertFalse(self.recognized(current.replace(
+            '/opt/maxiems/current/remote/', '/home/admin/custom/')))
+
     def test_touch_matrix_is_loaded_once_after_fresh_upgrade_and_reapply(self):
         script = OPERATIONS.read_text()
         start = script.index('if [[ ! -f "$sway_config" ]]; then')

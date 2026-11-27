@@ -24,6 +24,7 @@ sha256sum -c SHA256SUMS
 
 cd "$DEPLOYER"
 export RELEASE_DIR="$DEPLOYER/artifacts/bms-ubuntu24.04-arm64-$(date -u +%Y%m%d%H%M%S)"
+export MAXIEMS_KEYBOARD_GESTURE_BINARY="/đường/dẫn/tới/maxiems-keyboard-gesture-arm64"
 ./build-bms-release.sh "$UI_DIST" "$OFFLINE_CACHE" arm64 "$RELEASE_DIR"
 cd "$RELEASE_DIR"
 sha256sum -c SHA256SUMS
@@ -32,6 +33,9 @@ sha256sum -c SHA256SUMS
 Đổi `arm64` thành `amd64` cho máy đích Intel/AMD. Collector chạy container amd64
 và chỉ tải `.deb` cho kiến trúc yêu cầu, không cần chạy binary ARM trên máy build.
 UI là thư mục đã build có `index.html`; script không sửa source frontend.
+Với ARM64, biên dịch helper từ `scripts/sway-keyboard-gesture/build.sh` bằng
+toolchain Wayland cho đích và truyền đường dẫn ELF qua
+`MAXIEMS_KEYBOARD_GESTURE_BINARY`. Builder đưa helper vào manifest cùng checksum.
 Nếu cache chưa có, tạo nó trước bằng
 `./collect-offline-packages.sh arm64 ./artifacts/offline-ubuntu-24.04` trong
 `$DEPLOYER`. `build-bms-release.sh` resolve/export **BMSApp** bằng Gradle
@@ -121,6 +125,34 @@ phản hồi và nghỉ thêm sau từng kết quả TA. File đang ghi được
 cho chọn 1–10 lượt, chờ 10 giây giữa lượt; `Missing TA` nghĩa là không có
 lượt nào đọc được, còn `Intermittent TA` có cả lượt thành công và lượt lỗi.
 
+## Truy vết request và reboot
+
+Quản trị viên có thể bật ghi phương thức JSON-RPC trong **Serial & TCP →
+Backend journal limits**. Tùy chọn cập nhật ngay trên backend đang chạy, mặc
+định tắt trên thiết bị chưa cấu hình và giữ giá trị đã chọn sau khi khởi động
+lại. Log `MAXIEMS_REQUEST_TRACE` ghi
+phương thức và giao thức của request JSON-RPC WebSocket/REST và kết nối đến
+backend OpenEMS, bỏ qua nội dung request, token và mật khẩu. Mức giữ log và giới hạn tốc độ journal hiện hành
+vẫn áp dụng. Tắt tùy chọn sau khi đã thu đủ log chẩn đoán.
+
+Khi quản trị viên gọi `bms.tools.system.reboot`, backend ghi
+`MAXIEMS_REBOOT_REQUEST` trước khi gửi lệnh hệ thống, kể cả khi tùy chọn trên
+đang tắt. Đường OpenEMS Host dùng cùng marker với
+`method=executeSystemRestart type=HARD`. Marker xác nhận backend đã nhận
+yêu cầu reboot hợp lệ. Log Linux ghi quá trình reboot thực tế.
+
+Xem trực tiếp trên thiết bị:
+
+```sh
+sudo journalctl --namespace=maxiems-edge -u maxiems-edge.service -f -g 'MAXIEMS_(REQUEST_TRACE|REBOOT_REQUEST)'
+```
+
+Tìm lại dấu reboot sau khi máy lên:
+
+```sh
+sudo journalctl --namespace=maxiems-edge -u maxiems-edge.service -b -1 --no-pager -g MAXIEMS_REBOOT_REQUEST
+```
+
 ## Cài lên thiết bị
 
 Mỗi release có cùng một entrypoint và luôn kiểm tra toàn bộ `SHA256SUMS` trước
@@ -180,7 +212,7 @@ hãy thực hiện quy trình gỡ và cài mới riêng trước khi chạy ins
 
 ### Mật khẩu OpenEMS do thư mục deploy quản lý (từ v0.0.24)
 
-Gói có file `openems-management-password.txt` cạnh `payload.zip`. Đây là mật
+Nếu được chỉ định lúc build, file `openems-management-password.txt` nằm cạnh `payload.zip`. Đây là mật
 khẩu OpenEMS mong muốn, độc lập với mật khẩu Ubuntu/SSH/sudo và BMS `admin/admin`.
 File là cấu hình operator có thể sửa, chứa đúng một dòng, quyền `0600`; nó được
 cố ý loại khỏi `SHA256SUMS` và payload immutable. Không đưa file này vào Git,
@@ -207,8 +239,8 @@ bỏ qua bước xác thực cũ. Profile `demo`/`real` cũng được kiểm tr
 đổi demo sang real phải thêm `--deploy-option real --migrate-profile demo-to-real`.
 
 Máy build truyền đường dẫn file secret riêng qua `MAXIEMS_MANAGEMENT_PASSWORD_FILE`
-khi chạy `build-bms-release.sh`; builder chép nó vào gói với quyền `0600`. Giá trị
-không được hardcode trong source hoặc metadata. Giữ gói có secret ở nơi chỉ
+khi chạy `build-bms-release.sh`. Builder chép file vào gói với quyền `0600`.
+Giữ gói có mật khẩu ở nơi chỉ
 operator được phép đọc; khi copy sang target phải giữ quyền file.
 
 CLI xác nhận fingerprint, hỏi password SSH/sudo và passphrase bằng input ẩn.
@@ -267,10 +299,10 @@ release; schema migration chỉ đi tiến, không tự downgrade/xóa database.
 
 ### PostgreSQL R3 trong bản v0.0.37
 
-Payload chứa SQL 001–012 trong `database/bms-schema/`. Khi cài mới hoặc
+Payload chứa SQL 001–014 trong `database/bms-schema/`. Khi cài mới hoặc
 nâng cấp database R3 được quản lý, helper áp dụng toàn bộ chuỗi trong một
 transaction bằng role `maxiems_bms` rồi bật `r3Schema=true`. Schema đích là
-v12, gồm 29 bảng, 778 cột và 70 khóa ngoại. Lỗi migration hoàn tác transaction.
+v14, gồm 29 bảng, 783 cột và 70 khóa ngoại. Lỗi migration hoàn tác transaction.
 
 Database legacy có `bms.schema_version` cần chuyển dữ liệu sang R3 trước khi
 triển khai bản này. Helper báo lỗi khi gặp schema legacy và giữ dữ liệu hiện có.
@@ -376,6 +408,25 @@ và chạy Sway lại. Kiểm tra session mới bằng `loginctl list-sessions`,
 Chromium mở lại. Không terminate session SSH đang dùng để deploy.
 Frontend chỉ gửi yêu cầu mở trong 300 ms sau focus; lệnh mở cùng layout không
 restart `wvkbd` đang chạy.
+
+### Vuốt cạnh dưới ngay trong phiên Sway
+
+Full release ARM64 từ v0.0.47 đóng gói `helpers/maxiems-keyboard-gesture`.
+Nâng cấp v0.0.46 bằng `sudo ./install.sh local --deploy-option real --kiosk managed`
+trên thiết bị đã chạy profile real. Nếu thiết bị đang dùng demo, giữ
+`--deploy-option demo`. Trình cài đặt cập nhật include Sway do MAXiEMS quản lý;
+các thiết lập riêng trong file Sway chính được giữ. Gesture bắt đầu từ phiên Sway
+kế tiếp. Tùy chọn `--kiosk preserve` giữ nguyên cấu hình Sway hiện hữu.
+
+Để có thời gian thử trên màn hình chào Sway, sau khi nâng cấp hãy tạm dừng
+Chromium bằng `sudo systemctl stop maxiems-kiosk.service`. Từ SSH, dùng
+`loginctl list-sessions` để tìm phiên `admin` trên `seat0 tty1`, rồi dùng
+`sudo loginctl terminate-session <TTY1_SESSION_ID>` để getty tự mở phiên Sway
+mới. Trên panel, vuốt một ngón từ cạnh dưới lên rồi thả. Controller trong phiên
+Sway mở `wvkbd` qua lệnh cục bộ, nên thao tác này dùng được khi Chromium chưa
+chạy. Sau khi thử, chạy `sudo systemctl start maxiems-kiosk.service` để mở lại
+Chromium. Nếu đã thêm lệnh khởi động binary thử nghiệm độc lập vào cấu hình
+cá nhân trước đó, bỏ lệnh đó để dùng duy nhất helper do release quản lý.
 
 ## Kết quả kiểm thử
 
@@ -547,3 +598,18 @@ khi cấu hình target, không thêm một installer/privilege path khác.
 Package/Snap đã cài không bị gỡ khi rollback/uninstall. Snapshot/rollback của
 cấu hình kiosk giữ nguyên contract managed; không thay mật khẩu hoặc bỏ qua
 bước xác thực/preflight.
+
+### Hình nền Sway của kiosk managed
+
+Gói chứa ảnh gốc `logoAT_1280x800.png` tại
+`remote/usr/share/maxiems/`. Sway đọc ảnh qua symlink release hiện hành bằng
+`fit` và nền trắng, giữ trọn logo ở các độ phân giải mà không crop. `swaybg`
+được cài từ cache ARM64 cùng Sway khi chọn `--install-sway` hoặc `--kiosk auto`.
+
+Khi áp dụng cấu hình managed, helper reload phiên Sway đang chạy của user
+`admin` qua IPC socket hợp lệ, không restart compositor hay browser chỉ để đổi
+hình nền. Nếu chưa có phiên Sway, hình nền xuất hiện khi phiên bắt đầu.
+`--kiosk preserve` không thay hình nền/cấu hình. Rollback khôi phục symlink và
+include cũ rồi thử reload; lỗi reload không được ngăn việc restore dịch vụ khác.
+Gói kiosk-only chỉ mang ảnh khi full payload nguồn có cấu hình tham chiếu ảnh;
+đường dẫn được đổi sang release standalone để không phụ thuộc full current.

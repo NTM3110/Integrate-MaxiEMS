@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -28,8 +29,22 @@ class RetainedReleaseTest(unittest.TestCase):
         self.lock = self.root / 'lock'
         for p in (self.releases, self.incoming, self.transaction, self.lock):
             p.mkdir()
+        self.make_archive()
+        self.script = '\n'.join([
+            'set -euo pipefail', 'die() { echo "$1" >&2; exit 64; }',
+            'active_transaction_is() { true; }',
+            'require_regular_no_symlink() { [[ -f "$1" && ! -L "$1" ]] || die unsafe; }',
+            'transaction_dir() { printf "%s" "$TEST_TRANSACTION"; }',
+            'restore_path() { :; }', 'restore_service() { :; }',
+            function('stage_release'), function('abort_transaction'),
+        ]).replace('/usr/bin/chown -R root:root', '/usr/bin/true').replace('/usr/bin/systemctl', '/usr/bin/true').replace('--owner=root --group=root ', '')
+        self.script += '\nMANAGED_WEBSOCKET_CONFIG="$1/websocket.config"\nMAXIEMS_ROOT="$1"\nMAXIEMS_RELEASES="$1/releases"\nMAXIEMS_INCOMING="$1/incoming"\nTEST_TRANSACTION="$1/transaction"\nMAXIEMS_DEPLOY_LOCK="$1/lock"\n'
+
+    def make_archive(self, include_gesture=False):
         files = {'edge/openems.jar': b'backend', 'ui/index.html': b'frontend',
                  'helpers/maxiems-keyboard-controller': b'keyboard', 'helpers/wvkbd-mobintl': b'binary'}
+        if include_gesture:
+            files['helpers/maxiems-keyboard-gesture'] = b'gesture'
         inventory = [{'path': path, 'length': len(data), 'sha256': hashlib.sha256(data).hexdigest()}
                      for path, data in sorted(files.items())]
         canonical = ''.join(f"{f['path']}\0{f['length']}\0{f['sha256']}\n" for f in inventory).encode()
@@ -46,15 +61,6 @@ class RetainedReleaseTest(unittest.TestCase):
                 z.writestr(path, data)
         self.archive = archive.read_bytes()
         self.archive_hash = hashlib.sha256(self.archive).hexdigest()
-        self.script = '\n'.join([
-            'set -euo pipefail', 'die() { echo "$1" >&2; exit 64; }',
-            'active_transaction_is() { true; }',
-            'require_regular_no_symlink() { [[ -f "$1" && ! -L "$1" ]] || die unsafe; }',
-            'transaction_dir() { printf "%s" "$TEST_TRANSACTION"; }',
-            'restore_path() { :; }', 'restore_service() { :; }',
-            function('stage_release'), function('abort_transaction'),
-        ]).replace('/usr/bin/chown -R root:root', '/usr/bin/true').replace('/usr/bin/systemctl', '/usr/bin/true').replace('--owner=root --group=root ', '')
-        self.script += '\nMANAGED_WEBSOCKET_CONFIG="$1/websocket.config"\nMAXIEMS_ROOT="$1"\nMAXIEMS_RELEASES="$1/releases"\nMAXIEMS_INCOMING="$1/incoming"\nTEST_TRANSACTION="$1/transaction"\nMAXIEMS_DEPLOY_LOCK="$1/lock"\n'
 
     def cleanup(self):
         for p in self.root.rglob('*'):
@@ -88,6 +94,13 @@ class RetainedReleaseTest(unittest.TestCase):
         self.assertFalse((self.root / 'current').exists())
         self.assertEqual(before, (self.destination / 'edge/openems.jar').stat().st_ino)
         self.assertEqual('staged\n', (self.transaction / 'status').read_text())
+
+    def test_gesture_helper_is_staged_as_read_only_executable(self):
+        self.make_archive(include_gesture=True)
+        result = self.stage()
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(0o555, stat.S_IMODE(
+            (self.destination / 'helpers/maxiems-keyboard-gesture').stat().st_mode))
 
     def test_modified_partial_extra_or_linked_release_is_rejected_without_replacement(self):
         for change in ('modified', 'partial', 'extra', 'symlink', 'directory-link', 'special', 'marker'):

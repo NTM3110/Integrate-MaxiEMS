@@ -25,10 +25,13 @@ public sealed class DeploymentFailureDiagnosticsTests
         await DeploymentFailureDiagnostics.CollectAsync(operations, run);
         run.Rollback(true, "rollback complete");
 
-        Assert.AreEqual(2, events.Count);
-        Assert.AreEqual(DeploymentPhase.FailureDiagnostics, events[0].Phase);
-        Assert.AreEqual(DeploymentPhase.Rollback, events[1].Phase);
-        var diagnostic = events[0].OperatorMessage ?? throw new AssertFailedException("Missing diagnostics output.");
+        var evidence = events.Where(item => item.TaskId is null && item.Elapsed is null).ToArray();
+        Assert.AreEqual(2, evidence.Length);
+        Assert.AreEqual(DeploymentPhase.FailureDiagnostics, evidence[0].Phase);
+        Assert.AreEqual(DeploymentPhase.Rollback, evidence[1].Phase);
+        Assert.IsTrue(events.Any(item => item.TaskOutcome == DeploymentPhaseOutcome.Running));
+        Assert.IsTrue(events.Any(item => item.TaskOutcome == DeploymentPhaseOutcome.Passed));
+        var diagnostic = evidence[0].OperatorMessage ?? throw new AssertFailedException("Missing diagnostics output.");
         Assert.IsFalse(diagnostic.Contains(secret, StringComparison.Ordinal));
         StringAssert.Contains(diagnostic, SecretRedactor.Redacted);
         Assert.IsLessThanOrEqualTo(
@@ -50,9 +53,11 @@ public sealed class DeploymentFailureDiagnosticsTests
 
         CollectionAssert.AreEqual(
             new[] { DeploymentPhase.FailureDiagnostics, DeploymentPhase.Rollback },
-            events.Select(item => item.Phase).ToArray());
-        StringAssert.Contains(events[0].OperatorMessage, "diagnostics unavailable");
-        Assert.AreEqual(DeploymentPhaseOutcome.RolledBack, events[1].Outcome);
+            events.Where(item => item.TaskId is null && item.Elapsed is null).Select(item => item.Phase).ToArray());
+        Assert.IsTrue(events.Any(item => item.OperatorMessage?.Contains("diagnostics unavailable") == true));
+        Assert.IsTrue(events.Any(item => item.TaskOutcome == DeploymentPhaseOutcome.Failed));
+        Assert.IsFalse(events.Any(item => item.TaskOutcome == DeploymentPhaseOutcome.Passed));
+        Assert.AreEqual(DeploymentPhaseOutcome.RolledBack, events.Last().Outcome);
     }
 
     private static DeploymentRunBuilder Run(List<DeploymentExecutionEvent> events, string secret) => new(

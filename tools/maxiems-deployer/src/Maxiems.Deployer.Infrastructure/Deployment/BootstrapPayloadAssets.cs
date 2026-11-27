@@ -109,6 +109,10 @@ public static class BootstrapPayloadAssets
         var bmsSetup = ReadText(entries, BmsSetupEntry);
         var kioskUnit = ReadText(entries, KioskUnitEntry);
         var kioskSway = ReadText(entries, KioskSwayEntry);
+        const string wallpaperEntry = "remote/usr/share/maxiems/logoAT_1280x800.png";
+        if (kioskSway.Contains("logoAT_1280x800.png", StringComparison.Ordinal)
+            && (!entries.TryGetValue(wallpaperEntry, out var wallpaper) || wallpaper.Length == 0))
+            throw new InvalidDataException($"Payload is missing kiosk background asset '{wallpaperEntry}'.");
         var kioskSupervisor = ReadText(entries, KioskSupervisorEntry);
         var kioskGetty = ReadText(entries, KioskGettyEntry);
         var kioskProfile = ReadText(entries, KioskProfileEntry);
@@ -164,13 +168,15 @@ public static class BootstrapPayloadAssets
                 "/usr/local/sbin/maxiems-keyboard", StringComparison.Ordinal))
             .Select(line => line.TrimEnd('\\').TrimEnd().TrimEnd(','))
             .ToArray();
-        var keyboardSudoers = keyboardSudoCommands.Length == 3
+        var keyboardSudoers = keyboardSudoCommands.Length == 4
             && keyboardSudoCommands.Contains(
                 "/usr/local/sbin/maxiems-keyboard normal", StringComparer.Ordinal)
             && keyboardSudoCommands.Contains(
                 "/usr/local/sbin/maxiems-keyboard dialer", StringComparer.Ordinal)
             && keyboardSudoCommands.Contains(
-                "/usr/local/sbin/maxiems-keyboard hide", StringComparer.Ordinal);
+                "/usr/local/sbin/maxiems-keyboard hide", StringComparer.Ordinal)
+            && keyboardSudoCommands.Contains(
+                "/usr/local/sbin/maxiems-keyboard force-normal", StringComparer.Ordinal);
 
         if (installSway && (!ContainsExecutableLine(deployHelper, "install-prerequisites|install-sway|install-chromium)")
             || !ContainsExecutableLine(deployOps,
@@ -194,7 +200,7 @@ public static class BootstrapPayloadAssets
 
         if (installSway)
         {
-            string[] packages = ["sway", "xwayland", "dbus-user-session", "fonts-dejavu-core"];
+            string[] packages = ["sway", "swaybg", "xwayland", "dbus-user-session", "fonts-dejavu-core"];
             var packageEntries = entries.Keys.Where(path =>
                 path.StartsWith("prerequisites/ubuntu-24.04/", StringComparison.Ordinal)
                 && path.EndsWith(".deb", StringComparison.Ordinal)).Select(path => path.Split('/'))

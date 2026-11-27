@@ -17,6 +17,7 @@ import io.openems.common.jsonrpc.base.JsonrpcResponseSuccess;
 import io.openems.common.utils.FunctionUtils;
 import io.openems.common.websocket.OnRequest;
 import io.openems.edge.common.jsonapi.Call;
+import io.openems.edge.common.jsonapi.JournalRequestTrace;
 import io.openems.edge.common.jsonapi.SingleJsonApiBinder;
 import io.openems.edge.controller.api.backend.handler.RootRequestHandler;
 
@@ -70,6 +71,7 @@ public class BackendOnRequest implements OnRequest {
 			final WebSocket ws, //
 			final JsonrpcRequest request //
 	) throws OpenemsNamedException {
+		JournalRequestTrace.received("cloud-websocket", request);
 		return this.apiBinder.handleRequest(request, this.onCall);
 	}
 

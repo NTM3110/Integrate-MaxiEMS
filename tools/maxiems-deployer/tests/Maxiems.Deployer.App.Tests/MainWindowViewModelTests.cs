@@ -84,6 +84,8 @@ public sealed class MainWindowViewModelTests
         var orchestrator = new TimelineOrchestrator(clock, completed);
         using var viewModel = Create(
             orchestrator, history, new(WizardTestSupport.Trust(HostTrustStatus.KnownMatch)), clock);
+        orchestrator.AfterHeartbeat = () => Assert.AreEqual("https://login.tailscale.com/fixture-token",
+            viewModel.TailscaleLoginUrl, "A heartbeat must keep the pending authentication link visible.");
         SetValidInputs(viewModel);
 
         await viewModel.StartDeploymentAsync(WizardTestSupport.Secret("admin"), WizardTestSupport.Secret("bootstrap"),
@@ -280,13 +282,19 @@ public sealed class MainWindowViewModelTests
         ManualTimeProvider clock,
         DeploymentHistorySummary history) : IWizardDeploymentOrchestrator
     {
+        public Action? AfterHeartbeat { get; set; }
+
         public async IAsyncEnumerable<WizardProgressUpdate> RunAsync(
             WizardDeploymentRequest request,
             [EnumeratorCancellation] CancellationToken cancellationToken)
         {
             yield return new(DeploymentPhase.ConfigureTailscale, DeploymentPhaseOutcome.Running,
                 clock.GetUtcNow(), TailscaleLoginUrl: "https://login.tailscale.com/fixture-token");
-            clock.Advance(TimeSpan.FromSeconds(5));
+            clock.Advance(TimeSpan.FromSeconds(2));
+            yield return new(DeploymentPhase.ConfigureTailscale, DeploymentPhaseOutcome.Running,
+                clock.GetUtcNow(), OperatorMessage: "Waiting for authentication; elapsed 2 seconds.");
+            this.AfterHeartbeat?.Invoke();
+            clock.Advance(TimeSpan.FromSeconds(3));
             yield return new(DeploymentPhase.ConfigureTailscale, DeploymentPhaseOutcome.Passed, clock.GetUtcNow());
             yield return new(DeploymentPhase.Complete, DeploymentPhaseOutcome.Passed, clock.GetUtcNow(),
                 CompletedHistory: history);

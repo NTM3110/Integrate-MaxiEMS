@@ -75,7 +75,7 @@ DECLARE
     installed integer;
 BEGIN
     SELECT installed_schema_version INTO installed FROM bms.site WHERE id=1;
-    IF installed IN (7, 8, 9, 10, 11, 12) THEN RETURN; END IF;
+    IF installed IN (7, 8, 9, 10, 11, 12, 13, 14, 15) THEN RETURN; END IF;
     IF installed IS DISTINCT FROM 6 THEN
         RAISE EXCEPTION 'BMS R3 migration 007 requires schema version 6' USING ERRCODE='55000';
     END IF;

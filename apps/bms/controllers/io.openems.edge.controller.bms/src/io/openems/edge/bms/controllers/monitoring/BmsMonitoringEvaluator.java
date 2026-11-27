@@ -26,12 +26,12 @@ public final class BmsMonitoringEvaluator {
 	private BmsMonitoringEvaluator() {
 	}
 
-	/** Publish the missing-source alarm without inventing TA/TC measurements. */
+	/** Publish startup waiting or a post-acquisition source failure without inventing measurements. */
 	static BmsMonitoringSnapshot missingSource(String stringKey, ActiveCalibrationContext context,
-			BmsMonitoringPolicy policy, BmsCurrentDirectionMapping direction, long nowMillis) {
+			BmsMonitoringPolicy policy, BmsCurrentDirectionMapping direction, long nowMillis, boolean startupWaiting) {
 		var evaluations = new EnumMap<Alarm, AlarmEvaluation>(Alarm.class);
 		for (var alarm : Alarm.values()) evaluations.put(alarm, AlarmEvaluation.UNAVAILABLE);
-		evaluations.put(Alarm.SENSOR_MODULE_FAILURE, AlarmEvaluation.AVAILABLE);
+		if (!startupWaiting) evaluations.put(Alarm.SENSOR_MODULE_FAILURE, AlarmEvaluation.AVAILABLE);
 		var thresholds = new BmsMonitoringSnapshot.AppliedThresholds(policy.cellVoltageDeviationFraction(),
 				policy.highCellDeviationFraction(), policy.batteryVoltageLowV(), policy.batteryVoltageHighV(),
 				policy.resistanceBaselineMultiplier(), policy.cellTemperatureAboveAverageC(),
@@ -40,14 +40,16 @@ public final class BmsMonitoringEvaluator {
 				policy.midpointImbalanceV(),policy.alarmPolicyVersion());
 		var string = new BmsMonitoringSnapshot.StringMeasurements(null, null, null, null, null, null, null,
 				null, null, null, null, null, null, null, null, null, null);
-		var reason = "No calculation snapshot has been published";
+		var reason = startupWaiting ? "Waiting for the first complete acquisition batch of all configured modules"
+				: "Complete acquisition was attempted but no calculation snapshot is available";
 		return new BmsMonitoringSnapshot(stringKey, BmsMonitoringSnapshot.NO_SOURCE_GENERATION, 0,
 				Instant.ofEpochMilli(nowMillis), null, BmsCalculationSnapshot.CurrentQuality.MISSING, true,
 				null, string, Map.of(), thresholds, context,
 				BmsMonitoringSnapshot.ModeEvidence.unknown(BmsMonitoringSnapshot.NO_SOURCE_GENERATION, 0,
 						Instant.ofEpochMilli(nowMillis), reason), direction,
-				EnumSet.of(Alarm.SENSOR_MODULE_FAILURE), Alarm.SENSOR_MODULE_FAILURE.mask(),
-				List.of(new AlarmDetail(Alarm.SENSOR_MODULE_FAILURE, null, null, null, reason)), reason,
+				startupWaiting ? EnumSet.noneOf(Alarm.class) : EnumSet.of(Alarm.SENSOR_MODULE_FAILURE),
+				startupWaiting ? 0 : Alarm.SENSOR_MODULE_FAILURE.mask(),
+				startupWaiting ? List.of() : List.of(new AlarmDetail(Alarm.SENSOR_MODULE_FAILURE, null, null, null, reason)), reason,
 				null, BmsMonitoringSnapshot.NO_SOURCE_GENERATION, 0, evaluations);
 	}
 

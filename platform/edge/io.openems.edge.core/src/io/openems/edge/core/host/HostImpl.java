@@ -297,6 +297,10 @@ public class HostImpl extends AbstractOpenemsComponent implements Host, OpenemsC
 	private CompletableFuture<? extends JsonrpcResponseSuccess> handleExecuteSystemRestartRequest(User user,
 			ExecuteSystemRestartRequest request) throws OpenemsNamedException {
 		user.assertRoleIsAtLeast("handleExecuteSystemRestartRequest", Role.OWNER);
+		if (request.type == ExecuteSystemRestartRequest.Type.HARD) {
+			System.out.println("MAXIEMS_REBOOT_REQUEST method=" + ExecuteSystemRestartRequest.METHOD + " type=HARD");
+			System.out.flush();
+		}
 		return this.operatingSystem.handleExecuteSystemRestartRequest(request);
 	}
 

@@ -28,11 +28,17 @@ public class BmsSerialBridgeServiceImpl implements BmsSerialBridgeService {
 
 	@Override
 	public List<SerialBridge> list() throws Exception {
+		synchronized (SerialResourceGate.LOCK) {
+			return this.listLocked();
+		}
+	}
+
+	private List<SerialBridge> listLocked() throws Exception {
 		var configurations = this.configurationAdmin.listConfigurations(factoryFilter());
 		var result = new ArrayList<SerialBridge>();
 		if (configurations != null) for (var configuration : configurations) {
 			var properties = configuration.getProperties();
-			if (properties != null) result.add(toBridge(configuration));
+			if (properties != null && !isIoOwned(properties)) result.add(toBridge(configuration));
 		}
 		result.sort(Comparator.comparing(SerialBridge::id));
 		return result;
@@ -42,7 +48,21 @@ public class BmsSerialBridgeServiceImpl implements BmsSerialBridgeService {
 	public SerialBridge update(String id, String alias, int baudRate, int databits, String parity, String stopbits,
 			Integer responseTimeoutMs, Integer moduleRestMs, String batchLogMode)
 			throws Exception {
+		synchronized (SerialResourceGate.LOCK) {
+			return this.updateLocked(id, alias, baudRate, databits, parity, stopbits,
+					responseTimeoutMs, moduleRestMs, batchLogMode);
+		}
+	}
+
+	private SerialBridge updateLocked(String id, String alias, int baudRate, int databits, String parity,
+			String stopbits, Integer responseTimeoutMs, Integer moduleRestMs, String batchLogMode) throws Exception {
 		var configuration = this.find(id);
+		if (isIoOwned(configuration.getProperties())) {
+			throw new IllegalStateException("Serial bridge is managed by I/O Module; use its configuration page");
+		}
+		if (!string(configuration.getProperties(), SerialResourceGate.IO_RESERVED_BY).isBlank()) {
+			throw new IllegalStateException("Serial port is reserved by I/O Module");
+		}
 		var batchAcquisition = BMS_FACTORY_PID.equals(configuration.getFactoryPid());
 		if (responseTimeoutMs != null && !batchAcquisition) {
 			throw new IllegalArgumentException("Response timeout is available only on a BMS batch bridge");
@@ -52,6 +72,10 @@ public class BmsSerialBridgeServiceImpl implements BmsSerialBridgeService {
 		}
 		if (batchLogMode != null && !batchAcquisition) {
 			throw new IllegalArgumentException("Batch log detail is available only on a BMS batch bridge");
+		}
+		if (SerialResourceGate.ioAssigned(this.configurationAdmin,id)
+				&& !io.openems.edge.bms.service.io.model.IoModuleModels.supportsIoFormat(baudRate,databits,parity,stopbits)) {
+			throw new IllegalArgumentException("Selected PORT is in I/O mode; use a supported I/O baud rate, 8 data bits, NONE/EVEN/ODD parity and ONE/TWO stop bits");
 		}
 		var parsedBatchLogMode = parseBatchLogMode(batchLogMode);
 		if (responseTimeoutMs != null && (responseTimeoutMs < 10 || responseTimeoutMs > 10_000)) {
@@ -81,6 +105,13 @@ public class BmsSerialBridgeServiceImpl implements BmsSerialBridgeService {
 	@Override
 	public List<SerialBridge> updateBatchTiming(int responseTimeoutMs, int moduleRestMs, String batchLogMode)
 			throws Exception {
+		synchronized (SerialResourceGate.LOCK) {
+			return this.updateBatchTimingLocked(responseTimeoutMs, moduleRestMs, batchLogMode);
+		}
+	}
+
+	private List<SerialBridge> updateBatchTimingLocked(int responseTimeoutMs, int moduleRestMs, String batchLogMode)
+			throws Exception {
 		if (responseTimeoutMs < 10 || responseTimeoutMs > 10_000) {
 			throw new IllegalArgumentException("Response timeout must be between 10 and 10000 ms");
 		}
@@ -94,6 +125,9 @@ public class BmsSerialBridgeServiceImpl implements BmsSerialBridgeService {
 			var configuration = this.find(id);
 			if (!BMS_FACTORY_PID.equals(configuration.getFactoryPid())) {
 				throw new IllegalStateException(id + " is not a BMS batch bridge");
+			}
+			if (!string(configuration.getProperties(), SerialResourceGate.IO_RESERVED_BY).isBlank()) {
+				throw new IllegalStateException(id + " is reserved by I/O Module");
 			}
 			if (!string(configuration.getProperties(), RESERVED_BY).isBlank()) {
 				throw new IllegalStateException(id + " is reserved by the BMS Modbus Server");
@@ -131,6 +165,11 @@ public class BmsSerialBridgeServiceImpl implements BmsSerialBridgeService {
 				+ "(id=" + escape(id) + "))");
 		if (configurations == null || configurations.length != 1) throw new IllegalArgumentException("Unknown serial bridge " + id);
 		return configurations[0];
+	}
+
+	private static boolean isIoOwned(Dictionary<String, Object> properties) {
+		return SerialResourceGate.IO_BRIDGE_ID.equals(string(properties, "id"))
+				|| !string(properties, SerialResourceGate.IO_OWNER).isBlank();
 	}
 
 	private static String factoryFilter() {

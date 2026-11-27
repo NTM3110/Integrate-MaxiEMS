@@ -12,8 +12,10 @@ readonly enabled_link='/etc/systemd/system/multi-user.target.wants/maxiems-kiosk
 readonly legacy_user_unit='/etc/systemd/user/maxiems-kiosk.service'
 readonly legacy_user_link='/home/admin/.config/systemd/user/default.target.wants/maxiems-kiosk.service'
 readonly sway_source="$source/etc/sway/maxiems-kiosk.conf"
+readonly background_source="$source/usr/share/maxiems/logoAT_1280x800.png"
 readonly sway_config='/home/admin/.config/sway/config'
 readonly sway_include='/home/admin/.config/sway/config.d/maxiems-kiosk.conf'
+readonly sway_defaults='/etc/sway/maxiems-base.conf'
 readonly legacy='/home/admin/.config/autostart/open-firefox.desktop'
 readonly old_gnome='/etc/xdg/autostart/maxiems-kiosk.desktop'
 readonly getty_dropin_source="$source/etc/systemd/system/getty@tty1.service.d/90-maxiems-kiosk-autologin.conf"
@@ -32,8 +34,9 @@ is_known_system_service_sway_include() {
     while IFS= read -r line || [[ -n "$line" ]]; do
         case "$line" in
             '# MAXiEMS BMS kiosk: the system service discovers this Sway session safely.') header=true ;;
-            ''|'output * dpms on'|'output DSI-1 transform 270'|'input type:touch {'|'}') ;;
+            ''|'output * bg /opt/maxiems/current/remote/usr/share/maxiems/logoAT_1280x800.png fit #ffffff'|'output * bg /opt/maxiems/kiosk-autostart/current/remote/usr/share/maxiems/logoAT_1280x800.png fit #ffffff'|'output * dpms on'|'output DSI-1 transform 270'|'input type:touch {'|'}') ;;
             "exec /usr/bin/env sh -c '[ ! -x /opt/maxiems/current/helpers/maxiems-keyboard-controller ] || exec /opt/maxiems/current/helpers/maxiems-keyboard-controller'") keyboard=true ;;
+            "exec /usr/bin/env sh -c '[ ! -x /opt/maxiems/current/helpers/maxiems-keyboard-gesture ] || exec /opt/maxiems/current/helpers/maxiems-keyboard-gesture'") ;;
             *)
                 [[ "$line" =~ ^[[:space:]]*calibration_matrix[[:space:]]+0[[:space:]]+-1[[:space:]]+1[[:space:]]+1[[:space:]]+0[[:space:]]+0[[:space:]]*$ ]] || return 1
                 ;;
@@ -139,7 +142,8 @@ stop_legacy_user_service() {
     exit 66
 }
 
-[[ -f "$source/etc/systemd/system/maxiems-kiosk.service" && -f "$sway_source" && \
+[[ -f "$source/etc/systemd/system/maxiems-kiosk.service" && -f "$sway_source" &&
+    -f "$background_source" && ! -L "$background_source" && \
     -f "$source/usr/local/libexec/maxiems-kiosk-supervisor" && -f "$getty_dropin_source" && \
     -f "$profile_launcher_source" && ! -L "$getty_dropin_source" && \
     ! -L "$profile_launcher_source" ]] || \
@@ -147,6 +151,9 @@ stop_legacy_user_service() {
 [[ -x /opt/maxiems/current/helpers/maxiems-keyboard-controller && \
     -x /opt/maxiems/current/helpers/wvkbd-mobintl ]] || \
     { echo 'BMS release is missing executable on-screen keyboard assets' >&2; exit 66; }
+require_root_owned "$background_source"
+[[ -r "$background_source" && -x /usr/bin/swaybg ]] || \
+    { echo 'Sway background image or swaybg is missing; rerun with --install-sway or --kiosk auto' >&2; exit 66; }
 require_root_owned "$getty_dropin_source"
 require_root_owned "$profile_launcher_source"
 /usr/bin/systemd-analyze verify "$source/etc/systemd/system/maxiems-kiosk.service"
@@ -178,6 +185,7 @@ for directory in \
     /etc/systemd/system/getty@tty1.service.d \
     /etc/systemd/system/multi-user.target.wants \
     /etc/systemd/user \
+    /etc/sway \
     /etc/xdg \
     /etc/xdg/autostart; do
     require_safe_directory_or_absent "$directory"
@@ -193,10 +201,15 @@ if [[ -e "$keyboard_directory" ]]; then
         "$(/usr/bin/stat -c '%a' "$keyboard_directory")" == 770 ]] || \
         { echo "Unsafe on-screen keyboard state directory: $keyboard_directory" >&2; exit 65; }
 fi
-for path in "$unit" "$legacy_user_unit" "$sway_config" "$sway_include" "$old_gnome" \
+for path in "$unit" "$legacy_user_unit" "$sway_config" "$sway_include" "$sway_defaults" "$old_gnome" \
     "$getty_dropin" "$profile_launcher"; do
 	[[ ! -L "$path" ]] || { echo "Existing kiosk asset is a symbolic link: $path" >&2; exit 65; }
 done
+if [[ -e "$sway_defaults" ]]; then
+    require_root_owned "$sway_defaults"
+    /usr/bin/grep -Fqx '# Managed by MAXiEMS: stock Sway defaults without the packaged background.' "$sway_defaults" \
+        || { echo 'Unknown managed Sway defaults; refusing to replace them' >&2; exit 65; }
+fi
 if [[ -e "$getty_dropin" ]] && ! is_known_getty_dropin; then
     echo "Unknown tty1 getty override: $getty_dropin" >&2
     exit 65
@@ -296,11 +309,13 @@ if [[ ! -f "$profile_launcher" ]] || ! /usr/bin/cmp -s -- "$profile_launcher_sou
 fi
 /usr/bin/install --directory --owner=admin --group="$user_group" --mode=0700 \
     /home/admin/.config /home/admin/.config/sway /home/admin/.config/sway/config.d
+/usr/bin/install --directory --owner=root --group=root --mode=0755 /etc/sway
+configure_managed_sway_defaults "$sway_config" /etc/sway/config "$sway_defaults" "$user_group"
 if [[ ! -f "$sway_include" ]] || ! /usr/bin/cmp -s -- "$sway_source" "$sway_include"; then
     /usr/bin/install --owner=admin --group="$user_group" --mode=0644 "$sway_source" "$sway_include"
 fi
 if [[ ! -f "$sway_config" ]]; then
-    /usr/bin/printf 'include /etc/sway/config\n%s\n' "$include_line" > "$sway_config"
+    /usr/bin/printf 'include %s\n%s\n' "$sway_defaults" "$include_line" > "$sway_config"
     /usr/bin/chown admin:"$user_group" "$sway_config"
     /usr/bin/chmod 0644 "$sway_config"
 elif ! /usr/bin/grep -Fqx "$include_line" "$sway_config" && \
@@ -334,3 +349,6 @@ if [[ "$getty_changed" == true ]]; then
 else
     echo 'MAXiEMS tty1 autologin and Sway launcher already configured'
 fi
+
+# Reload only an existing admin Sway session; otherwise its next start reads this include.
+reload_managed_sway

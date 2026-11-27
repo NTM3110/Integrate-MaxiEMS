@@ -122,6 +122,7 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 	private long snapshotSequence;
 	private UUID snapshotGeneration;
 	private long snapshotGenerationStartedAt;
+	private volatile boolean startupBatchComplete;
 	private long lastScheduledCalculationAt;
 	private String lastProcessedBatchGeneration;
 	private long lastProcessedBatchId;
@@ -163,6 +164,7 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 		this.snapshotSequence = 0;
 		this.snapshotGeneration = UUID.randomUUID();
 		this.snapshotGenerationStartedAt = System.currentTimeMillis();
+		this.startupBatchComplete = false;
 		this.lastScheduledCalculationAt = 0;
 		this.lastProcessedBatchGeneration = null;
 		this.lastProcessedBatchId = 0;
@@ -260,6 +262,7 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 		var now = System.currentTimeMillis();
 		CompletedBatch batch = null;
 		BmsModbusBatchBridge batchBridge = null;
+		boolean startupBatchAttempt = false;
 		try {
 			var bridgeId = this.config.modbusId().split(",", 2)[0].trim();
 			var bridge = this.componentManager.getComponent(bridgeId);
@@ -269,6 +272,21 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 				if (batch == null || batch.generation().equals(this.lastProcessedBatchGeneration)
 						&& batch.batchId() == this.lastProcessedBatchId) {
 					return;
+				}
+				if (!this.startupBatchComplete) {
+					boolean ready = startupBatchReady(batch, this.config.stringId(), this.config.numberOfCells(),
+							this.snapshotGenerationStartedAt) && this.configuredModulesPresent();
+					if (!ready) {
+						// Registration can grow between passes. Consume this preliminary batch
+						// without publishing a sensor failure, so the next pass can begin.
+						if (!batchBridge.acknowledgeProcessed(batch.generation(), batch.batchId())) {
+							throw new IllegalStateException("Startup acquisition batch acknowledgement failed");
+						}
+						this.lastProcessedBatchGeneration = batch.generation();
+						this.lastProcessedBatchId = batch.batchId();
+						return;
+					}
+					startupBatchAttempt = true;
 				}
 			} else if (!shouldRunScheduledCalculation(this.lastScheduledCalculationAt, now,
 					this.config.snapshotIntervalSeconds())) {
@@ -286,6 +304,7 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 		}
 		try {
 			this.calculateNow(batch);
+			if (startupBatchAttempt) this.startupBatchComplete = true;
 			this.lastScheduledCalculationAt = now;
 			if (batch != null) {
 				if (!batchBridge.acknowledgeProcessed(batch.generation(), batch.batchId())) {
@@ -301,6 +320,7 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 						publishedSnapshot == previousSnapshot ? "unchanged" : "published");
 			}
 		} catch (Exception e) {
+			if (startupBatchAttempt) this.startupBatchComplete = true;
 			if (batch != null) {
 				LOG.warn("BMS calculator batch processing failed: calculator={} stringKey={} generation={} batchId={} reason={}",
 						this.config.id(), this.config.stringKey(), batch.generation(), batch.batchId(), exceptionSummary(e));
@@ -312,6 +332,35 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 
 	static boolean shouldRunScheduledCalculation(long lastScheduledAt, long now, int intervalSeconds) {
 		return lastScheduledAt == 0 || now - lastScheduledAt >= Math.max(1, intervalSeconds) * 1_000L;
+	}
+
+	@Override
+	public boolean firstAcquisitionBatchComplete() { return this.startupBatchComplete; }
+
+	static boolean startupBatchReady(CompletedBatch batch, String stringId, int count, long startedAt) {
+		if (batch == null || count < 1 || batch.startedAt() < startedAt) return false;
+		if (!attempted(batch, "bmsHuasuTc-str" + stringId)) return false;
+		for (int index = 1; index <= count; index++) {
+			if (!attempted(batch, "bmsHuasuTa-str" + stringId + "-cell" + index)) return false;
+		}
+		return true;
+	}
+
+	private static boolean attempted(CompletedBatch batch, String id) {
+		var outcome = batch.outcomes().get(id);
+		return outcome == Outcome.SUCCESS || outcome == Outcome.FAILED;
+	}
+
+	private boolean configuredModulesPresent() {
+		try {
+			if (this.tc() == null) return false;
+			for (int index = 1; index <= this.config.numberOfCells(); index++) {
+				if (this.ta(index) == null) return false;
+			}
+			return true;
+		} catch (OpenemsNamedException missing) {
+			return false;
+		}
 	}
 
 	static boolean sourceFreshInBatch(CompletedBatch batch, String sourceId, boolean communicationFailed) {

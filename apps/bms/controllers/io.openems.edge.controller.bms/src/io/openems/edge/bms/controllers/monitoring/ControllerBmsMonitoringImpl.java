@@ -113,8 +113,10 @@ public class ControllerBmsMonitoringImpl extends AbstractOpenemsComponent
 	@Override
 	public void run() throws OpenemsNamedException {
 		BmsCalculationSnapshot snapshot = null;
+		boolean acquisitionAttempted = false;
 		try {
 			BmsStringCalculator calculator = this.componentManager.getComponent(this.config.calculatorId());
+			acquisitionAttempted = calculator.firstAcquisitionBatchComplete();
 			snapshot = calculator.latestSnapshot();
 		} catch (OpenemsNamedException unavailable) {
 			// Retain the last measurement only as explicitly stale evidence. Do not
@@ -135,7 +137,7 @@ public class ControllerBmsMonitoringImpl extends AbstractOpenemsComponent
 		var direction = BmsCurrentDirectionMapping.parse(this.config.dischargeCurrentDirection());
 		var frame = this.publisher.evaluate(this.config.stringKey(), snapshot, baseline, activeContext,
 				policy, direction, nowMillis, cached != null && cached.usesApprovedTestReference(),
-				cached == null ? null : cached.testReference(), cached == null ? Double.NaN : cached.configuredFloatVoltageV());
+				cached == null ? null : cached.testReference(), cached == null ? Double.NaN : cached.configuredFloatVoltageV(), acquisitionAttempted);
 		if (frame == null) {
 			this.clearPublishedFrame();
 			return;

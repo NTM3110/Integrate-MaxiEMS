@@ -50,6 +50,7 @@ import org.osgi.service.component.annotations.ReferencePolicy;
 import io.openems.edge.bridge.modbus.api.BridgeModbusSerial;
 import io.openems.edge.common.component.ComponentManager;
 import io.openems.edge.common.startstop.StartStop;
+import io.openems.edge.bms.service.serial.implement.SerialResourceGate;
 
 /**
  * Runs the legacy diagnostic register operations only while the shared bridge
@@ -559,8 +560,10 @@ public class BmsMaintenanceServiceImpl implements BmsMaintenanceService {
 			throw new OpenemsException("Select PORT1, PORT2 or PORT3");
 		}
 
+		synchronized(SerialResourceGate.LOCK) {
 		BridgeModbusSerial bridge;
 		try {
+			if(SerialResourceGate.ioAssigned(this.configurationAdmin,bridgeId))throw new OpenemsException("Serial port is assigned to I/O mode");
 			if (this.modbusServer.get().ports().stream().anyMatch(port -> bridgeId.equals(port.id())
 					&& "MODBUS_SERVER".equals(port.owner()))) {
 				throw new OpenemsException("Serial port is reserved by the BMS Modbus Server");
@@ -596,10 +599,17 @@ public class BmsMaintenanceServiceImpl implements BmsMaintenanceService {
 			status.phase = type.equals("address-change") ? "queued" : null;
 			status.verification = type.equals("address-change") ? "NOT_STARTED" : null;
 			var task = new Task(status, portKey);
+			try { SerialResourceGate.claimMaintenance(this.configurationAdmin,bridgeId,portKey,task); }
+			catch(Exception e) { throw new OpenemsException(e.getMessage()); }
 			this.sessions.set(index, task);
-			this.executor.submit(() -> task.run(bridge, type, value, startId, endId, moduleType, oldId, newId,
-					scanLoops, moduleRestMs, responseTimeoutMs));
+			try {
+				this.executor.submit(() -> task.run(bridge, type, value, startId, endId, moduleType, oldId, newId,
+						scanLoops, moduleRestMs, responseTimeoutMs));
+			} catch(RuntimeException e) {
+				SerialResourceGate.releaseMaintenance(portKey,task);task.finish("failed",e.getMessage());throw e;
+			}
 			return status.snapshot();
+		}
 		}
 	}
 
@@ -712,7 +722,8 @@ public class BmsMaintenanceServiceImpl implements BmsMaintenanceService {
 					error = "Bridge restore failed: " + e.getMessage();
 				}
 				// Do not admit the next task until this task has released the port and restored polling.
-				finish(state, error);
+				try { finish(state, error); }
+				finally { SerialResourceGate.releaseMaintenance(this.portKey,this); }
 			}
 		}
 
@@ -808,7 +819,15 @@ public class BmsMaintenanceServiceImpl implements BmsMaintenanceService {
 				this.status.log("TA " + id + " IR: " + ir);
 				if (ir > 0) { this.status.activated.add(id); this.status.log("TA " + id + " already activated; skipped"); continue; }
 				this.status.notActivated.add(id); if (!activate) continue;
-				boolean ok=false; for (int attempt=1; attempt<=3 && !this.stopRequested; attempt++) try { write(id,0x000c,0xf0f0); ok=true; break; } catch (Exception e) { this.status.log("TA " + id + " activation write " + attempt + " failed: " + e.getMessage()); sleep(500); }
+				boolean ok=false;
+				for (int attempt=1; attempt<=3 && !this.stopRequested; attempt++) try {
+					this.status.log("TA " + id + " activation write " + attempt
+							+ " requested: register 0x000C, value 0xF0F0");
+					write(id,0x000c,0xf0f0);
+					this.status.log("TA " + id + " activation write " + attempt + " transaction completed; waiting for IR measurement");
+					ok=true;
+					break;
+				} catch (Exception e) { this.status.log("TA " + id + " activation write " + attempt + " failed: " + e.getMessage()); sleep(500); }
 				if (!ok) { this.status.log("TA " + id + " write unconfirmed; polling"); }
 				long deadline=System.currentTimeMillis()+30_000; boolean activated=false; while (!this.stopRequested && System.currentTimeMillis()<deadline) { try { int polledIr=read(id, 1, 3, true)[2]; this.status.log("TA " + id + " IR poll: " + polledIr); if (polledIr > 0) { this.status.activated.add(id); this.status.log("TA " + id + " activated"); activated=true; break; } } catch (Exception ignored) {} sleep(1000); }
 				if (!activated && !this.stopRequested) this.status.log("TA " + id + " activation timeout after 30 seconds");

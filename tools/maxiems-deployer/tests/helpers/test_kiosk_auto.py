@@ -9,6 +9,17 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 OPERATIONS = ROOT / 'remote/usr/local/libexec/maxiems-kiosk-ops'
+DEPLOY_OPERATIONS = ROOT / 'remote/usr/local/libexec/maxiems-deploy-ops'
+# Recorded from remote/etc/sway/maxiems-kiosk.conf in the v0.0.46 payload.
+V46_INCLUDE = """# MAXiEMS BMS kiosk: the system service discovers this Sway session safely.
+output * dpms on
+output * bg /opt/maxiems/current/remote/usr/share/maxiems/logoAT_1280x800.png fit #ffffff
+output DSI-1 transform 270
+input type:touch {
+    calibration_matrix 0 -1 1 1 0 0
+}
+exec /usr/bin/env sh -c '[ ! -x /opt/maxiems/current/helpers/maxiems-keyboard-controller ] || exec /opt/maxiems/current/helpers/maxiems-keyboard-controller'
+"""
 
 
 class AutoKioskFixtureTest(unittest.TestCase):
@@ -33,6 +44,7 @@ class AutoKioskFixtureTest(unittest.TestCase):
         self.stub('chown', 'exit 0')
         self.stub('usermod', 'echo "usermod $*" >> "$FIXTURE_LOG"')
         self.stub('systemd-analyze', 'exit 0')
+        self.stub('swaybg', 'exit 0')
         self.stub('sway', 'echo "sway version 1.9"')
         self.stub('prerequisite', 'test "$1" = --check-chromium')
         self.stub('who', 'exit 0')
@@ -50,7 +62,8 @@ case "$1" in
  *) exit 0;;
 esac''')
         self.common = self.root / 'common'
-        self.common.write_text('''require_root() { :; }
+        self.common.write_text('''reload_managed_sway() { echo "reload-managed-sway" >> "$FIXTURE_LOG"; }
+require_root() { :; }
 require_arg_count() { [[ "$1" == "$2" ]]; }
 require_root_owned() { [[ -e "$1" && ! -L "$1" ]]; }
 require_regular_no_symlink() { [[ -f "$1" && ! -L "$1" ]]; }
@@ -59,6 +72,11 @@ die() { echo "$*" >&2; exit 64; }
 MAXIEMS_DEPLOY_LOCK="$FIXTURE_ROOT/lock"
 MAXIEMS_DEPLOY_STATE="$FIXTURE_ROOT/transactions"
 ''')
+        # Use the actual shared migration function with the fixture filesystem.
+        shared = (ROOT / 'remote/usr/local/libexec/maxiems-helper-common').read_text()
+        defaults = shared.split('configure_managed_sway_defaults() {', 1)[1].split('\nreload_managed_sway() {', 1)[0]
+        with self.common.open('a') as stream:
+            stream.write(self.rewrite('configure_managed_sway_defaults() {' + defaults))
         self.script = self.root / 'kiosk-ops'
         self.script.write_text(self.rewrite(OPERATIONS.read_text()))
         # Transform payload references in fixture assets to the same isolated tree.
@@ -92,7 +110,7 @@ MAXIEMS_DEPLOY_STATE="$FIXTURE_ROOT/transactions"
             text = re.sub(r"(?<![A-Za-z0-9_$])" + re.escape(prefix), lambda _: target, text)
         text = text.replace('/usr/local/libexec/maxiems-helper-common', str(self.common))
         text = text.replace('/usr/local/libexec/maxiems-prerequisite-ops', str(self.bin / 'prerequisite'))
-        for name in ('id', 'stat', 'getent', 'install', 'chown', 'systemctl', 'systemd-analyze', 'sway', 'who'):
+        for name in ('id', 'stat', 'getent', 'install', 'chown', 'systemctl', 'systemd-analyze', 'swaybg', 'sway', 'who'):
             text = text.replace('/usr/bin/' + name, str(self.bin / name))
         return text.replace('/usr/sbin/usermod', str(self.bin / 'usermod'))
 
@@ -110,6 +128,8 @@ MAXIEMS_DEPLOY_STATE="$FIXTURE_ROOT/transactions"
         assets = (self.unit, self.getty, self.profile, self.config, self.include)
         before = {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in assets}
         self.assertIn('calibration_matrix 0 -1 1 1 0 0', self.include.read_text())
+        self.assertIn('logoAT_1280x800.png fit #ffffff', self.include.read_text())
+        self.assertIn('reload-managed-sway', self.log.read_text())
         self.log.write_text('')
         self.require_success()
         self.assertEqual(before, {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in assets})
@@ -127,6 +147,61 @@ MAXIEMS_DEPLOY_STATE="$FIXTURE_ROOT/transactions"
             self.assertTrue(path.is_file())
         self.assertNotIn('restart maxiems-kiosk.service', self.log.read_text())
         self.assertIn('calibration_matrix 0 -1 1 1 0 0', self.include.read_text())
+        self.assertIn('logoAT_1280x800.png fit #ffffff', self.include.read_text())
+        self.assertIn('reload-managed-sway', self.log.read_text())
+
+    def test_v46_include_upgrades_once_and_rollback_restores_it(self):
+        self.require_success()
+        old_include = self.rewrite(V46_INCLUDE)
+        self.include.write_text(old_include)
+        personal = self.config.read_text() + 'output * scale 1\n'
+        self.config.write_text(personal)
+        transaction = self.root / 'gesture-rollback'
+        transaction.mkdir()
+        functions = DEPLOY_OPERATIONS.read_text()
+
+        def manage_snapshot(operation):
+            step = functions.split(f'{operation}() {{', 1)[1].split('\n}\n', 1)[0]
+            result = subprocess.run(['bash', '-ec',
+                f'{operation}() {{{step}\n}}\n{operation} "$1" kiosk-sway-include "$2"',
+                'bash', str(transaction), str(self.include)], capture_output=True, text=True)
+            self.assertEqual(0, result.returncode, result.stderr)
+
+        manage_snapshot('snapshot_path')
+        self.log.write_text('')
+        self.require_success()
+        migrated = self.include.read_text()
+        self.assertEqual(old_include, ''.join(
+            line for line in migrated.splitlines(keepends=True) if 'maxiems-keyboard-gesture' not in line))
+        gesture, = [line for line in migrated.splitlines() if 'maxiems-keyboard-gesture' in line]
+        self.assertTrue(gesture.startswith('exec /usr/bin/env sh -c '))
+        self.assertEqual(personal, self.config.read_text())
+        self.assertNotIn('restart', self.log.read_text())
+        updated_mtime = self.include.stat().st_mtime_ns
+        self.require_success()
+        self.assertEqual(updated_mtime, self.include.stat().st_mtime_ns)
+        self.assertEqual(migrated, self.include.read_text())
+
+        manage_snapshot('restore_path')
+        self.assertEqual(old_include, self.include.read_text())
+        self.assertEqual(personal, self.config.read_text())
+
+    def test_upgrade_stock_include_uses_sanitized_defaults_without_touching_global_config(self):
+        stock = self.root / 'etc/sway/config'
+        stock.parent.mkdir(parents=True)
+        original = 'bindsym Mod4+Return exec foot\noutput * bg /usr/share/backgrounds/sway/Sway_Wallpaper_Blue_1920x1080.png fill\ninclude config.d/*\n'
+        stock.write_text(original)
+        self.config.parent.mkdir(parents=True)
+        self.config.write_text('include ' + str(stock) + '\n# User setting\n')
+        self.require_success()
+        defaults = stock.parent / 'maxiems-base.conf'
+        self.assertEqual(original, stock.read_text())
+        self.assertNotIn('Sway_Wallpaper', defaults.read_text())
+        self.assertIn('bindsym Mod4+Return exec foot', defaults.read_text())
+        self.assertIn('include config.d/*', defaults.read_text())
+        self.assertIn('include ' + str(defaults), self.config.read_text())
+        self.assertIn('# User setting', self.config.read_text())
+        self.assertIn('logoAT_1280x800.png', self.include.read_text())
 
     def test_missing_unit_is_repaired_and_service_restarted_once(self):
         self.require_success()
@@ -138,6 +213,29 @@ MAXIEMS_DEPLOY_STATE="$FIXTURE_ROOT/transactions"
         self.log.write_text('')
         self.require_success()
         self.assertNotIn('restart maxiems-kiosk.service', self.log.read_text())
+
+    def test_missing_legacy_panel_wallpaper_is_migrated(self):
+        self.config.parent.mkdir(parents=True)
+        legacy = self.rewrite('output * bg /home/admin/logoAT_2.png fill\n')
+        personal = self.rewrite('output HDMI-A-1 bg /home/admin/custom.png fill\n')
+        self.config.write_text(legacy + personal)
+
+        self.require_success()
+        migrated = self.config.read_text()
+        self.assertNotIn(legacy, migrated)
+        self.assertIn(personal, migrated)
+        self.assertIn('logoAT_1280x800.png fit #ffffff', self.include.read_text())
+        self.require_success()
+        self.assertEqual(migrated, self.config.read_text())
+
+    def test_existing_legacy_panel_wallpaper_is_preserved(self):
+        self.config.parent.mkdir(parents=True)
+        (self.root / 'home/admin/logoAT_2.png').write_bytes(b'personal wallpaper')
+        personal = self.rewrite('output * bg /home/admin/logoAT_2.png fill\n')
+        self.config.write_text(personal)
+
+        self.require_success()
+        self.assertIn(personal, self.config.read_text())
 
     def test_unknown_include_is_not_replaced(self):
         self.include.parent.mkdir(parents=True)

@@ -16,6 +16,7 @@ import io.openems.edge.common.jsonapi.JsonApiBuilder;
 public final class AlarmPolicyJsonApi implements JsonApi {
 	public static final String GET = "bms.monitoring.alarmPolicy.get";
 	public static final String SAVE = "bms.monitoring.alarmPolicy.save";
+	public static final String LIST_CHANGES = "bms.monitoring.alarmPolicy.changes.list";
 	@Reference private PlatformAuthenticationService authentication;
 	@Reference private AlarmPolicyService policies;
 	@Override public void buildJsonApiRoutes(JsonApiBuilder builder) {
@@ -24,6 +25,12 @@ public final class AlarmPolicyJsonApi implements JsonApi {
 			var principal = authorize(params, false);
 			var policy = this.policies.get(text(params, "stringKey"));
 			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), json(policy, principal.hasRole(PlatformRole.PLATFORM_ADMIN)));
+		});
+		builder.handleRequest(LIST_CHANGES, call -> {
+			var params = call.getRequest().getParams();
+			authorize(params, false);
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(),
+					this.policies.listChanges(text(params, "stringKey"), historyLimit(params)));
 		});
 		builder.handleRequest(SAVE, call -> {
 			var params = call.getRequest().getParams();
@@ -50,6 +57,18 @@ public final class AlarmPolicyJsonApi implements JsonApi {
 			throw new SecurityException("Insufficient role for alarm policy");
 		return principal;
 	}
+	private static int historyLimit(JsonObject params) {
+		var value = params.get("limit");
+		if (value == null || value.isJsonNull()) return 100;
+		if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isNumber())
+			throw new IllegalArgumentException("limit must be an integer");
+		try {
+			return value.getAsBigDecimal().intValueExact();
+		} catch (ArithmeticException e) {
+			throw new IllegalArgumentException("limit must be an integer");
+		}
+	}
+
 	private static AlarmPolicy.Thresholds parse(JsonObject value) {
 		if (value == null) throw new IllegalArgumentException("policy is required");
 		return new AlarmPolicy.Thresholds(number(value, "lowCellDeviationFraction"), number(value, "highCellDeviationFraction"), number(value, "batteryVoltageLowV"), number(value, "batteryVoltageHighV"), number(value, "resistanceBaselineMultiplier"), number(value, "cellTemperatureAboveAverageC"), number(value, "cellTemperatureAboveAmbientC"), number(value, "floatCurrentBaselineMultiplier"), number(value, "chargeOvercurrentCapacityFraction"), number(value, "lowSocPct"), number(value, "highAmbientTemperatureC"), number(value, "midpointImbalanceV"));

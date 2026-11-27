@@ -21,6 +21,7 @@ nginx_site=/etc/nginx/sites-available/maxiems
 nginx_link=/etc/nginx/sites-enabled/maxiems
 current=/opt/maxiems/current
 journal_config=/etc/systemd/journald@maxiems-edge.conf.d/60-maxiems-limits.conf
+local_bootstrap_helper=/usr/local/libexec/maxiems-local-bootstrap-helper
 
 refuse() { printf 'Refusing to remove unknown MaxiEMS asset: %s\n' "$1" >&2; exit 65; }
 regular_or_absent() {
@@ -32,7 +33,47 @@ known_file() {
 	[[ ! -e $path ]] || grep -Fq -- "$marker" "$path" || refuse "$path"
 }
 
+# Local bootstrap normally removes its own helper on EXIT. Interrupted installers
+# can leave it behind; install.sh deliberately refuses any existing helper.
+# Never remove a custom file merely because it uses the same name. The digest
+# recognizes the v0.0.44 helper when this patched uninstaller is copied alone;
+# a byte-identical sibling supports subsequent verified release packages.
+known_local_bootstrap_helper() {
+	local sibling digest
+	regular_or_absent "$local_bootstrap_helper"
+	[[ -e $local_bootstrap_helper ]] || return 0
+	[[ $(stat -c %u -- "$local_bootstrap_helper") == 0 ]] || refuse "$local_bootstrap_helper"
+	local mode
+	mode=$(stat -c %a -- "$local_bootstrap_helper")
+	(( (8#$mode & 8#022) == 0 )) || refuse "$local_bootstrap_helper"
+	sibling="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/maxiems-local-bootstrap-helper"
+	if [[ -f $sibling && ! -L $sibling ]] && cmp -s -- "$local_bootstrap_helper" "$sibling"; then
+		return 0
+	fi
+	digest=$(sha256sum -- "$local_bootstrap_helper")
+	[[ ${digest%% *} == f9aadcfbeea837035ad08df822a07f53b4acea7c887a171aba0b96008393cac3 ]] \
+		|| refuse "$local_bootstrap_helper"
+}
+
+# Do not run install/deploy and uninstall together. Older installers have no
+# shared lifecycle lock; this preflight detects an already-running deployment.
+processes=$(ps -eo args=) || refuse 'deployment process inspection failed'
+if awk '
+{
+	for (i = 1; i <= NF; i++) {
+		n = split($i, parts, "/"); name = parts[n]
+		if (name == "maxiems-local-bootstrap-helper" ||
+			((name == "maxiems-deployer" || name == "maxiems-deployer-arm64") && $(i + 1) == "deploy")) found = 1
+	}
+}
+END { exit !found }
+' <<< "$processes"; then
+	printf 'Refusing uninstall while a MaxiEMS deployment is running. Wait for it to finish.\n' >&2
+	exit 65
+fi
+
 # Complete every ownership check before stopping services or removing files.
+known_local_bootstrap_helper
 known_file "$edge_unit" 'Description=MAXiEMS OpenEMS Edge'
 [[ ! -e $edge_unit ]] || grep -Fq -- '-jar /opt/maxiems/current/edge/openems.jar' "$edge_unit" || refuse "$edge_unit"
 known_file "$gpio_unit" 'Description=Restore MAXiEMS GPIO alarm or UART3 mode'
@@ -56,7 +97,10 @@ if [[ -e $sway_include || -L $sway_include ]]; then
 	while IFS= read -r line || [[ -n $line ]]; do
 		case "$line" in
 			'# MAXiEMS BMS kiosk: the system service discovers this Sway session safely.'|\
+			'output * bg /opt/maxiems/current/remote/usr/share/maxiems/logoAT_1280x800.png fit #ffffff'|\
+			'output * bg /opt/maxiems/kiosk-autostart/current/remote/usr/share/maxiems/logoAT_1280x800.png fit #ffffff'|\
 			''|'output * dpms on'|'output DSI-1 transform 270'|'input type:touch {'|'}'|\
+			"exec /usr/bin/env sh -c '[ ! -x /opt/maxiems/current/helpers/maxiems-keyboard-gesture ] || exec /opt/maxiems/current/helpers/maxiems-keyboard-gesture'"|\
 			"exec /usr/bin/env sh -c '[ ! -x /opt/maxiems/current/helpers/maxiems-keyboard-controller ] || exec /opt/maxiems/current/helpers/maxiems-keyboard-controller'") ;;
 			*) [[ $line =~ ^[[:space:]]*calibration_matrix[[:space:]]+0[[:space:]]+-1[[:space:]]+1[[:space:]]+1[[:space:]]+0[[:space:]]+0[[:space:]]*$ ]] || refuse "$sway_include" ;;
 		esac
@@ -64,6 +108,7 @@ if [[ -e $sway_include || -L $sway_include ]]; then
 fi
 regular_or_absent "$sway_config"
 helpers=(
+	"$local_bootstrap_helper"
 	/usr/local/libexec/maxiems-helper-common
 	/usr/local/libexec/maxiems-deploy-helper
 	/usr/local/libexec/maxiems-deploy-ops
@@ -131,6 +176,8 @@ fi
 
 # Keep operator packages, user accounts, passwords, PostgreSQL, ConfigAdmin,
 # measurements, logs, UI files, and /opt/maxiems/releases for recovery.
+# Retain /etc/sway/maxiems-base.conf: the retained personal Sway config may
+# include these sanitized stock defaults after kiosk integration is removed.
 rm -f -- /etc/sudoers.d/maxiems-deployer
 for path in "${helpers[@]}"; do
 	rm -f -- "$path"

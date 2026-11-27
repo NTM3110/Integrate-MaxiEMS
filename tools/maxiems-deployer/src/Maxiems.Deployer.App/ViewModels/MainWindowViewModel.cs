@@ -337,14 +337,16 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         this.CurrentPhase = update.Phase.ToString();
         this.CaptureResult(update);
-        this.TailscaleLoginUrl = update.TailscaleLoginUrl;
+        if (update.TailscaleLoginUrl is not null || update.Phase != DeploymentPhase.ConfigureTailscale
+            || update.Outcome != DeploymentPhaseOutcome.Running)
+            this.TailscaleLoginUrl = update.TailscaleLoginUrl;
         var row = this.Timeline.SingleOrDefault(item => item.Phase == update.Phase);
         if (row is not null)
         {
             row.Outcome = update.Outcome;
             row.Message = update.OperatorMessage;
             if (update.Outcome == DeploymentPhaseOutcome.Running)
-                row.StartedAt = update.Timestamp;
+                row.StartedAt ??= update.Timestamp;
             if (update.Outcome is DeploymentPhaseOutcome.Passed or DeploymentPhaseOutcome.Failed
                 or DeploymentPhaseOutcome.RolledBack or DeploymentPhaseOutcome.Skipped)
                 row.CompletedAt = update.Timestamp;

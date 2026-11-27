@@ -24,6 +24,7 @@ public class AssetManagementJsonApi implements JsonApi {
 	public static final String GET_STRING = "bms.assets.string.get";
 	public static final String SAVE = "bms.assets.save";
 	public static final String LIST_HISTORY = "bms.assets.sohHistory.list";
+	public static final String LIST_CHANGES = "bms.assets.changes.list";
 
 	private static final String EDIT_LEASE = "bms.assets.editLease";
 	private static final long LEASE_SECONDS = 60;
@@ -68,6 +69,15 @@ public class AssetManagementJsonApi implements JsonApi {
 				return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), this.assets.save(
 						requiredObject(params, "siteProfile"), index, device, principal.id()));
 			}
+		});
+		builder.handleRequest(LIST_CHANGES, call -> {
+			var params = call.getRequest().getParams();
+			this.authorize(params, PlatformRole.BMS_VIEWER);
+			Integer index = params.has("stringIndex") && !params.get("stringIndex").isJsonNull()
+					? requiredInt(params, "stringIndex") : null;
+			var limit = params.has("limit") && !params.get("limit").isJsonNull()
+					? requiredInt(params, "limit") : 100;
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), this.assets.listChanges(index, limit));
 		});
 		builder.handleRequest(LIST_HISTORY, call -> {
 			var params = call.getRequest().getParams();

@@ -4,6 +4,7 @@ import importlib.util
 import json
 from pathlib import Path
 import subprocess
+import struct
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -93,12 +94,14 @@ class BmsPayloadTest(unittest.TestCase):
                 'connectivity': {'tcp': True},
             }))
             packages = root / 'packages'
-            (packages / 'amd64').mkdir(parents=True)
-            (packages / 'amd64/test.deb').write_bytes(b'offline-package-fixture')
+            (packages / 'arm64').mkdir(parents=True)
+            (packages / 'arm64/test.deb').write_bytes(b'offline-package-fixture')
+            # Existing packaged executable supplies a real ARM64 ELF container for the fixture.
+            gesture = payload.WORKSPACE / 'scripts/wvkbd-mobintl'
             with patch.object(payload, 'package_inventory'):
                 for name in ('a.zip', 'b.zip'):
-                    payload.build(jar, ui, packages, ['amd64'], root / name, 'a' * 40,
-                                  '2026-09-30T03:34:22Z', '2026-10-05T08:16:56+07:00')
+                    payload.build(jar, ui, packages, ['arm64'], root / name, 'a' * 40,
+                                  '2026-09-30T03:34:22Z', '2026-10-05T08:16:56+07:00', gesture)
             self.assertEqual(payload.sha256(root / 'a.zip'), payload.sha256(root / 'b.zip'))
             with zipfile.ZipFile(root / 'a.zip') as archive:
                 manifest = json.loads(archive.read('manifest.json'))
@@ -114,14 +117,14 @@ class BmsPayloadTest(unittest.TestCase):
                 self.assertEqual('2026-10-05T01:16:56Z', manifest['buildTimestampUtc'])
                 self.assertEqual('20261005011656-' + manifest['payloadHash'][:12],
                                  manifest['releaseId'])
-                self.assertEqual(['amd64'], manifest['supportedTargets']['architectures'])
+                self.assertEqual(['arm64'], manifest['supportedTargets']['architectures'])
                 for item in manifest['files']:
                     content = archive.read(item['path'])
                     self.assertEqual(item['length'], len(content))
                     self.assertEqual(item['sha256'], hashlib.sha256(content).hexdigest())
                 self.assertIn('remote/usr/local/libexec/maxiems-bms-setup', archive.namelist())
                 migrations = sorted(name for name in archive.namelist() if name.startswith('database/bms-schema/'))
-                self.assertEqual([f'{number:03}' for number in range(1, 13)],
+                self.assertEqual([f'{number:03}' for number in range(1, 16)],
                                  [Path(name).name[:3] for name in migrations])
                 for name in migrations:
                     self.assertEqual((payload.REPO / 'tools/bms-schema' / Path(name).name).read_bytes(),
@@ -134,6 +137,7 @@ class BmsPayloadTest(unittest.TestCase):
                 self.assertIn('remote/usr/local/libexec/maxiems-kiosk-ops', archive.namelist())
                 self.assertIn('helpers/maxiems-keyboard-controller', archive.namelist())
                 self.assertIn('helpers/wvkbd-mobintl', archive.namelist())
+                self.assertEqual(gesture.read_bytes(), archive.read('helpers/maxiems-keyboard-gesture'))
                 self.assertIn('remote/usr/local/sbin/maxiems-keyboard', archive.namelist())
                 self.assertIn(
                     'remote/etc/systemd/system/getty@tty1.service.d/'
@@ -149,6 +153,10 @@ class BmsPayloadTest(unittest.TestCase):
                 self.assertIn('/var/lib/maxiems/kbd', kiosk_ops)
                 sway = archive.read('remote/etc/sway/maxiems-kiosk.conf').decode()
                 self.assertIn('output DSI-1 transform 270', sway)
+                wallpaper='remote/usr/share/maxiems/logoAT_1280x800.png'
+                self.assertIn('output * bg /opt/maxiems/current/' + wallpaper + ' fit #ffffff', sway)
+                self.assertEqual((ROOT / wallpaper).read_bytes(), archive.read(wallpaper))
+                self.assertEqual((1280,800), struct.unpack('>II', archive.read(wallpaper)[16:24]))
                 self.assertNotIn('output DSI-1 transform 90', sway)
                 self.assertIn('calibration_matrix 0 -1 1 1 0 0', sway)
                 keyboard_controller = archive.read(
@@ -173,8 +181,12 @@ class BmsPayloadTest(unittest.TestCase):
                     'remote/usr/local/libexec/maxiems-kiosk-session-start', archive.namelist())
                 managed = json.loads(archive.read('components/managed-components.v1.json'))
                 self.assertTrue(all(component['updateOnly'] for component in managed['components']))
-                self.assertEqual({'ctrlApiRest0', 'ctrlApiWebsocket0'},
+                self.assertEqual({'ctrlApiRest0', 'ctrlApiWebsocket0', 'rrd4j0'},
                                  {component['id'] for component in managed['components']})
+                rrd = next(component for component in managed['components']
+                           if component['id'] == 'rrd4j0')
+                self.assertEqual('Timedata.Rrd4j', rrd['factoryPid'])
+                self.assertEqual({'enabled': False}, rrd['properties'])
                 sudoers = archive.read('remote/etc/sudoers.d/maxiems-deployer').decode()
                 self.assertIn('maxiems-deploy-helper bms-setup real', sudoers)
                 self.assertIn('maxiems-deploy-helper bms-setup demo', sudoers)
@@ -321,6 +333,15 @@ class BmsPayloadTest(unittest.TestCase):
             }))
             with self.assertRaisesRegex(ValueError, 'enable TCP'):
                 payload.bms_ui_profile(ui)
+
+    def test_gesture_input_rejects_non_arm64_binary(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            executable = Path(temporary) / 'gesture'
+            header = bytearray((payload.WORKSPACE / 'scripts/wvkbd-mobintl').read_bytes()[:64])
+            header[18:20] = (62).to_bytes(2, 'little')
+            executable.write_bytes(header)
+            with self.assertRaisesRegex(ValueError, 'AArch64 ELF executable'):
+                payload.validate_arm64_binary(executable, 'gesture')
 
     def test_rejects_wrong_architecture_and_missing_packages(self):
         with tempfile.TemporaryDirectory() as temporary:

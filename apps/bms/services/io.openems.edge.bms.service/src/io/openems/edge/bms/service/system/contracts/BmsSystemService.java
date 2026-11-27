@@ -7,4 +7,6 @@ public interface BmsSystemService {
 
 	/** Requests a non-blocking operating-system reboot. */
 	public void reboot() throws OpenemsException;
+	/** Restarts only the managed kiosk browser, leaving backend and database running. */
+	public void restartKiosk() throws OpenemsException;
 }

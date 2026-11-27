@@ -14,6 +14,7 @@ import io.openems.common.jsonrpc.response.EdgeRpcResponse;
 import io.openems.common.utils.JsonUtils;
 import io.openems.edge.common.jsonapi.JsonApi;
 import io.openems.edge.common.jsonapi.JsonApiBuilder;
+import io.openems.edge.common.jsonapi.JournalRequestTrace;
 import io.openems.edge.common.jsonapi.MultipleJsonApiBinder;
 import io.openems.edge.common.jsonapi.Subrequest;
 import io.openems.edge.controller.api.websocket.ControllerApiWebsocket;
@@ -44,7 +45,9 @@ public class EdgeRpcRequestHandler implements JsonApi {
 		builder.delegate(EdgeRpcRequest.METHOD, endpoint -> {
 
 		}, call -> {
-			return EdgeRpcRequest.from(call.getRequest()).getPayload();
+			var payload = EdgeRpcRequest.from(call.getRequest()).getPayload();
+			JournalRequestTrace.receivedNested("edgeRpc", payload);
+			return payload;
 
 		}, b -> {
 			return this.binder.getJsonApiBuilder();

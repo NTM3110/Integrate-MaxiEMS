@@ -43,7 +43,7 @@ import io.openems.edge.common.component.OpenemsComponent;
 import io.openems.edge.common.event.EdgeEventConstants;
 import io.openems.edge.common.startstop.StartStoppable;
 
-/** BMS-specific serial bridge with one read-only acquisition batch per port. */
+/** One serial worker per port, with exclusive battery-batch and I/O roles. */
 @Designate(ocd = ConfigBmsSerial.class, factory = true)
 @Component(name = "Bridge.BmsModbus.Serial", immediate = true, configurationPolicy = ConfigurationPolicy.REQUIRE)
 @EventTopics({ EdgeEventConstants.TOPIC_CYCLE_BEFORE_PROCESS_IMAGE,
@@ -66,8 +66,9 @@ public class BridgeBmsModbusSerialImpl extends AbstractModbusBridge implements B
 			this::invalidateElementsAfterReadErrors,
 			System::currentTimeMillis,
 			this::acceptCompletedBatch,
-			this::isAcknowledged);
+			this::isAcknowledged, this::resetPublishedBatch);
 	private final AtomicReference<CompletedBatch> pendingBatch = new AtomicReference<>();
+	private final Object publicationLock = new Object();
 	private final AtomicReference<BatchKey> acknowledgedBatch = new AtomicReference<>();
 	private volatile CompletedBatch armedBatch;
 	private volatile CompletedBatch completedBatch;
@@ -164,6 +165,25 @@ public class BridgeBmsModbusSerialImpl extends AbstractModbusBridge implements B
 	}
 
 	@Override
+	public WorkerMode getWorkerMode() {
+		return this.batchWorker.mode();
+	}
+
+	@Override
+	public void removeAuxiliaryProtocol(String sourceId, ModbusProtocol expectedProtocol) {
+		this.batchWorker.removeAuxiliaryProtocol(sourceId, expectedProtocol);
+	}
+
+	private void resetPublishedBatch() {
+		synchronized (this.publicationLock) {
+			this.pendingBatch.set(null);
+			this.acknowledgedBatch.set(null);
+			this.armedBatch = null;
+			this.completedBatch = null;
+		}
+	}
+
+	@Override
 	public void handleEvent(Event event) {
 		if (!this.configuredEnabled || !this.isEnabled()) {
 			return;
@@ -177,8 +197,10 @@ public class BridgeBmsModbusSerialImpl extends AbstractModbusBridge implements B
 	}
 
 	void acceptCompletedBatch(CompletedBatch batch) {
-		if (!this.pendingBatch.compareAndSet(null, batch)) {
-			throw new IllegalStateException("Previous BMS batch is still pending");
+		synchronized (this.publicationLock) {
+			if (!this.pendingBatch.compareAndSet(null, batch)) {
+				throw new IllegalStateException("Previous BMS batch is still pending");
+			}
 		}
 	}
 
@@ -188,19 +210,23 @@ public class BridgeBmsModbusSerialImpl extends AbstractModbusBridge implements B
 
 	void beforeProcessImage() {
 		// Arm only batches already finished before the process-image switch.
-		this.armedBatch = this.pendingBatch.getAndSet(null);
+		synchronized (this.publicationLock) {
+			this.armedBatch = this.getWorkerMode() == WorkerMode.BATTERY ? this.pendingBatch.getAndSet(null) : null;
+		}
 	}
 
 	void afterProcessImage() {
-		if (this.armedBatch != null) {
-			this.completedBatch = this.armedBatch;
-			this.armedBatch = null;
+		synchronized (this.publicationLock) {
+			if (this.armedBatch != null && this.getWorkerMode() == WorkerMode.BATTERY) {
+				this.completedBatch = this.armedBatch;
+				this.armedBatch = null;
+			}
 		}
 	}
 
 	@Override
 	public CompletedBatch getCompletedBatch() {
-		return this.completedBatch;
+		return this.getWorkerMode() == WorkerMode.BATTERY ? this.completedBatch : null;
 	}
 
 	@Override
@@ -219,12 +245,15 @@ public class BridgeBmsModbusSerialImpl extends AbstractModbusBridge implements B
 
 	@Override
 	public boolean acknowledgeProcessed(String generation, long batchId) {
-		var visible = this.completedBatch;
-		if (visible == null || !visible.key().equals(new BatchKey(generation, batchId))) {
-			return false;
+		synchronized (this.publicationLock) {
+			var visible = this.completedBatch;
+			if (this.getWorkerMode() != WorkerMode.BATTERY || visible == null
+					|| !visible.key().equals(new BatchKey(generation, batchId))) {
+				return false;
+			}
+			this.acknowledgedBatch.set(visible.key());
+			return true;
 		}
-		this.acknowledgedBatch.set(visible.key());
-		return true;
 	}
 
 	@Override

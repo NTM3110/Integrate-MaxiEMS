@@ -45,6 +45,20 @@ import io.openems.edge.common.jsonapi.JsonApiBuilder;
 public class StringJsonApiTest {
 
 	@Test
+	public void runtimeHealthIsIndependentFromLifecycleTraceAndRequiresAuthentication() throws Exception {
+		var operations = new Operations();
+		var routes = new JsonApiBuilder();
+		api(Set.of(PlatformRole.BMS_VIEWER), operations).buildJsonApiRoutes(routes);
+		var health = call(routes,"bms.strings.runtimeHealth",indexParams()).getAsJsonObject("result").getAsJsonObject("health");
+		assertTrue(health.get("componentsReady").getAsBoolean());
+		assertEquals(110,health.get("expectedCellCount").getAsInt());
+		assertEquals(0,health.get("availableTaCount").getAsInt());
+		assertEquals("UNAVAILABLE",health.get("tcDataState").getAsString());
+		var denied = new JsonApiBuilder(); api(null, operations).buildJsonApiRoutes(denied);
+		assertErrorContains(call(denied,"bms.strings.runtimeHealth",tokenParams()),"Session is invalid or expired");
+	}
+
+	@Test
 	public void configurationVersionRoundTripsWithoutLosingPrecisionAndUsesTheAuthenticatedActor() throws Exception {
 		var operations = new Operations();
 		operations.version = 9_007_199_254_740_993L;
@@ -455,6 +469,9 @@ public class StringJsonApiTest {
 		@Override public Detail update(Definition request) { this.updates++; this.lastUpdate = request; return detail(); }
 		@Override public List<Definition> list() { return List.of(this.listed); }
 		@Override public Detail getData(int stringIndex) { return detail(); }
+		@Override public RuntimeHealth runtimeHealth(int stringIndex) {
+			return new RuntimeHealth(110,true,java.util.stream.IntStream.rangeClosed(1,110).boxed().toList(),true,0,"UNAVAILABLE",1L,100L);
+		}
 		@Override public Readiness readiness(int stringIndex) {
 			return new Readiness("op", 1, 2, "UPDATE", 1, "modbus0", 1, 2L, 3L, 4L, 5L, 6L, 7L,
 					true, List.of(1), List.of(), List.of(), "SUCCESS", 0, 0, 0);

@@ -37,6 +37,42 @@ public sealed class DeploymentPasswordFileTests
     }
 
     [TestMethod]
+    public void ReleaseDefaultSelectsAdministratorResetAndRejectsMismatchedInputWithoutLeakingValues()
+    {
+        using var directory = new TemporaryDirectory();
+        var file = Path.Combine(directory.Path, DeploymentPasswordFile.FileName);
+        File.WriteAllText(file, "fixture-deploy-27\n");
+        File.SetUnixFileMode(file, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+
+        Assert.AreEqual(OpenEmsManagementPasswordMode.ResetAdministrator,
+            DeploymentPasswordFile.Validate(Options(directory.Path), "fixture-deploy-27"));
+        foreach (var entered in new[] { "", "admin", "previous-private-password" })
+        {
+            var error = Assert.ThrowsExactly<ArgumentException>(() =>
+                DeploymentPasswordFile.Validate(Options(directory.Path), entered));
+            Assert.IsFalse(error.Message.Contains("fixture-deploy-27", StringComparison.Ordinal));
+            Assert.IsFalse(error.Message.Contains("previous-private-password", StringComparison.Ordinal));
+        }
+    }
+
+    [TestMethod]
+    public void ExplicitOperatorFileTakesPrecedenceOverReleaseDefault()
+    {
+        using var directory = new TemporaryDirectory();
+        var defaultFile = Path.Combine(directory.Path, DeploymentPasswordFile.FileName);
+        var operatorFile = Path.Combine(directory.Path, "operator-secret.txt");
+        File.WriteAllText(defaultFile, "fixture-deploy-27\n");
+        File.WriteAllText(operatorFile, "operator-fixture-password\n");
+        File.SetUnixFileMode(defaultFile, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        File.SetUnixFileMode(operatorFile, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+
+        var options = Options(directory.Path, operatorFile);
+        Assert.AreEqual(OpenEmsManagementPasswordMode.ResetAdministrator,
+            DeploymentPasswordFile.Validate(options, "operator-fixture-password"));
+        Assert.ThrowsExactly<ArgumentException>(() => DeploymentPasswordFile.Validate(options, "fixture-deploy-27"));
+    }
+
+    [TestMethod]
     public void ExplicitFileMissingOrPublicOrMultilineOrSymlinkIsRejectedLocally()
     {
         using var directory = new TemporaryDirectory();

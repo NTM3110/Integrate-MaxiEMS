@@ -16,8 +16,11 @@ import org.osgi.service.component.annotations.Deactivate;
 import org.osgi.service.component.annotations.Reference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+
+import com.google.gson.JsonObject;
 import io.openems.edge.bms.service.monitoring.contracts.AlarmPolicyService;
 import io.openems.edge.bms.service.monitoring.model.AlarmPolicy;
+import io.openems.edge.bms.service.persistence.implement.AuditChangeEntries;
 import io.openems.edge.bms.service.persistence.implement.BmsDatabase;
 import io.openems.edge.bms.service.reference.implement.persistence.R3ApprovedTestReferenceReader;
 import io.openems.edge.bms.service.reference.model.ApprovedTestReference;
@@ -113,10 +116,6 @@ public final class AlarmPolicyServiceImpl implements AlarmPolicyService {
 			AlarmPolicy.Thresholds thresholds, String actor) throws SQLException {
 		var columns = COLUMNS.split(",");
 		var assignments = java.util.Arrays.stream(columns).map(column -> "alarm_" + column + "=?").toList();
-		var before = java.util.Arrays.stream(columns).map(column -> "before_alarm_" + column).toList();
-		var after = java.util.Arrays.stream(columns).map(column -> "after_alarm_" + column).toList();
-		var previousValues = java.util.Arrays.stream(columns).map(column -> "p.alarm_" + column).toList();
-		var nextValues = java.util.Arrays.stream(columns).map(column -> "n.alarm_" + column).toList();
 		try (var lock = connection.prepareStatement("""
 				SELECT alarm_policy_epoch FROM bms.battery_string WHERE string_key=? AND config_present FOR UPDATE
 				""")) {
@@ -140,11 +139,11 @@ public final class AlarmPolicyServiceImpl implements AlarmPolicyService {
 				    RETURNING id
 				)
 				INSERT INTO bms.string_change (action_id,string_id,change_kind,observation_state,
-				    expected_alarm_policy_epoch,before_alarm_mode,%s,after_alarm_mode,%s)
-				SELECT a.id,p.id,'ALARM_POLICY','KNOWN',p.alarm_policy_epoch,p.alarm_mode,%s,n.alarm_mode,%s
+				    expected_alarm_policy_epoch,changes)
+				SELECT a.id,p.id,'ALARM_POLICY','KNOWN',p.alarm_policy_epoch,bms.audit_jsonb_diff(%s,%s)
 				FROM previous p CROSS JOIN next n CROSS JOIN audit a
-				""".formatted(String.join(",", assignments), String.join(",", before), String.join(",", after),
-						String.join(",", previousValues), String.join(",", nextValues)))) {
+				""".formatted(String.join(",", assignments), alarmAuditValues("p", columns),
+						alarmAuditValues("n", columns)))) {
 			write.setString(1, key);
 			write.setString(2, mode.name());
 			double[] values = { thresholds.lowCellDeviationFraction(), thresholds.highCellDeviationFraction(),
@@ -157,6 +156,33 @@ public final class AlarmPolicyServiceImpl implements AlarmPolicyService {
 			if (write.executeUpdate() != 1) throw new SecurityException("Administrator permission is required to save alarm policy");
 		}
 		return readR3(connection, key);
+	}
+
+	private static String alarmAuditValues(String alias, String[] columns) {
+		var thresholds = java.util.Arrays.stream(columns)
+				.map(column -> "'alarm." + column + "'," + alias + ".alarm_" + column).toList();
+		return "jsonb_build_object('alarm.mode'," + alias + ".alarm_mode," + String.join(",", thresholds) + ")";
+	}
+
+	@Override
+	public JsonObject listChanges(String key, int limit) throws SQLException {
+		validateKey(key);
+		AuditChangeEntries.validateLimit(limit);
+		if (!this.database.usesR3Schema()) return AuditChangeEntries.empty();
+		try (var connection = this.database.getConnection();
+				var query = connection.prepareStatement("""
+					SELECT a.id,a.recorded_at,a.actor_name_at_action,c.changes
+					FROM bms.battery_string s
+					JOIN bms.string_change c ON c.string_id=s.id
+					JOIN bms.audit_action a ON a.id=c.action_id
+					WHERE s.string_key=? AND s.config_present AND c.change_kind='ALARM_POLICY'
+					    AND c.changes <> '{}'::jsonb
+					ORDER BY a.recorded_at DESC,a.id DESC LIMIT ?
+					""")) {
+			query.setString(1, key);
+			query.setInt(2, limit);
+			return AuditChangeEntries.read(query);
+		}
 	}
 
 	private static AlarmPolicy read(Connection connection, String key) throws SQLException {

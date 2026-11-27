@@ -1,6 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 [[ "$(/usr/bin/id -u)" == 0 ]] || exit 64
+# Only fixed protocol codes are streamed to the operator; package command output
+# remains diagnostic output and is never interpreted as a progress message.
+progress_task=''
+progress() {
+ /usr/bin/printf 'MAXIEMS_PROGRESS_V1|%s|%s\n' "$1" "$2" >&2
+ if [[ "$2" == Running ]]; then progress_task="$1"; else progress_task=''; fi
+}
+progress_exit() {
+ local result=$?
+ if (( result != 0 )) && [[ -n "$progress_task" ]]; then progress "$progress_task" Failed; fi
+}
+trap progress_exit EXIT
 chromium_version() {
  local candidate="$1"
  if /usr/bin/getent passwd admin >/dev/null 2>&1; then
@@ -47,10 +59,13 @@ elif [[ $# != 0 ]]; then
  exit 64
 fi
 chromium_existing=0
+if (( install_chromium )); then progress chromium-check Running; fi
 if (( install_chromium )) && chromium_ready; then
  chromium_existing=1
  if [[ "$chromium_kind" == native ]]; then
   echo 'Chromium is already installed and usable; keeping existing browser'
+  progress chromium-check Passed
+  for task in chromium-apt-update chromium-packages snap-ready chromium-install chromium-verify; do progress "$task" Skipped; done
   exit 0
  fi
 fi
@@ -59,20 +74,26 @@ if (( install_chromium && ! chromium_existing )) && [[ -x /usr/bin/snap ]] &&
  echo 'Chromium Snap is installed but not usable; inspect snapd/session and retry (existing browser was not refreshed)' >&2
  exit 66
 fi
-sway_packages=(sway xwayland dbus-user-session fonts-dejavu-core)
+if (( install_chromium )); then progress chromium-check Passed; fi
+sway_packages=(sway swaybg xwayland dbus-user-session fonts-dejavu-core)
 if (( install_sway )); then
+ progress sway-check Running
  missing=0
  for package in "${sway_packages[@]}"; do
   [[ "$(/usr/bin/dpkg-query -W -f='${Status}' "$package" 2>/dev/null || true)" == 'install ok installed' ]] || missing=1
  done
- if (( missing == 0 )) && [[ -x /usr/bin/sway && -x /usr/bin/Xwayland ]] &&
+ if (( missing == 0 )) && [[ -x /usr/bin/sway && -x /usr/bin/swaybg && -x /usr/bin/Xwayland ]] &&
      /usr/bin/timeout --kill-after=5s 10s /usr/bin/sway --version >/dev/null 2>&1; then
   echo 'Sway prerequisites already installed'
+  progress sway-check Passed
+  for task in offline-cache sway-packages sway-verify; do progress "$task" Skipped; done
   exit 0
  fi
+ progress sway-check Passed
 fi
 prepare_offline_apt() {
 [[ "${offline_ready:-0}" == 0 ]] || return 0
+progress offline-cache Running
 readonly WORK=/var/lib/maxiems/state/offline-packages
 shopt -s nullglob
 packages=("$WORK"/*.deb)
@@ -98,6 +119,7 @@ apt_options=(-o DPkg::Lock::Timeout=120 -o APT::Sandbox::User=root
 }
 # The only APT source is the root-owned local repository. No APT network downloads.
 offline_ready=1
+progress offline-cache Passed
 }
 if (( ! install_chromium )); then
  prepare_offline_apt
@@ -119,53 +141,77 @@ if (( install_chromium )); then
   online_apt_options=(-o DPkg::Lock::Timeout=120 -o Acquire::Retries=1
    -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
   echo 'Installing Chromium prerequisites from target APT repositories; Internet access is required'
+  progress chromium-apt-update Running
   /usr/bin/timeout --kill-after=10s 120s /usr/bin/apt-get "${online_apt_options[@]}" \
    -o APT::Update::Error-Mode=any update || {
     echo 'Cannot update target APT repositories for Chromium; check Internet and repository configuration' >&2; exit 66;
    }
+  progress chromium-apt-update Passed
+  progress chromium-packages Running
   DEBIAN_FRONTEND=noninteractive /usr/bin/timeout --kill-after=10s 300s /usr/bin/apt-get "${online_apt_options[@]}" \
    --yes --no-upgrade --no-install-recommends -o Dpkg::Options::=--force-confold \
    install "${chromium_packages[@]}" || {
     echo 'Cannot install Chromium prerequisites from target APT repositories; check Internet and packages' >&2; exit 66;
    }
+  progress chromium-packages Passed
+ else
+  progress chromium-apt-update Skipped
+  progress chromium-packages Skipped
  fi
  [[ -x /usr/bin/Xwayland ]] || { echo 'Chromium Snap requires XWayland' >&2; exit 66; }
  if (( chromium_existing )); then
   echo 'Chromium Snap is already installed and usable; keeping existing browser'
+  for task in snap-ready chromium-install chromium-verify; do progress "$task" Skipped; done
   exit 0
  fi
  [[ -x /usr/bin/snap ]] || { echo 'snapd did not provide /usr/bin/snap' >&2; exit 66; }
+ progress snap-ready Running
  /usr/bin/systemctl enable --now snapd.socket || { echo 'Cannot start snapd.socket' >&2; exit 66; }
  /usr/bin/timeout --kill-after=10s 120s /usr/bin/snap wait system seed.loaded || {
   echo 'snapd readiness timed out; check snapd and Internet access to the Snap Store' >&2; exit 66;
  }
+ progress snap-ready Passed
+ progress chromium-install Running
  echo 'Installing Chromium stable from the official Snap Store; Internet access is required'
  /usr/bin/timeout --kill-after=10s 600s /usr/bin/snap install chromium --channel=stable || {
   echo 'Chromium Snap installation failed; check Internet access and snapd (no release activated)' >&2; exit 66;
  }
+ progress chromium-install Passed
+ progress chromium-verify Running
  chromium_ready || { echo 'Chromium is not usable after Snap installation' >&2; exit 66; }
+ progress chromium-verify Passed
  exit 0
 fi
 if (( install_sway )); then
+ progress sway-packages Running
  DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get "${apt_options[@]}" --yes --no-upgrade --no-install-recommends \
   -o Dpkg::Options::=--force-confold install "${sway_packages[@]}" || {
    echo 'Cannot install Sway from verified offline packages; rebuild the release with the Sway dependency closure' >&2
    exit 66
   }
- [[ -x /usr/bin/sway && -x /usr/bin/Xwayland ]] &&
+ progress sway-packages Passed
+ progress sway-verify Running
+ [[ -x /usr/bin/sway && -x /usr/bin/swaybg && -x /usr/bin/Xwayland ]] &&
   /usr/bin/timeout --kill-after=5s 10s /usr/bin/sway --version >/dev/null 2>&1 || {
-   echo 'Sway/Xwayland is missing or Sway is not usable after installation' >&2; exit 66;
+   echo 'Sway/swaybg/Xwayland is missing or Sway is not usable after installation' >&2; exit 66;
   }
+ progress sway-verify Passed
  exit 0
 fi
+progress backend-packages Running
 DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get "${apt_options[@]}" --yes --no-upgrade \
  -o Dpkg::Options::=--force-confold install openjdk-21-jre-headless nginx postgresql python3 \
  network-manager jq unzip curl ca-certificates sudo openssh-server iproute2 procps util-linux
+progress backend-packages Passed
+progress backend-verify Running
 for program in /usr/bin/java /usr/sbin/nginx /usr/bin/psql /usr/bin/python3 /usr/bin/nmcli /usr/bin/jq /usr/bin/unzip /usr/bin/curl; do
  [[ -x "$program" ]] || { echo "Missing prerequisite $program" >&2; exit 66; }
 done
 [[ "$(/usr/bin/java -version 2>&1 | /usr/bin/head -n1)" == *'21.'* ]]
 /usr/sbin/nginx -t
+progress backend-verify Passed
+progress backend-services Running
 /usr/bin/systemctl enable --now postgresql.service
 # NetworkManager is required by BMS helpers; do not take over existing interfaces here.
 /usr/bin/systemctl enable --now NetworkManager.service
+progress backend-services Passed

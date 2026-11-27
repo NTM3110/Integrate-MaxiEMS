@@ -121,7 +121,11 @@ internal static class Program
                 KeepFailedReleaseForInspection = options.KeepFailedReleaseForInspection
             };
             var result = await new DeploymentEngine(trust).RunAsync(request,
-                progress => Console.WriteLine(redactor.RedactFreeText($"{progress.Timestamp:O} {progress.Phase}: {progress.Outcome} {progress.OperatorMessage}")),
+                progress =>
+                {
+                    Console.WriteLine(redactor.RedactFreeText($"{progress.Timestamp:O} {progress.Phase}: {progress.Outcome} {progress.OperatorMessage}"));
+                    Console.Out.Flush();
+                },
                 cancellation.Token).ConfigureAwait(false);
             Console.WriteLine($"{result.Record.FinalState}. Reports: {result.JsonReportPath} ; {result.HtmlReportPath}");
             return CliOptions.ExitCode(result.Record.FinalState);

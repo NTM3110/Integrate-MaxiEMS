@@ -101,6 +101,11 @@ public class MonitoringAlarmProcessor implements MonitoringAlarmService {
 				: store.listWithCheckpoint(key, cleared, offset, limit, filter);
     }
 	@Override
+	public ClearHistoryResult clearHistory(io.openems.edge.bms.service.auth.model.AuthenticatedPrincipal actor) throws SQLException {
+		return new io.openems.edge.bms.service.alarms.implement.persistence.AlarmHistoryClearStore(this.database).clear(actor);
+	}
+
+	@Override
 	public AcknowledgeResult acknowledge(long occurrenceId, String actor,
 			Instant acknowledgedAt) throws SQLException {
 		return new MonitoringAlarmStore(this.database).acknowledge(occurrenceId, actor, acknowledgedAt);
@@ -145,6 +150,7 @@ public class MonitoringAlarmProcessor implements MonitoringAlarmService {
 						? MonitoringAlarmStore.ProcessResult.DUPLICATE
 						: store.process(frame, this.policy, Instant.now(), provider.currentDeadbandA(),
 								provider.snapshotFreshnessSeconds());
+				if (result == MonitoringAlarmStore.ProcessResult.WAITING_FOR_SOURCE) continue;
 				if (result != MonitoringAlarmStore.ProcessResult.STRING_NOT_FOUND) {
 					this.lastPolled.put(frame.stringKey(), identity);
 					if (result == MonitoringAlarmStore.ProcessResult.PROCESSED

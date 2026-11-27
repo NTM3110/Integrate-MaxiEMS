@@ -5,6 +5,8 @@ set -euo pipefail
 fifo=/var/lib/maxiems/kbd/kbd-command
 keyboard=/opt/maxiems/current/helpers/wvkbd-mobintl
 keyboard_mode=
+keyboard_pid=
+force_hide_until=0
 [[ -x "$keyboard" ]] || { echo "Keyboard binary is missing: $keyboard" >&2; exit 1; }
 # A second Sway/controller start must not replace the live command pipe.
 exec 9>"${fifo}.lock"
@@ -17,9 +19,19 @@ chgrp openems "$fifo"
 exec 8<>"$fifo"
 
 keyboard_pids() {
-    # Match the exact MAXiEMS executable path and this Sway user's processes.
-    # This also finds keyboards left behind by an older controller process.
-    /usr/bin/pgrep -u "$EUID" -f "^${keyboard}([[:space:]]|$)" || true
+    # Track the launch PID before bash/exec exposes the final executable name.
+    # Immediate force-normal + normal compatibility commands must not spawn twice.
+    local ids running_jobs
+    ids=$(/usr/bin/pgrep -u "$EUID" -f "^${keyboard}([[:space:]]|$)" || true)
+    [[ -z "$ids" ]] || printf '%s\n' "$ids"
+    running_jobs=$'\n'"$(jobs -pr)"$'\n'
+    # A remembered number alone may be reused after the child exits.
+    if [[ -n "$keyboard_pid" && "$running_jobs" == *$'\n'"$keyboard_pid"$'\n'* ]]; then
+        case $'\n'"$ids"$'\n' in
+            *$'\n'"$keyboard_pid"$'\n'*) ;;
+            *) printf '%s\n' "$keyboard_pid" ;;
+        esac
+    fi
 }
 
 stop_keyboard() {
@@ -55,6 +67,7 @@ start_keyboard() {
             "$keyboard" --non-exclusive -l dialer &
             ;;
     esac
+    keyboard_pid=$!
 }
 
 keyboard_accepts_show() {
@@ -81,12 +94,20 @@ while true; do
     if [[ "$action" == hide ]]; then
         while IFS= read -r -t 0.2 next <&8; do
             case "$next" in
-                normal|dialer) action=$next; break ;;
+                normal|dialer|force-normal) action=$next; break ;;
                 hide) ;; # Extend the grace period for another hide.
             esac
         done
     fi
     case "$action" in
+        force-normal)
+            if stop_keyboard; then
+                start_keyboard normal 8>&- 9>&-
+                keyboard_mode=normal
+                # Ignore the obsolete outside-touch hide briefly after explicit recovery.
+                force_hide_until=$((SECONDS + 2))
+            fi
+            ;;
         normal|dialer)
             if [[ "$keyboard_mode" == "$action" ]]; then
                 mapfile -t current_pids < <(keyboard_pids)
@@ -108,6 +129,6 @@ while true; do
                 keyboard_mode=$action
             fi
             ;;
-        hide) stop_keyboard || true ;;
+        hide) if (( SECONDS >= force_hide_until )); then stop_keyboard || true; fi ;;
     esac
 done

@@ -30,11 +30,11 @@ class OptionalSwayTest(unittest.TestCase):
         self.stub('nginx', 'exit 0')
         self.stub('java', 'echo "openjdk version 21.0.1"')
         self.stub('sway', 'exit \"${SWAY_EXIT:-0}\"')
-        for name in ('Xwayland', 'psql', 'nmcli', 'jq', 'unzip', 'curl'):
+        for name in ('swaybg', 'Xwayland', 'psql', 'nmcli', 'jq', 'unzip', 'curl'):
             self.stub(name, 'exit 0')
         script = SCRIPT.read_text().replace('/var/lib/maxiems/state/offline-packages', str(self.cache))
         for name in ('id', 'dpkg-query', 'python3', 'mkdir', 'apt-get', 'systemctl',
-                     'java', 'sway', 'Xwayland', 'psql', 'nmcli', 'jq', 'unzip', 'curl'):
+                     'java', 'sway', 'swaybg', 'Xwayland', 'psql', 'nmcli', 'jq', 'unzip', 'curl'):
             script = script.replace('/usr/bin/' + name, str(self.bin / name))
         script = script.replace('/usr/sbin/nginx', str(self.bin / 'nginx'))
         self.script = self.root / 'ops'
@@ -53,7 +53,7 @@ class OptionalSwayTest(unittest.TestCase):
         result = self.run_ops('--install-sway')
         self.assertEqual(0, result.returncode, result.stderr)
         commands = self.log.read_text()
-        self.assertIn('install sway xwayland dbus-user-session fonts-dejavu-core', commands)
+        self.assertIn('install sway swaybg xwayland dbus-user-session fonts-dejavu-core', commands)
         self.assertIn('Dir::Etc::sourceparts=-', commands)
         self.assertNotIn('systemctl', commands)
         self.assertNotIn('chromium', commands)
@@ -88,6 +88,25 @@ class OptionalSwayTest(unittest.TestCase):
         self.assertEqual(64, self.run_ops('--other').returncode)
         self.assertEqual(64, self.run_ops('--install-sway', 'extra').returncode)
         self.assertFalse(self.log.exists())
+
+    def test_progress_tracks_real_backend_tasks_and_stops_on_failure(self):
+        result = self.run_ops()
+        records = [line for line in result.stderr.splitlines() if line.startswith('MAXIEMS_PROGRESS_V1|')]
+        self.assertEqual([f'MAXIEMS_PROGRESS_V1|{task}|{status}'
+                          for task in ('offline-cache', 'backend-packages', 'backend-verify', 'backend-services')
+                          for status in ('Running', 'Passed')], records)
+        self.env['APT_EXIT'] = '42'
+        failed = self.run_ops()
+        self.assertIn('MAXIEMS_PROGRESS_V1|offline-cache|Failed', failed.stderr)
+        self.assertNotIn('MAXIEMS_PROGRESS_V1|backend-packages|Running', failed.stderr)
+
+    def test_ready_sway_reports_skipped_install_tasks(self):
+        self.env['INSTALLED'] = '1'
+        result = self.run_ops('--install-sway')
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn('MAXIEMS_PROGRESS_V1|sway-check|Passed', result.stderr)
+        self.assertIn('MAXIEMS_PROGRESS_V1|sway-packages|Skipped', result.stderr)
+        self.assertNotIn('MAXIEMS_PROGRESS_V1|sway-packages|Running', result.stderr)
 
 
 if __name__ == '__main__':

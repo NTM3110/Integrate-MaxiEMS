@@ -286,6 +286,7 @@ begin_transaction() {
 	snapshot_path "$transaction" 'kiosk-autostart' '/etc/xdg/autostart/maxiems-kiosk.desktop'
 	snapshot_path "$transaction" 'kiosk-sway-config' '/home/admin/.config/sway/config'
 	snapshot_path "$transaction" 'kiosk-sway-include' '/home/admin/.config/sway/config.d/maxiems-kiosk.conf'
+	snapshot_path "$transaction" 'kiosk-sway-defaults' '/etc/sway/maxiems-base.conf'
 	snapshot_path "$transaction" 'kiosk-getty-dropin' \
 		'/etc/systemd/system/getty@tty1.service.d/90-maxiems-kiosk-autologin.conf'
 	snapshot_path "$transaction" 'kiosk-profile-launcher' '/etc/profile.d/90-maxiems-kiosk-sway.sh'
@@ -525,6 +526,9 @@ stage_release() {
 	/usr/bin/find "$staging" -type f -exec /usr/bin/chmod 0444 -- {} +
 	/usr/bin/chmod 0555 -- "$staging/helpers/maxiems-keyboard-controller" \
 		"$staging/helpers/wvkbd-mobintl"
+	if [[ -f "$staging/helpers/maxiems-keyboard-gesture" ]]; then
+		/usr/bin/chmod 0555 -- "$staging/helpers/maxiems-keyboard-gesture"
+	fi
 	/usr/bin/mv -T -- "$staging" "$destination"
 	/usr/bin/sync -f -- "$MAXIEMS_RELEASES"
 	/usr/bin/touch -- "$transaction/release-created"
@@ -633,6 +637,7 @@ abort_transaction() {
 		restore_path "$transaction" 'kiosk-autostart' '/etc/xdg/autostart/maxiems-kiosk.desktop'
 		restore_path "$transaction" 'kiosk-sway-config' '/home/admin/.config/sway/config'
 		restore_path "$transaction" 'kiosk-sway-include' '/home/admin/.config/sway/config.d/maxiems-kiosk.conf'
+		restore_path "$transaction" 'kiosk-sway-defaults' '/etc/sway/maxiems-base.conf'
 		restore_path "$transaction" 'kiosk-getty-dropin' \
 			'/etc/systemd/system/getty@tty1.service.d/90-maxiems-kiosk-autologin.conf'
 		restore_path "$transaction" 'kiosk-profile-launcher' '/etc/profile.d/90-maxiems-kiosk-sway.sh'
@@ -657,6 +662,7 @@ abort_transaction() {
 	if [[ "$kiosk_managed" == true ]]; then
 		restore_service "$transaction" 'maxiems-kiosk.service'
 		restore_tty1_service "$transaction"
+		reload_managed_sway || echo 'Sway reload failed during rollback; restored settings apply at next session start' >&2
 		kiosk_user_systemctl daemon-reload >/dev/null 2>&1 || true
 		if [[ -f "$transaction/kiosk-was-active" ]]; then
 			kiosk_user_systemctl start maxiems-kiosk.service || true

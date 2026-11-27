@@ -20,6 +20,7 @@ import io.openems.edge.bms.service.history.contracts.Section14HistoryService;
 import io.openems.edge.bms.service.history.implement.persistence.Section14Store;
 import io.openems.edge.bms.service.history.implement.persistence.R3HistoryCheckpointStore;
 import io.openems.edge.bms.service.history.implement.persistence.R3HistoryReader;
+import io.openems.edge.bms.service.history.implement.persistence.R3HistoryAggregateReader;
 import io.openems.edge.bms.service.monitoring.contracts.BmsMonitoringSnapshotProvider;
 import io.openems.edge.bms.service.persistence.implement.BmsDatabase;
 
@@ -70,4 +71,8 @@ public final class Section14HistoryWriter implements Section14HistoryService {
 			? new R3HistoryReader(this.database).list(filter) : new Section14Store(this.database).list(filter);}
 	@Override public Detail get(long id)throws SQLException{return this.database.usesR3Schema()
 			? new R3HistoryReader(this.database).get(id) : new Section14Store(this.database).get(id);}
+	@Override public AggregatePage aggregate(AggregateFilter filter) throws SQLException {
+		if (!this.database.usesR3Schema()) return Section14HistoryService.super.aggregate(filter);
+		return new R3HistoryAggregateReader(this.database).aggregate(filter);
+	}
 }

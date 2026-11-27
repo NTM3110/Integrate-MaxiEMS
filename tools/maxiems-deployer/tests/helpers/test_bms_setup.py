@@ -57,7 +57,7 @@ class SetupTests(unittest.TestCase):
         if query.startswith('SELECT installed_schema_version'):
             return str(self.schema_version) if self.schema_version else ''
         if query.startswith('BEGIN;\nSET LOCAL ROLE maxiems_bms;'):
-            self.schema, self.schema_version = True, 12
+            self.schema, self.schema_version = True, 15
             return ''
         if 'schema_version' in query:
             return '8'
@@ -217,7 +217,7 @@ class SetupTests(unittest.TestCase):
         self.schema_version = 11
         self.statements.clear()
         module.setup('real')
-        self.assertEqual(12, self.schema_version)
+        self.assertEqual(15, self.schema_version)
         self.assertEqual(original.replace('r3Schema=B"false"', 'r3Schema=B"true"'), db.read_text())
         self.assertEqual(credential, (module.STATE / 'database.json').read_bytes())
         self.assertFalse(any(q.startswith('CREATE ROLE') or q.startswith('CREATE DATABASE') for q in self.statements))
@@ -243,7 +243,7 @@ class SetupTests(unittest.TestCase):
         self.assertFalse(any(q.startswith('BEGIN;') for q in self.statements))
 
     def test_future_schema_is_rejected_before_migration(self):
-        self.schema, self.schema_version = True, 13
+        self.schema, self.schema_version = True, 16
         with self.assertRaisesRegex(RuntimeError, 'version is unsupported'):
             module.setup('real')
         self.assertFalse(any(q.startswith('BEGIN;') for q in self.statements))

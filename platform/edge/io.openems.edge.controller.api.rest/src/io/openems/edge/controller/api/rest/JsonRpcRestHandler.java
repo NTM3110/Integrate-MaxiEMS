@@ -18,6 +18,7 @@ import io.openems.common.jsonrpc.base.JsonrpcResponseSuccess;
 import io.openems.common.utils.FunctionUtils;
 import io.openems.edge.common.jsonapi.Call;
 import io.openems.edge.common.jsonapi.EdgeKeys;
+import io.openems.edge.common.jsonapi.JournalRequestTrace;
 import io.openems.edge.common.jsonapi.SingleJsonApiBinder;
 import io.openems.edge.common.user.User;
 import io.openems.edge.controller.api.rest.handler.RootRequestHandler;
@@ -96,6 +97,7 @@ public class JsonRpcRestHandler {
 	 */
 	public CompletableFuture<? extends JsonrpcResponseSuccess> handleRequest(User user, JsonrpcRequest request)
 			throws OpenemsNamedException {
+		JournalRequestTrace.received("rest", request);
 		return this.apiBinder.handleRequest(request, call -> {
 			call.put(EdgeKeys.USER_KEY, user);
 			this.onCall.accept(call);

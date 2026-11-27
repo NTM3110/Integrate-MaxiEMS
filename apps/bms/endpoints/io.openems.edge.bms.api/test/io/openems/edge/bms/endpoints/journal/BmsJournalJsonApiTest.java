@@ -1,7 +1,9 @@
 package io.openems.edge.bms.endpoints.journal;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -44,5 +46,17 @@ public class BmsJournalJsonApiTest {
 		assertEquals(7, json.size());
 		assertEquals(128, json.get("maximumUseMiB").getAsInt());
 		assertEquals(5000, json.get("rateLimitBurst").getAsInt());
+	}
+
+	@Test
+	public void requestTraceSettingRequiresBoolean() {
+		var params = new JsonObject();
+		assertThrows(IllegalArgumentException.class, () -> BmsJournalJsonApi.traceEnabled(params));
+		params.addProperty("enabled", "true");
+		assertThrows(IllegalArgumentException.class, () -> BmsJournalJsonApi.traceEnabled(params));
+		params.addProperty("enabled", true);
+		assertTrue(BmsJournalJsonApi.traceEnabled(params));
+		params.addProperty("enabled", false);
+		assertFalse(BmsJournalJsonApi.traceEnabled(params));
 	}
 }

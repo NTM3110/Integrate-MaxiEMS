@@ -62,7 +62,11 @@ public sealed record RemoteArgument(string Value);
 public sealed record RemoteCommandRequest(
     RemoteProgram Program,
     ImmutableArray<RemoteArgument> Arguments,
-    TimeSpan Timeout);
+    TimeSpan Timeout)
+{
+    // Opt-in for fixed helper protocol records only. Never forwards raw command output.
+    public Action<string>? ProgressLineReceived { get; init; }
+}
 
 public sealed record RemoteCommandResult(
     int ExitCode,

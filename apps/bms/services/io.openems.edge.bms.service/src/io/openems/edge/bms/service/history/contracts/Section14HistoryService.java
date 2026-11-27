@@ -4,11 +4,37 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Objects;
 import io.openems.edge.bms.service.history.model.Section14Selection.Reason;
 import io.openems.edge.bms.service.measurement.model.CanonicalMeasurement;
 
 /** Read-only, typed history; live graphs continue to read the atomic RAM frame. */
 public interface Section14HistoryService {
+	List<String> AGGREGATE_FIELDS = List.of("batteryVoltageV", "midpointVoltageV", "batteryCurrentA",
+			"batteryPowerW", "floatCurrentA", "minCellVoltageV", "maxCellVoltageV", "averageCellVoltageV",
+			"maxCellResistanceUohm", "averageCellResistanceUohm", "ambientTemperatureC", "maxCellTemperatureC",
+			"averageCellTemperatureC", "batterySocPct", "remainingDischargeHours", "batterySohAveragePct", "minimumCellSohPct");
+	enum Period { MONTH, YEAR }
+	enum Aggregation { AVERAGE, MAX }
+	record AggregateFilter(Filter filter, Period period, Aggregation aggregation) {
+		public AggregateFilter {
+			Objects.requireNonNull(filter);
+			Objects.requireNonNull(period);
+			Objects.requireNonNull(aggregation);
+		}
+	}
+	record AggregateRow(Instant periodStart, String periodLabel, String stringKey,
+			Map<String, Double> values, Map<String, Long> counts) {
+		public AggregateRow {
+			values = Collections.unmodifiableMap(new LinkedHashMap<>(values));
+			counts = Map.copyOf(counts);
+		}
+	}
+	record AggregatePage(List<AggregateRow> rows, String nextCursor) {
+		public AggregatePage { rows = List.copyOf(rows); }
+	}
 	record Filter(String stringKey, Instant from, Instant to, String reason, String quality, Long eventId, int limit, String cursor) {
 		public Filter {
 			if(limit<1||limit>500)throw new IllegalArgumentException("History limit must be 1..500");
@@ -39,4 +65,7 @@ public interface Section14HistoryService {
 	}
 	Page list(Filter filter) throws SQLException;
 	Detail get(long id) throws SQLException;
+	default AggregatePage aggregate(AggregateFilter filter) throws SQLException {
+		throw new IllegalStateException("Aggregate history requires the R3 database");
+	}
 }

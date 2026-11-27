@@ -89,6 +89,14 @@ public class StringJsonApi implements JsonApi {
 			this.strings.delete(requiredInt(params, "stringIndex"), principal.id());
 			return new GenericJsonrpcResponseSuccess(call.getRequest().getId());
 		});
+		builder.handleRequest("bms.strings.runtimeHealth", call -> {
+			var params = call.getRequest().getParams();
+			this.authorize(params, PlatformRole.BMS_VIEWER);
+			var health = this.strings.runtimeHealth(requiredInt(params, "stringIndex"));
+			var response = new JsonObject();
+			response.add("health", new com.google.gson.GsonBuilder().serializeNulls().create().toJsonTree(health));
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), response);
+		});
 		builder.handleRequest(READINESS, call -> {
 			this.authorize(call.getRequest().getParams(), PlatformRole.BMS_VIEWER);
 			var trace = this.strings.readiness(requiredInt(call.getRequest().getParams(), "stringIndex"));

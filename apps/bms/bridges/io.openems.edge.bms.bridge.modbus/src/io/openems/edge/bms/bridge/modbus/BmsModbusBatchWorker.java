@@ -19,7 +19,9 @@ import org.slf4j.LoggerFactory;
 
 import io.openems.edge.bms.bridge.modbus.api.BmsModbusBatchBridge.CompletedBatch;
 import io.openems.edge.bms.bridge.modbus.api.BmsModbusBatchBridge.Outcome;
+import io.openems.edge.bms.bridge.modbus.api.BmsModbusBatchBridge.WorkerMode;
 import io.openems.edge.bms.bridge.modbus.api.BatchLogMode;
+import io.openems.edge.bms.bridge.modbus.api.BmsModbusAuxiliaryComponent;
 import io.openems.edge.bridge.modbus.api.ModbusProtocol;
 import io.openems.edge.bridge.modbus.api.element.ModbusElement;
 import io.openems.edge.bridge.modbus.api.task.ReadTask;
@@ -27,20 +29,46 @@ import io.openems.edge.bridge.modbus.api.task.Task;
 import io.openems.edge.bridge.modbus.api.task.Task.ExecuteState;
 import io.openems.edge.bridge.modbus.api.task.WriteTask;
 
-/** One serial-port worker: registered components are read in stable ID order. */
+/** One serial-port worker: battery batches or exclusive I/O-role protocols. */
 final class BmsModbusBatchWorker {
 	private static final Logger LOG = LoggerFactory.getLogger(BmsModbusBatchWorker.class);
 
 	private record Registration(ModbusProtocol protocol, List<Task> tasks) {
 	}
 
+	/** I/O-role task cursor and communication state, isolated from battery batches. */
+	private static final class AuxiliaryRegistration {
+		private final ModbusProtocol protocol;
+		private final List<Task> tasks;
+		private int cursor;
+		private int failures;
+
+		private AuxiliaryRegistration(ModbusProtocol protocol, List<Task> tasks) {
+			this.protocol = protocol;
+			this.tasks = tasks;
+		}
+	}
+
+	private static final int AUXILIARY_TASKS_PER_SLICE = 3;
+	private static final long AUXILIARY_INTERVAL_MS = 1000;
+
 	private static final class RetryState {
 		private int failures;
 		private long nextEligibleCycle = 1;
 	}
 
+	private final Object executionGate = new Object();
+	private final Object wakeSignal = new Object();
+	private final Runnable routingChanged;
+	private volatile WorkerMode mode = WorkerMode.BATTERY;
+	private volatile long trafficEpoch;
+	private long completedTrafficEpoch;
 	private final Map<String, Registration> registrations = new TreeMap<>();
+	private final TreeMap<String, AuxiliaryRegistration> auxiliaryRegistrations = new TreeMap<>();
 	private final Map<String, RetryState> retryStates = new TreeMap<>();
+	private String lastAuxiliarySource;
+	private long nextAuxiliaryAt = Long.MIN_VALUE;
+	private long lastAuxiliaryAt = Long.MIN_VALUE;
 	private String generation = UUID.randomUUID().toString();
 	private final Function<Task, ExecuteState> execute;
 	private final Consumer<ModbusElement[]> invalidate;
@@ -81,35 +109,121 @@ final class BmsModbusBatchWorker {
 	BmsModbusBatchWorker(Function<Task, ExecuteState> execute, Consumer<ModbusElement[]> invalidate,
 			IntSupplier invalidateAfterErrors, LongSupplier clock, Consumer<CompletedBatch> completed,
 			Predicate<CompletedBatch> acknowledged) {
+		this(execute, invalidate, invalidateAfterErrors, clock, completed, acknowledged, () -> {});
+	}
+
+	BmsModbusBatchWorker(Function<Task, ExecuteState> execute, Consumer<ModbusElement[]> invalidate,
+			IntSupplier invalidateAfterErrors, LongSupplier clock, Consumer<CompletedBatch> completed,
+			Predicate<CompletedBatch> acknowledged, Runnable routingChanged) {
 		this.execute = execute;
 		this.invalidate = invalidate;
 		this.invalidateAfterErrors = invalidateAfterErrors;
 		this.clock = clock;
 		this.completed = completed;
 		this.acknowledged = acknowledged;
+		this.routingChanged = routingChanged;
 	}
 
-	synchronized void addProtocol(String sourceId, ModbusProtocol protocol) {
+	void addProtocol(String sourceId, ModbusProtocol protocol) {
 		var tasks = List.copyOf(protocol.getTaskManager().getTasks());
-		if (tasks.stream().anyMatch(task -> !(task instanceof ReadTask) || task instanceof WriteTask)) {
+		boolean auxiliary = tasks.stream().anyMatch(task -> task.getParent() instanceof BmsModbusAuxiliaryComponent);
+		if (auxiliary) {
+			var parent = tasks.getFirst().getParent();
+			if (!(parent instanceof BmsModbusAuxiliaryComponent)
+					|| tasks.stream().anyMatch(task -> task.getParent() != parent
+							|| !(task instanceof ReadTask || task instanceof WriteTask))) {
+				throw new IllegalArgumentException("I/O protocol tasks must belong to one auxiliary component");
+			}
+		} else if (tasks.stream().anyMatch(task -> !(task instanceof ReadTask) || task instanceof WriteTask)) {
 			throw new IllegalArgumentException("BMS batch bridge accepts read-only protocols: " + sourceId);
 		}
-		this.firstFullBatchSaved = false;
-		this.registrations.put(sourceId, new Registration(protocol, tasks));
-		this.retryStates.remove(sourceId);
+		// A registration acknowledgement cannot race an old-role transaction.
+		synchronized (this.executionGate) {
+			synchronized (this) {
+				if (auxiliary) {
+					if (!this.registrations.isEmpty()) {
+						throw new IllegalStateException("Serial bridge is in BATTERY mode; detach battery protocols before assigning I/O");
+					}
+					if (this.mode != WorkerMode.IO) {
+						this.mode = WorkerMode.IO;
+						this.changeRouting();
+					}
+					this.auxiliaryRegistrations.put(sourceId, new AuxiliaryRegistration(protocol, tasks));
+					this.nextAuxiliaryAt = Long.MIN_VALUE;
+				} else {
+					if (!this.auxiliaryRegistrations.isEmpty()) {
+						throw new IllegalStateException("Serial bridge is in IO mode; detach I/O protocols before assigning a battery");
+					}
+					this.firstFullBatchSaved = false;
+					this.registrations.put(sourceId, new Registration(protocol, tasks));
+					this.retryStates.remove(sourceId);
+				}
+			}
+		}
+		this.wake();
 	}
 
-	synchronized void removeProtocol(String sourceId) {
-		this.firstFullBatchSaved = false;
-		var registration = this.registrations.remove(sourceId);
-		this.retryStates.remove(sourceId);
-		if (registration != null) {
-			registration.tasks.forEach(task -> this.invalidate.accept(task.getElements()));
+	void removeProtocol(String sourceId) {
+		this.removeProtocol(sourceId, null);
+	}
+
+	void removeAuxiliaryProtocol(String sourceId, ModbusProtocol expectedProtocol) {
+		java.util.Objects.requireNonNull(expectedProtocol);
+		this.removeProtocol(sourceId, expectedProtocol);
+	}
+
+	private void removeProtocol(String sourceId, ModbusProtocol expectedProtocol) {
+		List<Task> retired = List.of();
+		synchronized (this.executionGate) {
+			synchronized (this) {
+				if (expectedProtocol != null) {
+					var current = this.auxiliaryRegistrations.get(sourceId);
+					if (current == null || current.protocol != expectedProtocol) return;
+				}
+				var auxiliary = this.auxiliaryRegistrations.remove(sourceId);
+				var battery = this.registrations.remove(sourceId);
+				if (auxiliary != null) {
+					retired = auxiliary.tasks;
+					if (this.auxiliaryRegistrations.isEmpty()) {
+						this.mode = WorkerMode.BATTERY;
+						this.changeRouting();
+					}
+				}
+				if (battery != null) {
+					retired = battery.tasks;
+					this.firstFullBatchSaved = false;
+					this.retryStates.remove(sourceId);
+					if (this.registrations.isEmpty()) {
+						this.changeRouting();
+					}
+				}
+			}
 		}
+		for (var task : retired) {
+			this.invalidate.accept(task.getElements());
+		}
+		this.wake();
+	}
+
+	private void changeRouting() {
+		this.trafficEpoch++;
+		this.waitingForAck = false;
+		this.routingChanged.run();
+	}
+
+	WorkerMode mode() {
+		return this.mode;
+	}
+
+	private boolean isBatteryEpoch(long epoch) {
+		return this.mode == WorkerMode.BATTERY && this.trafficEpoch == epoch;
 	}
 
 	synchronized void retry(String sourceId) {
 		this.retryStates.remove(sourceId);
+		if (this.auxiliaryRegistrations.containsKey(sourceId)) {
+			this.nextAuxiliaryAt = Long.MIN_VALUE;
+		}
 	}
 
 	private synchronized Map<String, Registration> snapshot() {
@@ -121,8 +235,17 @@ final class BmsModbusBatchWorker {
 	}
 
 	CompletedBatch executeBatch() {
+		if (this.mode == WorkerMode.IO) {
+			this.executeAuxiliarySlice();
+			return null;
+		}
 		var startedAt = this.clock.getAsLong();
-		var snapshot = this.snapshot();
+		Map<String, Registration> snapshot;
+		long epoch;
+		synchronized (this) {
+			snapshot = this.snapshot();
+			epoch = this.trafficEpoch;
+		}
 		if (snapshot.isEmpty()) {
 			return null;
 		}
@@ -153,7 +276,12 @@ final class BmsModbusBatchWorker {
 				ExecuteState result;
 				var taskStartedAt = System.nanoTime();
 				try {
-					result = this.execute.apply(task);
+					synchronized (this.executionGate) {
+						if (!this.isBatteryEpoch(epoch) || this.cancellationRequested) {
+							return null;
+						}
+						result = this.execute.apply(task);
+					}
 				} catch (Exception e) {
 					result = new ExecuteState.Error(e);
 				}
@@ -168,10 +296,10 @@ final class BmsModbusBatchWorker {
 					long remainingNanos = TimeUnit.MILLISECONDS.toNanos(minimumSlotMs)
 							- (System.nanoTime() - taskStartedAt);
 					if (!this.cancellationRequested && remainingNanos > 0) {
-						TimeUnit.NANOSECONDS.sleep(remainingNanos);
+						this.restForBattery(remainingNanos, epoch);
 					}
 					if (!this.cancellationRequested && extraRestMs > 0) {
-						TimeUnit.MILLISECONDS.sleep(extraRestMs);
+						this.restForBattery(TimeUnit.MILLISECONDS.toNanos(extraRestMs), epoch);
 					}
 				} catch (InterruptedException e) {
 					Thread.currentThread().interrupt();
@@ -211,8 +339,95 @@ final class BmsModbusBatchWorker {
 				failedIds.size(), outcomes.values().stream().filter(outcome -> outcome == Outcome.SKIPPED).count(),
 				failedIds);
 		var batch = new CompletedBatch(this.generation, cycle, startedAt, completedAt, outcomes);
-		this.saveFullBatch(snapshot, batch);
-		return batch;
+		synchronized (this.executionGate) {
+			if (!this.isBatteryEpoch(epoch) || this.cancellationRequested) {
+				return null;
+			}
+			this.saveFullBatch(snapshot, batch);
+			this.completedTrafficEpoch = epoch;
+			return batch;
+		}
+	}
+
+	/** Runs only on this bridge's worker, independently of battery batch markers. */
+	void executeAuxiliarySlice() {
+		String sourceId;
+		AuxiliaryRegistration registration;
+		synchronized (this) {
+			var now = this.clock.getAsLong();
+			if (this.cancellationRequested || this.mode != WorkerMode.IO || this.auxiliaryRegistrations.isEmpty()
+					|| (now >= this.lastAuxiliaryAt && now < this.nextAuxiliaryAt)) {
+				return;
+			}
+			var entry = this.lastAuxiliarySource == null ? this.auxiliaryRegistrations.firstEntry()
+					: this.auxiliaryRegistrations.higherEntry(this.lastAuxiliarySource);
+			if (entry == null) {
+				entry = this.auxiliaryRegistrations.firstEntry();
+			}
+			sourceId = entry.getKey();
+			registration = entry.getValue();
+			this.lastAuxiliarySource = sourceId;
+			this.lastAuxiliaryAt = now;
+			this.nextAuxiliaryAt = now + AUXILIARY_INTERVAL_MS;
+		}
+		synchronized (this.executionGate) {
+			boolean failed = false;
+			boolean executed = false;
+			for (int n = 0; n < Math.min(AUXILIARY_TASKS_PER_SLICE, registration.tasks.size()); n++) {
+				synchronized (this) {
+					if (this.cancellationRequested || this.mode != WorkerMode.IO
+							|| this.auxiliaryRegistrations.get(sourceId) != registration) {
+						return;
+					}
+				}
+				var task = registration.tasks.get(registration.cursor);
+				registration.cursor = (registration.cursor + 1) % registration.tasks.size();
+				ExecuteState result;
+				try {
+					result = this.execute.apply(task);
+				} catch (Exception e) {
+					result = new ExecuteState.Error(e);
+				}
+				if (result instanceof ExecuteState.Error) {
+					failed = true;
+					executed = true;
+					LOG.warn("BMS auxiliary Modbus task failed: bridge={} source={} address={} error={}",
+							this.bridgeId, sourceId, task.getStartAddress(), errorSummary(result));
+				} else if (result instanceof ExecuteState.Ok) {
+					executed = true;
+				}
+			}
+			try {
+				if (executed) {
+					registration.tasks.getFirst().getParent()._setModbusCommunicationFailed(failed);
+					registration.failures = failed ? Math.min(Integer.MAX_VALUE - 1, registration.failures) + 1 : 0;
+				}
+				if (failed && registration.failures >= this.invalidateAfterErrors.getAsInt()) {
+					registration.tasks.forEach(task -> this.invalidate.accept(task.getElements()));
+				}
+			} catch (RuntimeException e) {
+				// A failed auxiliary callback must not stop TA/TC acquisition.
+				LOG.warn("Unable to update auxiliary Modbus component state: bridge={} source={}",
+						this.bridgeId, sourceId, e);
+			}
+		}
+	}
+
+	private void restForBattery(long nanos, long epoch) throws InterruptedException {
+		var deadline = System.nanoTime() + nanos;
+		synchronized (this.wakeSignal) {
+			while (!this.cancellationRequested && this.isBatteryEpoch(epoch)) {
+				var remaining = deadline - System.nanoTime();
+				if (remaining <= 0) return;
+				TimeUnit.NANOSECONDS.timedWait(this.wakeSignal, remaining);
+			}
+		}
+	}
+
+	private void wake() {
+		synchronized (this.wakeSignal) {
+			this.wakeSignal.notifyAll();
+		}
 	}
 
 	static String errorSummary(ExecuteState result) {
@@ -262,6 +477,7 @@ final class BmsModbusBatchWorker {
 		this.cycleId = 0;
 		this.retryStates.clear();
 		this.firstFullBatchSaved = false;
+		this.nextAuxiliaryAt = Long.MIN_VALUE;
 		this.thread = new Thread(this::run, "bms-modbus-batch-" + id);
 		this.thread.start();
 	}
@@ -306,10 +522,14 @@ final class BmsModbusBatchWorker {
 					if (!this.pause(250)) return;
 					continue;
 				}
-				this.completed.accept(batch);
+				var epoch = this.completedTrafficEpoch;
+				synchronized (this.executionGate) {
+					if (!this.isBatteryEpoch(epoch)) continue;
+					this.completed.accept(batch);
+				}
 				// No request from the next batch may overwrite a channel until the
 				// calculator has consumed this batch, even if Core.Cycle is delayed.
-				while (this.running && !this.acknowledged.test(batch)) {
+				while (this.running && this.isBatteryEpoch(epoch) && !this.acknowledged.test(batch)) {
 					this.waitingForAck = !this.acknowledged.test(batch);
 					if (!this.pause(100)) return;
 				}
@@ -325,7 +545,9 @@ final class BmsModbusBatchWorker {
 
 	private boolean pause(long millis) {
 		try {
-			Thread.sleep(millis);
+			synchronized (this.wakeSignal) {
+				this.wakeSignal.wait(millis);
+			}
 			return this.running;
 		} catch (InterruptedException e) {
 			Thread.currentThread().interrupt();

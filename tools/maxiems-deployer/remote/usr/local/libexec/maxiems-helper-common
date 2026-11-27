@@ -67,3 +67,85 @@ require_release_exists() {
 	[[ -d "$path" && ! -L "$path" ]] || die 'release does not exist'
 	require_root_owned "$path"
 }
+
+
+# Keep stock keybindings/includes without evaluating its missing distro image.
+configure_managed_sway_defaults() {
+    local main="$1" stock="$2" managed="$3" group="$4" rendered main_rendered path
+    [[ -d "${managed%/*}" && ! -L "${managed%/*}" ]] || die 'unsafe Sway defaults directory'
+    require_root_owned "${managed%/*}"
+    for path in "$stock" "$main" "$managed"; do
+        [[ ! -L "$path" && ( ! -e "$path" || -f "$path" ) ]] || die 'unsafe Sway configuration file'
+    done
+    if [[ -e "$stock" ]]; then require_root_owned "$stock"; fi
+    if [[ -e "$managed" ]]; then
+        require_root_owned "$managed"
+        /usr/bin/grep -Fqx '# Managed by MAXiEMS: stock Sway defaults without the packaged background.' "$managed" \
+            || die 'unknown managed Sway defaults file'
+    fi
+    rendered=$(/usr/bin/mktemp "${managed}.tmp.XXXXXXXX")
+    main_rendered=$(/usr/bin/mktemp "${main}.tmp.XXXXXXXX")
+    if ! /usr/bin/python3 - "$stock" "$main" "$managed" "$rendered" "$main_rendered" <<'PY'
+import pathlib
+import re
+import sys
+
+stock, main, managed, rendered, main_rendered = map(pathlib.Path, sys.argv[1:])
+# Keep the copy beside the original so relative include paths retain their base.
+stock_background = re.compile(
+    r'''^\s*output\s+(?:\*|"\*"|'\*')\s+(?:bg|background)\s+(["']?)/usr/share/backgrounds/sway/Sway_Wallpaper_Blue_\d+x\d+\.png\1\s+(?:fill|fit|stretch|center|tile)(?:\s+.*)?$''')
+content = stock.read_bytes().decode() if stock.exists() else ''
+lines = content.splitlines(keepends=True)
+defaults = '# Managed by MAXiEMS: stock Sway defaults without the packaged background.\n'
+defaults += ''.join(line for line in lines if not stock_background.fullmatch(line.rstrip('\r\n')))
+rendered.write_bytes(defaults.encode())
+if main.exists():
+    original = main.read_bytes().decode()
+    include = re.compile(r'''^([ \t]*include[ \t]+)(["']?)''' + re.escape(str(stock)) + r'''\2([ \t]*(?:#[^\r\n]*)?)(?=\r?$)''', re.MULTILINE)
+    replacement = include.sub(lambda match: match[1] + str(managed) + match[3], original)
+    # The older panel setup wrote this exact background into the user's main file.
+    legacy_image = pathlib.Path('/home/admin/logoAT_2.png')
+    if not legacy_image.is_file():
+        legacy_background = re.compile(
+            r'''[ \t]*output[ \t]+(?:\*|"\*"|'\*')[ \t]+(?:bg|background)[ \t]+(["']?)'''
+            + re.escape(str(legacy_image)) + r'''\1[ \t]+fill[ \t]*(?:#[^\r\n]*)?''')
+        replacement = ''.join(line for line in replacement.splitlines(keepends=True)
+                              if not legacy_background.fullmatch(line.rstrip('\r\n')))
+else:
+    replacement = 'include ' + str(managed) + '\n'
+main_rendered.write_bytes(replacement.encode())
+PY
+    then
+        /usr/bin/rm -f -- "$rendered" "$main_rendered"
+        die 'could not prepare managed Sway defaults'
+    fi
+    if ! /usr/bin/cmp -s -- "$rendered" "$managed"; then
+        /usr/bin/install --owner=root --group=root --mode=0644 "$rendered" "$managed"
+    fi
+    if ! /usr/bin/cmp -s -- "$main_rendered" "$main"; then
+        /usr/bin/install --owner=admin --group="$group" --mode=0644 "$main_rendered" "$main"
+    fi
+    /usr/bin/rm -f -- "$rendered" "$main_rendered"
+}
+
+# Apply managed output settings without restarting Sway or the browser. Only
+# live Sway IPC sockets owned by the fixed kiosk user are eligible; stale or
+# symbolic sockets are ignored. This also applies restored settings on rollback.
+reload_managed_sway() {
+    [[ -x /usr/bin/swaymsg ]] || return 0
+    local user_id socket pid
+    user_id=$(/usr/bin/id -u admin) || return 0
+    for socket in /run/user/"$user_id"/sway-ipc."$user_id".*.sock; do
+        [[ -S "$socket" && ! -L "$socket" && \
+            "$(/usr/bin/stat -c '%u' -- "$socket")" == "$user_id" ]] || continue
+        pid=${socket##*/sway-ipc."$user_id".}
+        pid=${pid%.sock}
+        [[ "$pid" =~ ^[0-9]+$ ]] || continue
+        [[ "$(/usr/bin/ps -p "$pid" -o comm= 2>/dev/null)" == sway ]] || continue
+        /usr/sbin/runuser -u admin -- /usr/bin/timeout --kill-after=2s 5s \
+            /usr/bin/swaymsg --socket "$socket" reload >/dev/null || {
+            echo 'Could not reload the managed Sway session' >&2
+            return 66
+        }
+    done
+}

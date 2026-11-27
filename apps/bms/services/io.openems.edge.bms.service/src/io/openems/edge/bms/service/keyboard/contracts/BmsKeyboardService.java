@@ -8,7 +8,7 @@ public interface BmsKeyboardService {
 	void command(Action action) throws OpenemsException;
 
 	enum Action {
-		NORMAL("normal"), DIALER("dialer"), HIDE("hide");
+		NORMAL("normal"), FORCE_NORMAL("force-normal"), DIALER("dialer"), HIDE("hide");
 
 		private final String wireName;
 
@@ -22,7 +22,7 @@ public interface BmsKeyboardService {
 
 		public static Action parse(String value) {
 			for (var action : values()) if (action.wireName.equals(value)) return action;
-			throw new IllegalArgumentException("Keyboard action must be normal, dialer, or hide");
+			throw new IllegalArgumentException("Keyboard action must be normal, force-normal, dialer, or hide");
 		}
 	}
 }

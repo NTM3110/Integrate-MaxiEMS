@@ -22,7 +22,7 @@ PROFILE_MARKER = 'deployment-profile'
 LEGACY_BRIDGE_FACTORY = 'Bridge.Modbus.Serial'
 BMS_BRIDGE_FACTORY = 'Bridge.BmsModbus.Serial'
 SCHEMA = Path('/opt/maxiems/current/database/bms-schema')
-R3_VERSION = 12
+R3_VERSION = 15
 
 
 def sql(statement, database='postgres'):

@@ -30,6 +30,15 @@ public class AlarmPolicyJsonApiTest {
         var result=invoke(api(PlatformRole.PLATFORM_ADMIN),AlarmPolicyJsonApi.SAVE,p).getAsJsonObject("result");assertEquals(1,result.get("version").getAsLong());
         p.addProperty("expectedVersion",3);assertTrue(invoke(api(PlatformRole.PLATFORM_ADMIN),AlarmPolicyJsonApi.SAVE,p).getAsJsonObject("error").get("message").getAsString().contains("VERSION_CONFLICT"));
     }
+    @Test public void changeHistoryRequiresReadRoleAndSupportsLimit() throws Exception {
+        var params = new JsonObject(); params.addProperty("token", "valid");
+        assertTrue(invoke(api(null), AlarmPolicyJsonApi.LIST_CHANGES, params)
+                .getAsJsonObject("error").get("message").getAsString().contains("session"));
+        params.addProperty("stringKey", "str1"); params.addProperty("limit", 7);
+        var report = invoke(api(PlatformRole.BMS_VIEWER), AlarmPolicyJsonApi.LIST_CHANGES, params).getAsJsonObject("result");
+        assertEquals("str1", report.get("stringKey").getAsString());
+        assertEquals(7, report.get("limit").getAsInt());
+    }
     private static AlarmPolicyJsonApi api(PlatformRole role)throws Exception {
         var api=new AlarmPolicyJsonApi();
         var auth=(PlatformAuthenticationService)Proxy.newProxyInstance(PlatformAuthenticationService.class.getClassLoader(),new Class<?>[]{PlatformAuthenticationService.class},(proxy,method,args)-> {
@@ -38,6 +47,10 @@ public class AlarmPolicyJsonApiTest {
         });
         var field=AlarmPolicyJsonApi.class.getDeclaredField("authentication");field.setAccessible(true);field.set(api,auth);
         var service=new AlarmPolicyService(){
+            public JsonObject listChanges(String key, int limit) {
+                var result = new JsonObject(); result.addProperty("stringKey", key); result.addProperty("limit", limit);
+                return result;
+            }
             public AlarmPolicy cached(String key){return AlarmPolicy.defaults(key);}
             public AlarmPolicy get(String key){return AlarmPolicy.defaults(key);}
             public AlarmPolicy save(String key,long version,AlarmPolicy.Mode mode,AlarmPolicy.Thresholds values,String actor){if(version!=0)throw new IllegalArgumentException("ALARM_POLICY_VERSION_CONFLICT");return new AlarmPolicy(key,1,mode,values,java.time.Instant.EPOCH,actor);}

@@ -187,6 +187,22 @@ class OptionalChromiumTest(unittest.TestCase):
         self.assertNotIn('offline.list', self.commands())
         self.assertEqual(64, self.run_ops('--install-chromium', 'arbitrary').returncode)
 
+    def test_progress_tracks_online_apt_seed_install_and_verification(self):
+        result = self.run_ops('--install-chromium')
+        self.assertEqual(0, result.returncode, result.stderr)
+        for task in ('chromium-check', 'chromium-apt-update', 'chromium-packages',
+                     'snap-ready', 'chromium-install', 'chromium-verify'):
+            self.assertIn(f'MAXIEMS_PROGRESS_V1|{task}|Running', result.stderr)
+            self.assertIn(f'MAXIEMS_PROGRESS_V1|{task}|Passed', result.stderr)
+        self.assertNotIn('MAXIEMS_PROGRESS_V1|offline-cache|', result.stderr)
+
+    def test_progress_reports_seed_failure_without_install_passed(self):
+        self.env['SEED_EXIT'] = '42'
+        result = self.run_ops('--install-chromium')
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn('MAXIEMS_PROGRESS_V1|snap-ready|Failed', result.stderr)
+        self.assertNotIn('MAXIEMS_PROGRESS_V1|chromium-install|Passed', result.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()

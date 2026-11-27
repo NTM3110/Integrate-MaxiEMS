@@ -20,6 +20,7 @@ import io.openems.edge.common.jsonapi.ComponentJsonApi;
 import io.openems.edge.common.jsonapi.JsonApi;
 import io.openems.edge.common.jsonapi.JsonApiBuilder;
 import io.openems.edge.common.jsonapi.JsonApiEndpoint;
+import io.openems.edge.common.jsonapi.JournalRequestTrace;
 import io.openems.edge.common.jsonapi.Subrequest;
 import io.openems.edge.common.jsonapi.Tag;
 
@@ -131,11 +132,13 @@ public class ComponentRequestHandler implements JsonApi {
 					}).toList();
 		}, call -> {
 			final var request = ComponentJsonApiRequest.from(call.getRequest());
+			final var payload = request.getPayload();
+			JournalRequestTrace.receivedNested("component", payload);
 			final var component = this.jsonApis.get(request.getComponentId());
 			if (component == null) {
 				throw new RuntimeException("Component with id '" + request.getComponentId() + "' was not found");
 			}
-			var mapped = call.mapRequest(request.getPayload());
+			var mapped = call.mapRequest(payload);
 			component.apiBuilder().handle(mapped);
 
 			call.setResponse(mapped.getResponse());

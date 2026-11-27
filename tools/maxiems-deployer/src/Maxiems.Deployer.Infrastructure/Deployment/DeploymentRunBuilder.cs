@@ -10,8 +10,12 @@ internal sealed class DeploymentRunBuilder(
     ReleaseId releaseId,
     SecretRedactor redactor,
     Action<DeploymentExecutionEvent>? progress,
-    TimeProvider? timeProvider = null)
+    TimeProvider? timeProvider = null,
+    TimeSpan? heartbeatInterval = null)
 {
+    private readonly object progressGate = new();
+    private readonly TimeSpan heartbeatInterval = heartbeatInterval ?? TimeSpan.FromSeconds(15);
+    private readonly Dictionary<DeploymentPhase, string> currentTasks = [];
     private readonly TimeProvider clock = timeProvider ?? TimeProvider.System;
     private readonly Guid deploymentId = Guid.NewGuid();
     private readonly List<DeploymentPhaseResult> phases = [];
@@ -27,10 +31,16 @@ internal sealed class DeploymentRunBuilder(
     public async Task<T> PhaseAsync<T>(DeploymentPhase phase, Func<Task<T>> action, string? message = null)
     {
         var started = this.clock.GetUtcNow();
-        progress?.Invoke(new(phase, DeploymentPhaseOutcome.Running, started, message));
+        var plan = redactor.RedactFreeText(message ?? DeploymentTaskPlans.For(phase));
+        this.logs.Add(this.Log(phase, "phase.plan", plan));
+        progress?.Invoke(new(phase, DeploymentPhaseOutcome.Running, started, plan));
+        using var heartbeatCancellation = new CancellationTokenSource();
+        var heartbeat = this.HeartbeatAsync(phase, started, heartbeatCancellation.Token);
         try
         {
-            var result = await action().ConfigureAwait(false);
+            var result = await this.TaskAsync(phase, "phase-main", "Main task: " + plan, action).ConfigureAwait(false);
+            await heartbeatCancellation.CancelAsync().ConfigureAwait(false);
+            await heartbeat.ConfigureAwait(false);
             var completed = this.clock.GetUtcNow();
             this.phases.Add(new(phase, DeploymentPhaseOutcome.Passed, started, completed, completed - started, null, message));
             this.logs.Add(this.Log(phase, "phase.passed", $"{phase} passed."));
@@ -39,6 +49,8 @@ internal sealed class DeploymentRunBuilder(
         }
         catch (Exception exception)
         {
+            await heartbeatCancellation.CancelAsync().ConfigureAwait(false);
+            await heartbeat.ConfigureAwait(false);
             this.LastFailedPhase = phase;
             var completed = this.clock.GetUtcNow();
             var safe = redactor.RedactFreeText(exception.Message);
@@ -56,6 +68,95 @@ internal sealed class DeploymentRunBuilder(
             await action().ConfigureAwait(false);
             return true;
         }, message).ConfigureAwait(false);
+
+    // Recovery uses the existing final Rollback record; these tasks must not create
+    // a second phase result or overwrite the original failed deployment phase.
+    internal async Task<T> RecoveryTaskAsync<T>(DeploymentPhase phase, string id, string label, Func<Task<T>> action)
+    {
+        using var cancellation = new CancellationTokenSource();
+        var heartbeat = this.HeartbeatAsync(phase, this.clock.GetUtcNow(), cancellation.Token);
+        try
+        {
+            return await this.TaskAsync(phase, id, label, action).ConfigureAwait(false);
+        }
+        finally
+        {
+            await cancellation.CancelAsync().ConfigureAwait(false);
+            await heartbeat.ConfigureAwait(false);
+        }
+    }
+
+    internal async Task RecoveryTaskAsync(DeploymentPhase phase, string id, string label, Func<Task> action)
+    {
+        await this.RecoveryTaskAsync(phase, id, label, async () =>
+        {
+            await action().ConfigureAwait(false);
+            return true;
+        }).ConfigureAwait(false);
+    }
+
+    internal async Task<T> TaskAsync<T>(DeploymentPhase phase, string id, string label, Func<Task<T>> action)
+    {
+        this.TaskProgress(phase, new(id, DeploymentPhaseOutcome.Running, label + ": Running"));
+        try
+        {
+            var result = await action().ConfigureAwait(false);
+            this.TaskProgress(phase, new(id, DeploymentPhaseOutcome.Passed, label + ": Passed"));
+            return result;
+        }
+        catch
+        {
+            this.TaskProgress(phase, new(id, DeploymentPhaseOutcome.Failed, label + ": Failed"));
+            throw;
+        }
+    }
+
+    internal async Task TaskAsync(DeploymentPhase phase, string id, string label, Func<Task> action)
+    {
+        await this.TaskAsync(phase, id, label, async () =>
+        {
+            await action().ConfigureAwait(false);
+            return true;
+        }).ConfigureAwait(false);
+    }
+
+    internal void TaskProgress(DeploymentPhase phase, HelperTaskProgress update)
+    {
+        lock (this.progressGate)
+        {
+            var safe = redactor.RedactFreeText(update.Message);
+            this.currentTasks[phase] = safe;
+            this.logs.Add(this.Log(phase, "task." + update.Outcome.ToString().ToLowerInvariant(), safe));
+            progress?.Invoke(new(phase, DeploymentPhaseOutcome.Running, this.clock.GetUtcNow(), safe)
+            {
+                TaskId = update.Id,
+                TaskOutcome = update.Outcome,
+            });
+        }
+    }
+
+    private async Task HeartbeatAsync(DeploymentPhase phase, DateTimeOffset started, CancellationToken cancellationToken)
+    {
+        using var timer = new PeriodicTimer(this.heartbeatInterval, this.clock);
+        try
+        {
+            while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
+            {
+                lock (this.progressGate)
+                {
+                    var now = this.clock.GetUtcNow();
+                    var elapsed = now - started;
+                    var task = this.currentTasks.GetValueOrDefault(phase, DeploymentTaskPlans.For(phase));
+                    progress?.Invoke(new(phase, DeploymentPhaseOutcome.Running, now,
+                        $"Still running; elapsed {elapsed:hh\\:mm\\:ss}. {task}") { Elapsed = elapsed });
+                }
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // The phase owns and awaits its timer; no heartbeat survives completion.
+        }
+    }
 
     public void AddCheck(string code, bool passed, string summary) =>
         this.checks.Add(new(code, passed, redactor.RedactFreeText(summary)));

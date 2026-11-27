@@ -213,6 +213,30 @@ class TimeHelperTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 helper.main(['reboot'])
 
+    def test_kiosk_restart_is_exact_root_only_and_bounded(self):
+        helper = load('maxiems-system-helper')
+        with patch.object(helper.os, 'geteuid', return_value=0), patch.object(helper.subprocess, 'run') as run:
+            for args in ([], ['restart-kiosk', 'ssh.service'], ['restart'], ['reboot;id'], ['restart-kiosk;id']):
+                with self.assertRaises(ValueError):
+                    helper.main(args)
+            run.assert_not_called()
+            helper.main(['restart-kiosk'])
+            self.assertEqual(run.call_args.args[0], ['/usr/bin/systemctl', 'restart', 'maxiems-kiosk.service', '--no-block'])
+            self.assertEqual(run.call_args.kwargs['timeout'], 10)
+            self.assertTrue(run.call_args.kwargs['check'])
+            self.assertEqual(set(run.call_args.kwargs['env']), {'PATH', 'LC_ALL'})
+        with patch.object(helper.os, 'geteuid', return_value=1000), patch.object(helper.subprocess, 'run') as run:
+            with self.assertRaises(ValueError):
+                helper.main(['restart-kiosk'])
+            run.assert_not_called()
+
+    def test_kiosk_restart_failure_is_not_suppressed(self):
+        helper = load('maxiems-system-helper')
+        with patch.object(helper.os, 'geteuid', return_value=0), patch.object(helper.subprocess, 'run',
+                side_effect=helper.subprocess.CalledProcessError(1, 'systemctl')):
+            with self.assertRaises(helper.subprocess.CalledProcessError):
+                helper.main(['restart-kiosk'])
+
 
 if __name__ == '__main__':
     unittest.main()

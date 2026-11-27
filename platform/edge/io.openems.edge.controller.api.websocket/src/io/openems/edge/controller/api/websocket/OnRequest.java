@@ -19,6 +19,7 @@ import io.openems.common.jsonrpc.base.JsonrpcResponseSuccess;
 import io.openems.common.utils.FunctionUtils;
 import io.openems.edge.common.jsonapi.Call;
 import io.openems.edge.common.jsonapi.EdgeKeys;
+import io.openems.edge.common.jsonapi.JournalRequestTrace;
 import io.openems.edge.common.jsonapi.Key;
 import io.openems.edge.common.jsonapi.SingleJsonApiBinder;
 import io.openems.edge.controller.api.websocket.handler.RootRequestHandler;
@@ -79,6 +80,7 @@ public class OnRequest implements io.openems.common.websocket.OnRequest {
 	@Override
 	public CompletableFuture<? extends JsonrpcResponseSuccess> apply(WebSocket ws, JsonrpcRequest request)
 			throws OpenemsNamedException {
+		JournalRequestTrace.received("websocket", request);
 		return this.apiBinder.handleRequest(request, call -> {
 			WsData wsData = ws.getAttachment();
 			call.put(WS_DATA_KEY, wsData);

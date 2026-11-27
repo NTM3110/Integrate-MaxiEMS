@@ -16,6 +16,7 @@ final class BmsMonitoringPublisher {
 	private final BmsOperatingModeResolver modeResolver = new BmsOperatingModeResolver();
 	private UUID generation = UUID.randomUUID();
 	private long revision;
+	private boolean acquisitionAttempted;
 	private BmsMonitoringSnapshot latest;
 	private InitialBaselineReferenceDataset lastBaseline;
 	private BmsMonitoringPolicy lastPolicy;
@@ -33,6 +34,16 @@ final class BmsMonitoringPublisher {
 			InitialBaselineReferenceDataset baseline, ActiveCalibrationContext context,
 			BmsMonitoringPolicy policy, BmsCurrentDirectionMapping direction, long nowMillis,
 			boolean usesApprovedTestReference, ApprovedTestReference testReference, double configuredFloatVoltageV) {
+		return evaluate(stringKey, source, baseline, context, policy, direction, nowMillis,
+				usesApprovedTestReference, testReference, configuredFloatVoltageV, source != null);
+	}
+
+	BmsMonitoringSnapshot evaluate(String stringKey, BmsCalculationSnapshot source,
+			InitialBaselineReferenceDataset baseline, ActiveCalibrationContext context,
+			BmsMonitoringPolicy policy, BmsCurrentDirectionMapping direction, long nowMillis,
+			boolean usesApprovedTestReference, ApprovedTestReference testReference, double configuredFloatVoltageV,
+			boolean acquisitionAttempted) {
+		this.acquisitionAttempted |= acquisitionAttempted || source != null;
 		if (context == null) context = ActiveCalibrationContext.none();
 		boolean sourceUnavailable = source == null;
 		if (sourceUnavailable) {
@@ -41,9 +52,11 @@ final class BmsMonitoringPublisher {
 				if (this.latest != null && this.latest.stringKey().equals(stringKey)
 						&& Objects.equals(this.latest.activeCalibration(), context)
 						&& Objects.equals(this.lastPolicy, policy)
-						&& this.latest.currentDirectionMapping() == direction) return this.latest;
+						&& this.latest.currentDirectionMapping() == direction
+						&& (this.latest.alarmEvaluations().get(BmsMonitoringSnapshot.Alarm.SENSOR_MODULE_FAILURE)
+								== BmsMonitoringSnapshot.AlarmEvaluation.AVAILABLE) == this.acquisitionAttempted) return this.latest;
 				this.latest = BmsMonitoringEvaluator.missingSource(stringKey, context, policy, direction,
-						nowMillis).withPublication(this.generation, ++this.revision);
+						nowMillis, !this.acquisitionAttempted).withPublication(this.generation, ++this.revision);
 				this.lastPolicy = policy;
 				return this.latest;
 			}
@@ -102,6 +115,7 @@ final class BmsMonitoringPublisher {
 	void reset() {
 		this.generation = UUID.randomUUID();
 		this.revision = 0;
+		this.acquisitionAttempted = false;
 		this.latest = null;
 		this.lastBaseline = null;
 		this.lastUsesApprovedTestReference = false;

@@ -3,9 +3,25 @@ package io.openems.edge.bms.bridge.modbus.api;
 import java.util.Map;
 
 import io.openems.edge.bridge.modbus.api.BridgeModbusSerial;
+import io.openems.edge.bridge.modbus.api.ModbusProtocol;
 
 /** A serial Modbus bridge that publishes only completed BMS acquisition batches. */
 public interface BmsModbusBatchBridge extends BridgeModbusSerial {
+
+	/** One physical port has exactly one traffic role at a time. */
+	public enum WorkerMode {
+		BATTERY, IO
+	}
+
+	/** Gets the current exclusive traffic role; an idle bridge is BATTERY. */
+	public default WorkerMode getWorkerMode() {
+		return WorkerMode.BATTERY;
+	}
+
+	/** Removes only the matching I/O protocol incarnation, ignoring a stale unbind. */
+	public default void removeAuxiliaryProtocol(String sourceId, ModbusProtocol expectedProtocol) {
+		throw new UnsupportedOperationException("This BMS bridge does not support auxiliary protocols");
+	}
 
 	public enum Outcome {
 		SUCCESS, FAILED, SKIPPED

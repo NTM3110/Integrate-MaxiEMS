@@ -32,6 +32,7 @@ public class BmsMonitoringJsonApi implements JsonApi {
 
 	public static final String GET = "bms.monitoring.get";
 	public static final String LIST_ALARMS = "bms.monitoring.alarms.list";
+	public static final String CLEAR_ALARM_HISTORY = "bms.monitoring.alarms.clearHistory";
 	public static final String ACKNOWLEDGE_ALARM = "bms.monitoring.alarms.acknowledge";
 	public static final int CONTRACT_VERSION = 3;
 
@@ -93,6 +94,22 @@ public class BmsMonitoringJsonApi implements JsonApi {
 			result.add("processorCheckpoint", processorCheckpoint(values.processorCheckpoint()));
 			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), result);
 		});
+		builder.handleRequest(CLEAR_ALARM_HISTORY,call -> {
+			var params=call.getRequest().getParams();
+			var principal=authenticate(params);
+			if (!principal.hasRole(PlatformRole.PLATFORM_ADMIN)) throw new SecurityException("Only PLATFORM_ADMIN can clear alarm history");
+			if (!params.has("confirm") || !params.get("confirm").isJsonPrimitive()
+					|| !params.getAsJsonPrimitive("confirm").isBoolean() || !params.get("confirm").getAsBoolean()) {
+				throw new IllegalArgumentException("Explicit confirm=true is required to permanently delete closed alarm history");
+			}
+			for (var field:params.keySet()) {
+				if (!field.equals("token") && !field.equals("confirm")) throw new IllegalArgumentException("Alarm history clear is global; unsupported field: "+field);
+			}
+			var cleared=this.alarms.clearHistory(principal);
+			var result=new JsonObject();result.addProperty("deletedCount",cleared.deletedCount());result.addProperty("deletedTransitionCount",cleared.deletedTransitionCount());result.addProperty("deletedEmailCount",cleared.deletedEmailCount());
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(),result);
+		});
+
 		builder.handleRequest(ACKNOWLEDGE_ALARM, call -> {
 			var params = call.getRequest().getParams();
 			var principal = authorizeOperator(params);
@@ -337,6 +354,9 @@ public class BmsMonitoringJsonApi implements JsonApi {
 		add(json, "triggerObservedValue", value.triggerObservedValue());
 		add(json, "triggerThresholdValue", value.triggerThresholdValue());
 		add(json, "triggerReason", value.triggerReason());
+		json.add("affectedCellIndices", indices(value.affectedCellIndices()));
+		json.add("currentAffectedCellIndices", indices(value.currentAffectedCellIndices()));
+		json.add("triggerAffectedCellIndices", indices(value.triggerAffectedCellIndices()));
 		json.addProperty("triggerGeneration", value.triggerGeneration().toString());
 		json.addProperty("triggerSequence", value.triggerSequence());
 		json.addProperty("triggerCapturedAt", value.triggerCapturedAt().toString());
@@ -374,6 +394,10 @@ public class BmsMonitoringJsonApi implements JsonApi {
 		return json;
 	}
 
+	private static JsonArray indices(java.util.List<Integer> values) {
+		var array=new JsonArray();values.forEach(array::add);return array;
+	}
+
 	private static JsonObject transition(AlarmTransition value) {
 		var json = new JsonObject();
 		json.addProperty("id", value.id());
@@ -383,6 +407,7 @@ public class BmsMonitoringJsonApi implements JsonApi {
 		add(json, "observedValue", value.observedValue());
 		add(json, "thresholdValue", value.thresholdValue());
 		add(json, "reason", value.reason());
+		json.add("affectedCellIndices", indices(value.affectedCellIndices()));
 		json.addProperty("sourceGeneration", value.sourceGeneration().toString());
 		json.addProperty("sourceSequence", value.sourceSequence());
 		json.addProperty("sourceCapturedAt", value.sourceCapturedAt().toString());

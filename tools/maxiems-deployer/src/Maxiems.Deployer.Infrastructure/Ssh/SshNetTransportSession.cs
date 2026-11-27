@@ -93,6 +93,34 @@ public sealed class SshNetTransportSession : IRemoteCommandTransport, IRemoteFil
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(command.CommandTimeout);
         var stopwatch = Stopwatch.StartNew();
+        if (request.ProgressLineReceived is not null && request.Program == RemoteProgram.DeployHelper)
+        {
+            var execution = command.ExecuteAsync(timeout.Token);
+            // SSH.NET streams block while the channel is open. Start both drains on workers
+            // so a synchronous PipeStream read cannot delay starting the other drain.
+            var stdout = Task.Run(() => BoundedRemoteOutput.ReadAsync(command.OutputStream, null, timeout.Token));
+            var stderr = Task.Run(() => BoundedRemoteOutput.ReadAsync(command.ExtendedOutputStream,
+                request.ProgressLineReceived, timeout.Token));
+            try
+            {
+                await execution.ConfigureAwait(false);
+                return new(command.ExitStatus ?? -1, await stdout.ConfigureAwait(false),
+                    await stderr.ConfigureAwait(false), stopwatch.Elapsed);
+            }
+            finally
+            {
+                // Closing the channel releases blocking reads on failure/cancellation too.
+                command.Dispose();
+                try
+                {
+                    await Task.WhenAll(stdout, stderr).ConfigureAwait(false);
+                }
+                catch when (timeout.IsCancellationRequested || execution.IsFaulted)
+                {
+                    // Preserve the original command exception.
+                }
+            }
+        }
         await command.ExecuteAsync(timeout.Token).ConfigureAwait(false);
         return new(
             command.ExitStatus ?? -1,

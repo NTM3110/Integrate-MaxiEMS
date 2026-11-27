@@ -15,6 +15,7 @@ import io.openems.edge.common.jsonapi.JsonApiBuilder;
 @Component(name = "io.openems.edge.bms.api.keyboard.BmsKeyboardJsonApi", property = "entry=edge.websocket.root")
 public class BmsKeyboardJsonApi implements JsonApi {
 	public static final String COMMAND = "bms.tools.keyboard";
+	public static final String OPEN = "bms.tools.keyboard.open";
 
 	@Reference
 	private PlatformAuthenticationService authentication;
@@ -23,6 +24,8 @@ public class BmsKeyboardJsonApi implements JsonApi {
 
 	@Override
 	public void buildJsonApiRoutes(JsonApiBuilder builder) {
+		builder.handleRequest(OPEN, call -> new GenericJsonrpcResponseSuccess(call.getRequest().getId(),
+				this.openKeyboard(call.getRequest().getParams())));
 		builder.handleRequest(COMMAND, call -> {
 			var params = call.getRequest().getParams();
 			var action = BmsKeyboardService.Action.parse(required(params, "action"));
@@ -34,6 +37,16 @@ public class BmsKeyboardJsonApi implements JsonApi {
 			response.addProperty("action", action.wireName());
 			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), response);
 		});
+	}
+
+	/** Login recovery is restricted to opening the normal layout. */
+	JsonObject openKeyboard(JsonObject params) throws io.openems.common.exceptions.OpenemsException {
+		if (params.has("token")) authorize(params);
+		if (params.has("action")) throw new IllegalArgumentException("Keyboard open does not accept an action");
+		this.keyboard.command(BmsKeyboardService.Action.FORCE_NORMAL);
+		var response = new JsonObject();
+		response.addProperty("requested", true);
+		return response;
 	}
 
 	private void authorize(JsonObject params) {

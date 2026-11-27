@@ -5,10 +5,12 @@ import org.osgi.service.component.annotations.Reference;
 
 import com.google.gson.JsonObject;
 
+import io.openems.common.exceptions.OpenemsException;
 import io.openems.common.jsonrpc.base.GenericJsonrpcResponseSuccess;
-import io.openems.edge.bms.service.system.contracts.BmsSystemService;
 import io.openems.edge.bms.service.auth.contracts.PlatformAuthenticationService;
+import io.openems.edge.bms.service.auth.model.AuthenticatedPrincipal;
 import io.openems.edge.bms.service.auth.model.PlatformRole;
+import io.openems.edge.bms.service.system.contracts.BmsSystemService;
 import io.openems.edge.common.jsonapi.JsonApi;
 import io.openems.edge.common.jsonapi.JsonApiBuilder;
 
@@ -17,6 +19,7 @@ import io.openems.edge.common.jsonapi.JsonApiBuilder;
 public class BmsSystemJsonApi implements JsonApi {
 
 	public static final String REBOOT = "bms.tools.system.reboot";
+	public static final String RESTART_KIOSK = "bms.tools.system.restartKiosk";
 
 	@Reference
 	private PlatformAuthenticationService authentication;
@@ -25,19 +28,37 @@ public class BmsSystemJsonApi implements JsonApi {
 
 	@Override
 	public void buildJsonApiRoutes(JsonApiBuilder builder) {
-		builder.handleRequest(REBOOT, call -> {
-			this.authorizeAdministrator(call.getRequest().getParams());
-			this.system.reboot();
-			var result = new JsonObject();
-			result.addProperty("accepted", true);
-			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), result);
-		});
+		builder.handleRequest(RESTART_KIOSK, call -> new GenericJsonrpcResponseSuccess(
+				call.getRequest().getId(), this.restartKiosk(call.getRequest().getParams())));
+		builder.handleRequest(REBOOT, call -> new GenericJsonrpcResponseSuccess(
+				call.getRequest().getId(), this.reboot(call.getRequest().getParams())));
 	}
 
-	private void authorizeAdministrator(JsonObject params) {
+	JsonObject reboot(JsonObject params) throws OpenemsException {
+		var administrator = this.authorizeAdministrator(params);
+		System.out.println("MAXIEMS_REBOOT_REQUEST method=" + REBOOT + " actorId=" + administrator.id());
+		System.out.flush();
+		this.system.reboot();
+		return accepted();
+	}
+
+	JsonObject restartKiosk(JsonObject params) throws OpenemsException {
+		this.authorizeAdministrator(params);
+		this.system.restartKiosk();
+		return accepted();
+	}
+
+	private static JsonObject accepted() {
+		var result = new JsonObject();
+		result.addProperty("accepted", true);
+		return result;
+	}
+
+	private AuthenticatedPrincipal authorizeAdministrator(JsonObject params) {
 		if (!params.has("token") || params.get("token").isJsonNull()) throw new SecurityException("BMS session is invalid or expired");
 		var principal = this.authentication.authenticateToken(params.get("token").getAsString())
 				.orElseThrow(() -> new SecurityException("BMS session is invalid or expired"));
 		if (!principal.hasRole(PlatformRole.PLATFORM_ADMIN)) throw new SecurityException("Administrator permission is required");
+		return principal;
 	}
 }

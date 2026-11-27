@@ -23,6 +23,7 @@ import com.google.gson.JsonObject;
 
 import io.openems.edge.bms.service.reference.implement.persistence.R3ApprovedTestReferenceReader;
 import io.openems.edge.bms.service.assets.contracts.AssetManagementService;
+import io.openems.edge.bms.service.persistence.implement.AuditChangeEntries;
 import io.openems.edge.bms.service.persistence.implement.BmsDatabase;
 
 /** One transaction for the site and selected string profile. */
@@ -37,7 +38,7 @@ public class PostgresAssetManagementService implements AssetManagementService {
 			"normalVoltage", "batchLotNumber", "manufacturingDate", "commissioningDate", "installationDate",
 			"responsiblePerson", "sensorMapping", "sensorCalibrationStatus", "currentLimit", "testOcv",
 			"testFloatVoltage", "testIr", "testNegativeTerminalTemp", "sohWarningThreshold",
-			"sohReplaceThreshold", "replacementDate" };
+			"sohReplaceThreshold", "replacementDate", "model" };
 	private static final String[] NUMERIC_FIELDS = { "normalVoltage", "currentLimit", "testOcv", "testFloatVoltage",
 			"testIr", "testNegativeTerminalTemp", "sohWarningThreshold", "sohReplaceThreshold" };
 	private static final Set<String> R3_READ_ONLY_FIELDS = Set.of("manufacturer", "normalVoltage", "currentLimit",
@@ -48,7 +49,7 @@ public class PostgresAssetManagementService implements AssetManagementService {
 			"normal_voltage", "batch_lot_number", "manufacture_date", "commissioning_date",
 			"installation_date", "responsible_person", "sensor_mapping", "sensor_calibration_status",
 			"current_limit", "test_ocv", "test_float_voltage", "test_ir", "test_negative_terminal_temp",
-			"soh_warning_threshold", "replacement_soh_threshold", "replacement_date" };
+			"soh_warning_threshold", "replacement_soh_threshold", "replacement_date", "model" };
 
 	@Reference
 	private BmsDatabase database;
@@ -157,7 +158,7 @@ public class PostgresAssetManagementService implements AssetManagementService {
 			}
 			for (int i = 0; i < STRING_FIELDS.length; i++) {
 				var field = STRING_FIELDS[i];
-				assetAfter[i] = R3_READ_ONLY_FIELDS.contains(field) ? assetBefore[i + 2] : profileValue(stringProfile, field);
+				assetAfter[i] = stringProfile.has(field) ? profileValue(stringProfile, field) : assetBefore[i + 2];
 			}
 			assetId = (UUID) assetBefore[0];
 			if (assetId == null) {
@@ -193,23 +194,27 @@ public class PostgresAssetManagementService implements AssetManagementService {
 				actionId = row.getLong(1);
 			}
 		}
-		var columns = String.join(",", auditColumns("before_site_", SITE_COLUMNS),
-				auditColumns("before_asset_", STRING_COLUMNS), auditColumns("after_site_", SITE_COLUMNS),
-				auditColumns("after_asset_", STRING_COLUMNS));
+		var before = new JsonObject();
+		var after = new JsonObject();
+		addAuditValues(before, "site.", SITE_COLUMNS, siteBefore, 1);
+		addAuditValues(after, "site.", SITE_COLUMNS, siteAfter, 0);
+		if (stringProfile != null) {
+			addAuditValues(before, "asset.", STRING_COLUMNS, assetBefore, 2);
+			addAuditValues(after, "asset.", STRING_COLUMNS, assetAfter, 0);
+		}
 		try (var audit = connection.prepareStatement("""
 				INSERT INTO bms.asset_change (action_id,asset_id,site_observation,asset_observation,
-				    expected_site_epoch,expected_asset_epoch,%s) VALUES (%s)
-				""".formatted(columns, placeholders(6 + 2 * (SITE_COLUMNS.length + STRING_COLUMNS.length))))) {
+				    expected_site_epoch,expected_asset_epoch,changes)
+				VALUES (?,?,?,?,?,?,bms.audit_jsonb_diff(?::jsonb, ?::jsonb))
+				""")) {
 			audit.setLong(1, actionId);
 			audit.setObject(2, assetId);
 			audit.setString(3, "KNOWN");
 			audit.setString(4, stringProfile == null ? "NOT_READ" : assetBefore[0] == null ? "ABSENT" : "KNOWN");
 			audit.setObject(5, siteBefore[0]);
 			audit.setObject(6, assetBefore[1]);
-			int index = bind(audit, 7, Arrays.copyOfRange(siteBefore, 1, siteBefore.length));
-			index = bind(audit, index, Arrays.copyOfRange(assetBefore, 2, assetBefore.length));
-			index = bind(audit, index, siteAfter);
-			bind(audit, index, assetAfter);
+			audit.setString(7, before.toString());
+			audit.setString(8, after.toString());
 			audit.executeUpdate();
 		}
 		var result = site(connection, true);
@@ -244,12 +249,42 @@ public class PostgresAssetManagementService implements AssetManagementService {
 		return Arrays.stream(columns).map(column -> column + "=?").collect(Collectors.joining(","));
 	}
 
-	private static String auditColumns(String prefix, String[] columns) {
-		return Arrays.stream(columns).map(column -> prefix + column).collect(Collectors.joining(","));
+	private static void addAuditValues(JsonObject target, String prefix, String[] columns, Object[] values, int offset) {
+		for (int index = 0; index < columns.length; index++) {
+			var value = values[index + offset];
+			var key = prefix + columns[index];
+			if (value instanceof Number number) target.addProperty(key, number);
+			else target.addProperty(key, value == null ? null : value.toString());
+		}
 	}
 
 	private static String placeholders(int count) {
 		return String.join(",", java.util.Collections.nCopies(count, "?"));
+	}
+
+	@Override
+	public JsonObject listChanges(Integer stringIndex, int limit) throws SQLException {
+		AuditChangeEntries.validateLimit(limit);
+		if (!this.database.usesR3Schema()) return AuditChangeEntries.empty();
+		try (var connection = this.database.getConnection();
+				var query = connection.prepareStatement("""
+					SELECT a.id,a.recorded_at,a.actor_name_at_action,visible.changes
+					FROM bms.asset_change c JOIN bms.audit_action a ON a.id=c.action_id
+					CROSS JOIN LATERAL (
+					    SELECT jsonb_object_agg(field.key,field.value) AS changes
+					    FROM jsonb_each(c.changes) field
+					    WHERE field.key LIKE 'site.%' OR c.asset_id IN (
+					        SELECT id FROM bms.asset WHERE string_id=? AND asset_type=?
+					    )
+					) visible
+					WHERE visible.changes IS NOT NULL
+					ORDER BY a.recorded_at DESC,a.id DESC LIMIT ?
+					""")) {
+			query.setObject(1, stringIndex == null ? null : findStringId(connection, stringIndex, true));
+			query.setString(2, TYPE);
+			query.setInt(3, limit);
+			return AuditChangeEntries.read(query);
+		}
 	}
 
 	@Override
@@ -355,6 +390,7 @@ public class PostgresAssetManagementService implements AssetManagementService {
 							continue;
 						}
 						var value = rows.getObject(i + 1);
+						if (!r3 && "model".equals(field) && value == null) continue;
 						addString(profile, field, value instanceof BigDecimal decimal
 								? decimal.toPlainString() : value == null ? null : value.toString());
 					}
@@ -487,10 +523,12 @@ public class PostgresAssetManagementService implements AssetManagementService {
 	}
 
 	private static void upsertAsset(Connection connection, UUID stringId, JsonObject profile) throws SQLException {
-		var columns = String.join(",", STRING_COLUMNS);
-		var placeholders = String.join(",", java.util.Collections.nCopies(STRING_FIELDS.length, "?"));
+		int fieldCount = profile.has("model") ? STRING_FIELDS.length : STRING_FIELDS.length - 1;
+		var writtenColumns = Arrays.copyOf(STRING_COLUMNS, fieldCount);
+		var columns = String.join(",", writtenColumns);
+		var placeholders = placeholders(fieldCount);
 		var changes = new StringBuilder();
-		for (var column : STRING_COLUMNS) {
+		for (var column : writtenColumns) {
 			if (!changes.isEmpty()) changes.append(',');
 			changes.append(column).append("=EXCLUDED.").append(column);
 		}
@@ -501,7 +539,7 @@ public class PostgresAssetManagementService implements AssetManagementService {
 			statement.setObject(1, UUID.randomUUID());
 			statement.setObject(2, stringId);
 			statement.setString(3, TYPE);
-			for (int i = 0; i < STRING_FIELDS.length; i++) {
+			for (int i = 0; i < fieldCount; i++) {
 				var field = STRING_FIELDS[i];
 				int parameter = i + 4;
 				if (isDate(field)) {
@@ -539,10 +577,11 @@ public class PostgresAssetManagementService implements AssetManagementService {
 		for (var field : allowed) {
 			if (readOnly.contains(field)) continue;
 			var value = input.get(field);
+			if (value == null && "model".equals(field)) continue;
 			if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString())
 				throw new IllegalArgumentException(field + " must be a string");
 			var text = value.getAsString().trim();
-			int maxLength = "manufacturer".equals(field) ? 160 : 512;
+			int maxLength = "manufacturer".equals(field) || "model".equals(field) ? 160 : 512;
 			if (text.length() > maxLength) throw new IllegalArgumentException(field + " is too long");
 			normalized.addProperty(field, text);
 		}

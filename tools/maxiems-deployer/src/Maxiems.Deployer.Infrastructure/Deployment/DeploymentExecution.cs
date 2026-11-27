@@ -89,7 +89,12 @@ public sealed record DeploymentExecutionEvent(
     DeploymentPhaseOutcome Outcome,
     DateTimeOffset Timestamp,
     string? OperatorMessage = null,
-    Uri? TailscaleLoginUri = null);
+    Uri? TailscaleLoginUri = null)
+{
+    public string? TaskId { get; init; }
+    public DeploymentPhaseOutcome? TaskOutcome { get; init; }
+    public TimeSpan? Elapsed { get; init; }
+}
 
 public sealed record DeploymentExecutionResult(
     DeploymentRunRecord Record,

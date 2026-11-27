@@ -37,13 +37,64 @@ public final class MonitoringAlarmStore {
 	}
 
 	public enum ProcessResult {
-		PROCESSED, DUPLICATE, LATE, STRING_NOT_FOUND
+		PROCESSED, DUPLICATE, LATE, STRING_NOT_FOUND, WAITING_FOR_SOURCE
 	}
 
 	private final BmsDatabase database;
 
 	public MonitoringAlarmStore(BmsDatabase database) {
 		this.database = database;
+	}
+
+	/** Atomic committed projection for external alarm outputs. Pending raise never energizes data relays. */
+	public record IoAlarmSource(boolean configured, boolean known, boolean dataActive, boolean sensorActive,
+			List<String> activeDataAlarms) {}
+
+	public IoAlarmSource ioOutputSource(String stringKey, java.util.Set<Alarm> selected,
+			UUID expectedGeneration, long expectedRevision) throws SQLException {
+		return ioOutputSource(stringKey,selected,expectedGeneration,expectedRevision,Instant.now(),60);
+	}
+
+	public IoAlarmSource ioOutputSource(String stringKey, java.util.Set<Alarm> selected,
+			UUID expectedGeneration, long expectedRevision, Instant now, int maxLagSeconds) throws SQLException {
+		if(now==null || maxLagSeconds<1) throw new IllegalArgumentException("Invalid output source freshness");
+		if (selected == null || selected.contains(Alarm.SENSOR_MODULE_FAILURE))
+			throw new IllegalArgumentException("Data alarm selection must exclude sensor failure");
+		String sql = this.database.usesR3Schema() ? """
+			SELECT p.alarm_last_publication_generation,p.alarm_last_publication_revision,a.alarm_type,a.lifecycle_status,a.subject_key,p.alarm_updated_at
+			FROM bms.battery_string s
+			LEFT JOIN bms.string_runtime p ON p.string_id=s.id AND p.alarm_initialized
+			LEFT JOIN bms.alarm_condition a ON a.string_id=s.id
+			WHERE s.config_present AND s.string_key=?
+			""" : """
+			SELECT p.last_publication_generation,p.last_publication_revision,a.alarm_type,a.lifecycle_status,a.subject_key,p.updated_at
+			FROM bms.bms_string s
+			LEFT JOIN bms.monitoring_alarm_processor_state p ON p.string_id=s.id
+			LEFT JOIN bms.monitoring_alarm_state a ON a.string_id=s.id
+			WHERE s.string_key=?
+			""";
+		try (var c=this.database.getConnection(); var q=c.prepareStatement(sql)) {
+			q.setString(1,stringKey);
+			try(var rows=q.executeQuery()) {
+				boolean configured=false, checkpoint=false, sensorFound=false, sensorActive=false;
+				var active=new LinkedHashSet<String>();
+				while(rows.next()) {
+					configured=true;
+					checkpoint=expectedGeneration!=null && expectedGeneration.equals(rows.getObject(1))
+							&& rows.getObject(2)!=null && rows.getLong(2)<=expectedRevision
+							&& (rows.getLong(2)==expectedRevision || (rows.getTimestamp(6)!=null
+									&& !rows.getTimestamp(6).toInstant().isBefore(now.minusSeconds(maxLagSeconds))));
+					String alarm=rows.getString(3), status=rows.getString(4);
+					boolean confirmed=List.of("ACTIVE","PENDING_CLEAR","LATCHED").contains(status==null?"":status);
+					if (Alarm.SENSOR_MODULE_FAILURE.name().equals(alarm) && "STRING".equals(rows.getString(5))) {
+						sensorFound=true; sensorActive|=confirmed;
+					} else if (alarm!=null && selected.stream().anyMatch(a->a.name().equals(alarm)) && confirmed) active.add(alarm);
+				}
+				boolean known=configured && checkpoint && sensorFound;
+				return new IoAlarmSource(configured,known,known&&!active.isEmpty(),known&&sensorActive,
+						known?List.copyOf(active):List.of());
+			}
+		}
 	}
 
 	public SensorOutputState sensorOutputState(String stringKey) throws SQLException {
@@ -176,7 +227,8 @@ public final class MonitoringAlarmStore {
 				CASE o.trigger_hysteresis_unit WHEN 'FRACTION' THEN 'THRESHOLD_FRACTION' ELSE o.trigger_hysteresis_unit END,
 				o.trigger_latching,o.trigger_policy_epoch,o.trigger_reference_kind,
 				o.trigger_reference_value::float8,o.trigger_unit,run.attempt_number,
-				o.trigger_reference_sample_id,reference_stage.event_id,reference_process.id,reference_run.attempt_number
+				o.trigger_reference_sample_id,reference_stage.event_id,reference_process.id,reference_run.attempt_number,
+				o.affected_cell_indices,o.current_affected_cell_indices,o.trigger_affected_cell_indices
 			FROM bms.alarm_occurrence o
 			JOIN bms.battery_string s ON s.id=o.string_id
 			LEFT JOIN bms.alarm_transition ack ON (ack.id,ack.occurrence_id)=(o.ack_transition_id,o.id)
@@ -196,18 +248,18 @@ public final class MonitoringAlarmStore {
 				o.trigger_sequence,o.trigger_captured_at,o.active_calibration_event_id,
 				o.active_calibration_stage_id,o.active_calibration_process_id,o.active_event_type,
 				o.active_stage_type,o.active_process_type,o.active_charge_current_limit_a,o.policy_version,
-				o.raise_samples,o.clear_samples,o.hysteresis_value,o.hysteresis_unit,o.latching,o.trigger_policy_version,o.trigger_reference_kind,o.trigger_reference_value,o.trigger_unit,NULL::integer,NULL::bigint,NULL::bigint,NULL::bigint,NULL::integer
+				o.raise_samples,o.clear_samples,o.hysteresis_value,o.hysteresis_unit,o.latching,o.trigger_policy_version,o.trigger_reference_kind,o.trigger_reference_value,o.trigger_unit,NULL::integer,NULL::bigint,NULL::bigint,NULL::bigint,NULL::integer,NULL::integer[],NULL::integer[],NULL::integer[]
 			FROM bms.monitoring_alarm_occurrence o
 			JOIN bms.bms_string s ON s.id=o.string_id
 			""";
 		try (var statement = connection.prepareStatement(source + """
 			WHERE (?::text IS NULL OR s.string_key=?) AND (? OR o.cleared_at IS NULL)
                 AND (?::text IS NULL OR o.alarm_type=?) AND (?::text IS NULL OR o.status=?)
-                AND (?::integer IS NULL OR o.cell_index=?) AND (?::timestamptz IS NULL OR o.raised_at>=?)
+                AND (?::integer IS NULL OR %s) AND (?::timestamptz IS NULL OR o.raised_at>=?)
                 AND (?::timestamptz IS NULL OR o.raised_at<=?)
                 AND (?::timestamptz IS NULL OR (o.raised_at,o.id)<(?,?))
 			ORDER BY o.raised_at DESC,o.id DESC OFFSET ? LIMIT ?
-			""")) {
+			""".formatted(r3 ? "?=ANY(o.affected_cell_indices || CASE WHEN o.cell_index IS NULL THEN '{}'::integer[] ELSE ARRAY[o.cell_index] END)" : "o.cell_index=?"))) {
 			statement.setString(1, stringKey);
 			statement.setString(2, stringKey);
 			statement.setBoolean(3, includeCleared);
@@ -241,7 +293,8 @@ public final class MonitoringAlarmStore {
 							rows.getInt(28), rows.getDouble(29), rows.getString(30), rows.getBoolean(31),
 							transitions(connection, occurrenceId, r3), rows.getLong(32),
 							new MonitoringAlarmService.TriggerFacts(rows.getString(33), (Double) rows.getObject(34),
-									rows.getString(35), rows.getObject(37, Long.class))));
+									rows.getString(35), rows.getObject(37, Long.class)),
+							readIndices(rows,41),readIndices(rows,42),readIndices(rows,43)));
 				}
 			}
 			return List.copyOf(values);
@@ -253,12 +306,12 @@ public final class MonitoringAlarmStore {
 		try (var statement = connection.prepareStatement(r3 ? """
 			SELECT t.id,t.transition_type,t.occurred_at,a.actor_name_at_action,t.observed_value::float8,
 				t.threshold_value::float8,t.reason,t.source_generation,t.source_sequence,t.captured_at,
-				t.lifecycle_rule_version
+				t.lifecycle_rule_version,t.affected_cell_indices
 			FROM bms.alarm_transition t JOIN bms.audit_action a ON a.id=t.action_id
 			WHERE t.occurrence_id=? ORDER BY t.id
 			""" : """
 			SELECT id,transition_type,transitioned_at,actor,observed_value,threshold_value,reason,
-				source_generation,source_sequence,source_captured_at,policy_version
+				source_generation,source_sequence,source_captured_at,policy_version,NULL::integer[]
 			FROM bms.monitoring_alarm_transition WHERE occurrence_id=? ORDER BY id
 			""")) {
 			statement.setLong(1, occurrenceId);
@@ -269,7 +322,7 @@ public final class MonitoringAlarmStore {
 					result.add(new MonitoringAlarmService.AlarmTransition(rows.getLong(1), rows.getString(2),
 							instant(rows, 3), rows.getString(4), (Double) rows.getObject(5),
 							(Double) rows.getObject(6), rows.getString(7), null, rows.getObject(8, UUID.class),
-							rows.getLong(9), instant(rows, 10), rows.getInt(11)));
+							rows.getLong(9), instant(rows, 10), rows.getInt(11), readIndices(rows,12)));
 				}
 			}
 			return List.copyOf(result);
@@ -283,10 +336,16 @@ public final class MonitoringAlarmStore {
 
 	public ProcessResult process(BmsMonitoringSnapshot frame, AlarmLifecyclePolicy policy, Instant processedAt,
 			double deadband, int freshnessSeconds) throws SQLException {
+		if (frame.calculationSnapshot() == null
+				&& BmsMonitoringSnapshot.NO_SOURCE_GENERATION.equals(frame.snapshotGeneration())
+				&& frame.alarmEvaluations().get(Alarm.SENSOR_MODULE_FAILURE) == BmsMonitoringSnapshot.AlarmEvaluation.UNAVAILABLE) {
+			return ProcessResult.WAITING_FOR_SOURCE;
+		}
 		try (var connection = this.database.getConnection()) {
 			connection.setAutoCommit(false);
 			var r3 = this.database.usesR3Schema();
 			try {
+				if (r3) AlarmHistoryClearStore.lockMutation(connection);
 				var stringId = findStringId(connection, frame.stringKey(), r3);
 				if (stringId == null) {
 					connection.rollback();
@@ -300,13 +359,14 @@ public final class MonitoringAlarmStore {
 					return replay;
 				}
 				var states = loadStates(connection, stringId, r3);
-				var keys = subjects(frame, states);
+				var keys = subjects(frame, states, r3);
 				boolean newMeasurement = !java.util.Objects.equals(checkpoint.generation(), frame.snapshotGeneration())
 						|| !java.util.Objects.equals(checkpoint.sequence(), frame.snapshotSequence());
 				for (var key : keys) {
 					var stored = states.getOrDefault(key, StoredState.inactive(key));
 					var rule = policy.rule(key.alarm());
-					var observation = AlarmConditionResolver.resolve(frame, key.alarm(), key.cellIndex(),
+					var observation = r3 && key.alarm() == Alarm.SENSOR_MODULE_FAILURE && key.cellIndex() == null
+							? SensorBatchEvidence.resolve(frame) : AlarmConditionResolver.resolve(frame, key.alarm(), key.cellIndex(),
 							stored.threshold(), stored.occurrenceId() != null, rule);
 					// Re-evaluation is not another physical debounce sample. A quality loss
 					// can still raise the sensor failure immediately on the stale publication.
@@ -316,6 +376,11 @@ public final class MonitoringAlarmStore {
 							: new AlarmLifecycleStateMachine.Result(stored.state(), List.of());
 					var applied = applyTransitions(connection, stringId, stored.occurrenceId(), key, result,
 							observation, frame, rule, processedAt, r3);
+					var evidenceId = applied.occurrenceId() > 0 ? Long.valueOf(applied.occurrenceId()) : stored.occurrenceId();
+					if (r3 && key.alarm() == Alarm.SENSOR_MODULE_FAILURE && key.cellIndex() == null
+							&& evidenceId != null && evidenceId > 0 && newMeasurement) {
+						updateSensorEvidence(connection, evidenceId, SensorBatchEvidence.cells(frame));
+					}
 					upsertState(connection, stringId, key,
 							applied.forceInactive() ? State.inactive() : result.state(), applied.occurrenceId(),
 							observation, frame, r3);
@@ -340,6 +405,7 @@ public final class MonitoringAlarmStore {
 		try (var connection = this.database.getConnection()) {
 			connection.setAutoCommit(false);
 			try {
+				if (this.database.usesR3Schema()) AlarmHistoryClearStore.lockMutation(connection);
 				// Keep the same state -> occurrence lock order as frame processing to avoid
 				// deadlocks between acknowledgement and a simultaneous clear transition.
 				var state = lockStateForOccurrence(connection, occurrenceId);
@@ -394,12 +460,19 @@ public final class MonitoringAlarmStore {
 	}
 
 	private static LinkedHashSet<SubjectKey> subjects(BmsMonitoringSnapshot frame,
-			Map<SubjectKey, StoredState> states) {
-		var result = new LinkedHashSet<>(states.keySet());
+			Map<SubjectKey, StoredState> states, boolean r3) {
+		var result = new LinkedHashSet<SubjectKey>();
+		for (var entry : states.entrySet()) {
+			var key = entry.getKey();
+			if (r3 && key.alarm() == Alarm.SENSOR_MODULE_FAILURE && key.cellIndex() != null
+					&& entry.getValue().state().status() == Status.INACTIVE) continue;
+			result.add(key);
+		}
 		// The sensor alarm can be derived from frame quality even if a malformed or
 		// older producer omitted its AlarmDetail. Always evaluate its string subject.
 		result.add(new SubjectKey(Alarm.SENSOR_MODULE_FAILURE, null));
 		for (var detail : frame.alarmDetails()) {
+			if (r3 && detail.alarm() == Alarm.SENSOR_MODULE_FAILURE && detail.cellIndex() != null) continue;
 			result.add(new SubjectKey(detail.alarm(), detail.cellIndex()));
 		}
 		return result;
@@ -612,8 +685,31 @@ public final class MonitoringAlarmStore {
 			setLong(insert, i, facts.sampleId());
 			try (var row = insert.executeQuery()) {
 				row.next();
-				return row.getLong(1);
+				var id = row.getLong(1);
+				if (key.alarm() == Alarm.SENSOR_MODULE_FAILURE) {
+					var cells = SensorBatchEvidence.cells(frame);
+					try (var update=connection.prepareStatement("UPDATE bms.alarm_occurrence SET trigger_affected_cell_indices=?,affected_cell_indices=?,current_affected_cell_indices=? WHERE id=?")) {
+						var array=connection.createArrayOf("integer",cells.toArray());update.setArray(1,array);update.setArray(2,array);update.setArray(3,array);update.setLong(4,id);update.executeUpdate();
+					}
+				}
+				return id;
 			}
+		}
+	}
+
+	private static List<Integer> readIndices(ResultSet rows, int index) throws SQLException {
+		var array=rows.getArray(index);
+		if(array==null)return List.of();
+		try { return List.of((Integer[])array.getArray()); } finally { array.free(); }
+	}
+
+	private static void updateSensorEvidence(Connection connection,long id,List<Integer> cells) throws SQLException {
+		try(var query=connection.prepareStatement("""
+			UPDATE bms.alarm_occurrence SET current_affected_cell_indices=?,
+			 affected_cell_indices=ARRAY(SELECT DISTINCT value FROM unnest(affected_cell_indices || ?::integer[]) value ORDER BY value)
+			 WHERE id=?
+			""")) {
+			var array=connection.createArrayOf("integer",cells.toArray());query.setArray(1,array);query.setArray(2,array);query.setLong(3,id);query.executeUpdate();
 		}
 	}
 
@@ -664,8 +760,8 @@ public final class MonitoringAlarmStore {
 				INSERT INTO bms.alarm_transition (occurrence_id,action_id,transition_type,occurred_at,
 				    from_status,to_status,source_generation,source_sequence,captured_at,observed_value,
 				    threshold_value,reason,unit,lifecycle_rule_version,raise_samples,clear_samples,
-				    hysteresis_value,hysteresis_unit,latching)
-				SELECT o.id,a.id,?,?,CASE WHEN ? THEN NULL ELSE o.status END,?,?,?,?,?,?,?,o.trigger_unit,?,?,?,?,?,?
+				    hysteresis_value,hysteresis_unit,latching,affected_cell_indices)
+				SELECT o.id,a.id,?,?,CASE WHEN ? THEN NULL ELSE o.status END,?,?,?,?,?,?,?,o.trigger_unit,?,?,?,?,?,?,CASE WHEN o.alarm_type='SENSOR_MODULE_FAILURE' THEN ?::integer[] ELSE '{}'::integer[] END
 				FROM bms.alarm_occurrence o CROSS JOIN action a WHERE o.id=?
 				""")) {
 			int i = 1;
@@ -682,6 +778,7 @@ public final class MonitoringAlarmStore {
 			setDouble(insert, i++, observation.threshold());
 			insert.setString(i++, observation.reason());
 			i = setRule(insert, i, rule, true);
+			insert.setArray(i++, connection.createArrayOf("integer", SensorBatchEvidence.cells(frame).toArray()));
 			insert.setLong(i, occurrenceId);
 			if (insert.executeUpdate() != 1) {
 				throw new SQLException("Missing R3 alarm occurrence for transition");
@@ -800,8 +897,8 @@ public final class MonitoringAlarmStore {
 	private static void markConditionCleared(Connection connection, long occurrenceId, Status status, Instant at, boolean r3)
 			throws SQLException {
 		try (var statement = connection.prepareStatement("""
-			UPDATE %s SET condition_active=FALSE,condition_cleared_at=?,status=? WHERE id=?
-			""".formatted(occurrenceTable(r3)))) {
+			UPDATE %s SET condition_active=FALSE,condition_cleared_at=?,status=?%s WHERE id=?
+			""".formatted(occurrenceTable(r3),r3 ? ",current_affected_cell_indices='{}'::integer[]" : ""))) {
 			statement.setTimestamp(1, Timestamp.from(at));
 			statement.setString(2, status == Status.LATCHED ? "LATCHED" : "ACTIVE");
 			statement.setLong(3, occurrenceId);
@@ -825,8 +922,8 @@ public final class MonitoringAlarmStore {
 
 	private static void clearOccurrence(Connection connection, long occurrenceId, Instant at, boolean r3) throws SQLException {
 		try (var statement = connection.prepareStatement("""
-			UPDATE %s SET condition_active=FALSE,status='CLEARED',cleared_at=? WHERE id=?
-			""".formatted(occurrenceTable(r3)))) {
+			UPDATE %s SET condition_active=FALSE,status='CLEARED',cleared_at=?%s WHERE id=?
+			""".formatted(occurrenceTable(r3),r3 ? ",current_affected_cell_indices='{}'::integer[]" : ""))) {
 			statement.setTimestamp(1, Timestamp.from(at));
 			statement.setLong(2, occurrenceId);
 			statement.executeUpdate();

@@ -6,6 +6,7 @@ import static org.junit.Assert.assertTrue;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.Statement;
 
 import org.junit.Assume;
 import org.junit.Test;
@@ -17,6 +18,24 @@ public class R3SchemaContractGuardPostgresTest {
 	public void cleanR3PassesReadiness() throws SQLException {
 		try (var connection = openFixture()) {
 			assertVersionAndTableCount(connection);
+			SchemaContractGuard.requireR3(connection);
+		}
+	}
+
+	@Test
+	public void nullableAuditDiffFailsReadinessWithoutChangingVersionOrTableCount() throws SQLException {
+		try (var connection = openFixture(); var statement = connection.createStatement()) {
+			requireDisposableDatabase(statement);
+			connection.setAutoCommit(false);
+			try {
+				statement.execute("ALTER TABLE bms.asset_change ALTER COLUMN changes DROP NOT NULL");
+				assertVersionAndTableCount(connection);
+				var error = assertThrows(SQLException.class, () -> SchemaContractGuard.requireR3(connection));
+				assertEquals("55000", error.getSQLState());
+				assertTrue(error.getMessage().contains("Expected native JSONB audit diffs"));
+			} finally {
+				connection.rollback();
+			}
 			SchemaContractGuard.requireR3(connection);
 		}
 	}
@@ -52,10 +71,7 @@ public class R3SchemaContractGuardPostgresTest {
 
 	private static void assertRejected(String ddl) throws SQLException {
 		try (var connection = openFixture(); var statement = connection.createStatement()) {
-			try (var row = statement.executeQuery("SELECT current_database()")) {
-				assertTrue(row.next());
-				assertEquals("bms_test_r3_verification", row.getString(1));
-			}
+			requireDisposableDatabase(statement);
 			connection.setAutoCommit(false);
 			try {
 				SchemaContractGuard.requireR3(connection);
@@ -71,13 +87,20 @@ public class R3SchemaContractGuardPostgresTest {
 		}
 	}
 
+	private static void requireDisposableDatabase(Statement statement) throws SQLException {
+		try (var row = statement.executeQuery("SELECT current_database()")) {
+			assertTrue(row.next());
+			assertEquals("bms_test_r3_verification", row.getString(1));
+		}
+	}
+
 	private static void assertVersionAndTableCount(Connection connection) throws SQLException {
 		try (var statement = connection.createStatement(); var row = statement.executeQuery("""
 				SELECT installed_schema_version, (SELECT count(*) FROM pg_tables WHERE schemaname='bms')
 				FROM bms.site WHERE id=1
 				""")) {
 			assertTrue(row.next());
-			assertEquals(12, row.getInt(1));
+			assertEquals(15, row.getInt(1));
 			assertEquals(29, row.getInt(2));
 		}
 	}

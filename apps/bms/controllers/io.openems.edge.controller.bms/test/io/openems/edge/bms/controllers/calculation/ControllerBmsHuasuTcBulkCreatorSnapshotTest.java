@@ -40,23 +40,64 @@ public class ControllerBmsHuasuTcBulkCreatorSnapshotTest {
 		var config = mock(Config.class);
 		when(config.stringId()).thenReturn("1");
 		when(config.modbusId()).thenReturn("modbus0");
+		when(config.numberOfCells()).thenReturn(1);
 		var manager = mock(ComponentManager.class);
 		var bridge = mock(io.openems.edge.bms.bridge.modbus.api.BmsModbusBatchBridge.class);
 		var batch = new CompletedBatch("generation", 7, 1000, 2000,
-				Map.of("ta1", Outcome.FAILED, "tc", Outcome.FAILED));
+				Map.of("bmsHuasuTa-str1-cell1", Outcome.FAILED, "bmsHuasuTc-str1", Outcome.FAILED));
 		when(manager.getComponent("modbus0")).thenReturn(bridge);
+		when(manager.getComponent("bmsHuasuTa-str1-cell1")).thenReturn(mock(io.openems.edge.bms.drivers.huasu.ta.BmsHuasuTa.class));
+		when(manager.getComponent("bmsHuasuTc-str1")).thenReturn(mock(io.openems.edge.bms.drivers.huasu.tc.BmsHuasuTc.class));
 		when(bridge.getCompletedBatch()).thenReturn(batch);
 		when(bridge.acknowledgeProcessed("generation", 7)).thenReturn(true);
 		setField(controller, "config", config);
 		setField(controller, "componentManager", manager);
-		doNothing().when(controller).calculateNow(batch);
+		org.mockito.Mockito.doAnswer(call -> {
+			assertFalse("Gate must remain closed while the first calculation is in progress", controller.firstAcquisitionBatchComplete());
+			return null;
+		}).when(controller).calculateNow(batch);
 
 		controller.run();
 		controller.run();
 
 		verify(controller, times(1)).calculateNow(batch);
+		assertTrue(controller.firstAcquisitionBatchComplete());
 		verify(bridge, times(1)).acknowledgeProcessed("generation", 7);
 	}
+	@Test
+	public void startupRequiresEveryConfiguredAttemptAfterActivationButDoesNotRequireSuccess() {
+		var outcomes=new java.util.LinkedHashMap<String,Outcome>();
+		outcomes.put("bmsHuasuTc-str1",Outcome.SUCCESS);
+		outcomes.put("bmsHuasuTa-str1-cell1",Outcome.FAILED);
+		var partial=new CompletedBatch("new",1,1000,2000,outcomes);
+		assertFalse(ControllerBmsHuasuTcBulkCreatorImpl.startupBatchReady(partial,"1",2,1000));
+		outcomes.put("bmsHuasuTa-str1-cell2",Outcome.SKIPPED);
+		assertFalse(ControllerBmsHuasuTcBulkCreatorImpl.startupBatchReady(new CompletedBatch("new",2,1000,2000,outcomes),"1",2,1000));
+		outcomes.replaceAll((key,value)->Outcome.FAILED);
+		var failed=new CompletedBatch("new",3,1000,2000,outcomes);
+		assertTrue(ControllerBmsHuasuTcBulkCreatorImpl.startupBatchReady(failed,"1",2,1000));
+		assertFalse(ControllerBmsHuasuTcBulkCreatorImpl.startupBatchReady(failed,"1",2,1001));
+	}
+
+	@Test
+	public void preliminaryRegistrationBatchIsAcknowledgedWithoutCalculationOrOpeningStartupGate() throws Exception {
+		var controller=spy(new ControllerBmsHuasuTcBulkCreatorImpl());var config=mock(Config.class);
+		when(config.stringId()).thenReturn("1");when(config.numberOfCells()).thenReturn(2);when(config.modbusId()).thenReturn("modbus0");
+		var manager=mock(ComponentManager.class);var bridge=mock(io.openems.edge.bms.bridge.modbus.api.BmsModbusBatchBridge.class);
+		var batch=new CompletedBatch("new",1,1000,2000,Map.of("bmsHuasuTc-str1",Outcome.SUCCESS,"bmsHuasuTa-str1-cell1",Outcome.SUCCESS));
+		when(manager.getComponent("modbus0")).thenReturn(bridge);when(bridge.getCompletedBatch()).thenReturn(batch);when(bridge.acknowledgeProcessed("new",1)).thenReturn(true);
+		setField(controller,"config",config);setField(controller,"componentManager",manager);
+		controller.run();controller.run();
+		assertNull(controller.latestSnapshot());assertFalse(controller.firstAcquisitionBatchComplete());
+		verify(controller,times(0)).calculateNow(batch);verify(bridge,times(1)).acknowledgeProcessed("new",1);
+		// Complete outcomes do not bypass missing configured OpenEMS components.
+		var complete=new CompletedBatch("new",2,2000,3000,Map.of("bmsHuasuTc-str1",Outcome.FAILED,"bmsHuasuTa-str1-cell1",Outcome.FAILED,"bmsHuasuTa-str1-cell2",Outcome.FAILED));
+		when(bridge.getCompletedBatch()).thenReturn(complete);when(bridge.acknowledgeProcessed("new",2)).thenReturn(true);
+		controller.run();assertFalse(controller.firstAcquisitionBatchComplete());
+		verify(controller,times(0)).calculateNow(complete);verify(bridge,times(1)).acknowledgeProcessed("new",2);
+
+	}
+
 	@Test
 	public void onlySuccessfulSourcesAreFreshInACompletedBatch() {
 		var batch = new CompletedBatch("generation", 1, 1000, 2000,
