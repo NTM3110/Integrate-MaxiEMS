@@ -270,7 +270,6 @@
 	bnd.identity;id='io.openems.edge.monitoring',\
 	bnd.identity;id='io.openems.edge.moxa.api',\
 	bnd.identity;id='io.openems.edge.moxa.model',\
-	bnd.identity;id='io.openems.edge.network.manager',\
 	bnd.identity;id='io.openems.edge.notification.email',\
 	bnd.identity;id='io.openems.edge.pvinverter.callapi',\
 	bnd.identity;id='io.openems.edge.pvinverter.deye',\
@@ -625,7 +624,6 @@
 	io.openems.edge.monitoring;version=snapshot,\
 	io.openems.edge.moxa.api;version=snapshot,\
 	io.openems.edge.moxa.model;version=snapshot,\
-	io.openems.edge.network.manager;version=snapshot,\
 	io.openems.edge.notification.email;version=snapshot,\
 	io.openems.edge.pvinverter.callapi;version=snapshot,\
 	io.openems.edge.pvinverter.deye;version=snapshot,\

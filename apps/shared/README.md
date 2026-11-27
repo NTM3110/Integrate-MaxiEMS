@@ -2,9 +2,7 @@
 
 | Thư mục | Mã nguồn hiện có |
 |---|---|
-| `serial/` | `io.openems.edge.shared.serial`: repository cấu hình serial được tách khỏi BMS Core |
-| `tcp/` | Vị trí dành cho dịch vụ cấu hình TCP dùng chung; chưa có dịch vụ riêng để chuyển |
-| `ethernet/` | `io.openems.edge.shared.network` (NetworkManager của BMS) và `io.openems.edge.network.manager` (backend EMS hiện có) |
+| `ethernet/` | `io.openems.edge.shared.network` |
 | `lte/` | `io.openems.edge.modem.4g` |
 | `system/` | `io.openems.edge.shared.system` (host reboot) và `io.openems.edge.config.manager` (import/export OSGi config hiện có) |
 

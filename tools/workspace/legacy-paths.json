@@ -228,7 +228,6 @@
   "io.openems.edge.monitoring": "apps/ems/services/io.openems.edge.monitoring",
   "io.openems.edge.moxa.api": "platform/edge/io.openems.edge.moxa.api",
   "io.openems.edge.moxa.model": "apps/ems/services/io.openems.edge.moxa.model",
-  "io.openems.edge.network.manager": "apps/shared/ethernet/io.openems.edge.network.manager",
   "io.openems.edge.notification.email": "apps/ems/services/io.openems.edge.notification.email",
   "io.openems.edge.onewire.thermometer": "platform/devices/io.openems.edge.onewire.thermometer",
   "io.openems.edge.predictor.api": "platform/edge/io.openems.edge.predictor.api",

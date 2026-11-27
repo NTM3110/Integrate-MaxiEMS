@@ -28,7 +28,7 @@ def destination(name):
         return "apps/profile-meter/meters"
     if name in {"io.openems.edge.controller.maximeter", "io.openems.edge.controller.energy.calculator"}:
         return "apps/profile-meter/services"
-    shared = {"io.openems.edge.network.manager": "ethernet", "io.openems.edge.modem.4g": "lte", "io.openems.edge.config.manager": "system"}
+    shared = {"io.openems.edge.modem.4g": "lte", "io.openems.edge.config.manager": "system"}
     if name in shared:
         return "apps/shared/" + shared[name]
     if name.startswith("io.openems.backend."):
