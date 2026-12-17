@@ -61,13 +61,13 @@ class ReleaseInstallerTest(unittest.TestCase):
             result, capture = self.run_installer(
                 release, elsewhere, 'ssh', '--host', '192.0.2.10', '--user', 'admin',
                 '--identity', '/secure/deploy-key', '--deploy-option', 'demo',
-                '--kiosk', 'preserve')
+                '--migrate-profile', 'real-to-demo', '--kiosk', 'preserve')
 
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertEqual([
                 'deploy', '--payload', str(release / 'payload.zip'), '--host', '192.0.2.10',
                 '--user', 'admin', '--identity', '/secure/deploy-key', '--deploy-option', 'demo',
-                '--kiosk', 'preserve'], capture.read_text().splitlines())
+                '--migrate-profile', 'real-to-demo', '--kiosk', 'preserve'], capture.read_text().splitlines())
 
     def test_payload_override_is_rejected_in_both_forms(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -112,7 +112,7 @@ create_local_bootstrap() {
     : > "$temporary_root/deploy-key.pub"
 }
 cleanup_local_bootstrap() { :; }
-run_local --deploy-option demo --kiosk preserve
+run_local --deploy-option demo --migrate-profile real-to-demo --kiosk preserve
 '''
             environment = os.environ.copy()
             environment.update({
@@ -124,7 +124,8 @@ run_local --deploy-option demo --kiosk preserve
             self.assertEqual([
                 'deploy', '--host', '127.0.0.1', '--user', 'temporary-user', '--identity',
                 str(root / 'deploy-key'), '--payload', str(root / 'payload.zip'),
-                '--local-bootstrap', '--deploy-option', 'demo', '--kiosk', 'preserve'],
+                '--local-bootstrap', '--deploy-option', 'demo',
+                '--migrate-profile', 'real-to-demo', '--kiosk', 'preserve'],
                 capture.read_text().splitlines())
 
             rejected = subprocess.run(

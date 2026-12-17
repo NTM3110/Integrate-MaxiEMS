@@ -27,11 +27,30 @@ final class SchemaContractGuard {
 				    to_regclass('bms.schema_version') IS NULL
 				FROM bms.site WHERE id=1
 				"""); var result = query.executeQuery()) {
-			if (!result.next() || result.getInt(1) != 15 || result.getInt(2) != 29 || !result.getBoolean(3)) {
-				throw new SQLException("Expected pre-provisioned BMS R3 schema version 15 with 29 tables", "55000");
+			if (!result.next() || result.getInt(1) != 17 || result.getInt(2) != 29 || !result.getBoolean(3)) {
+				throw new SQLException("Expected pre-provisioned BMS R3 schema version 17 with 29 tables", "55000");
+			}
+		}
+		try (var query = connection.prepareStatement("""
+				SELECT EXISTS(SELECT 1 FROM information_schema.columns
+				    WHERE table_schema='bms' AND table_name='account' AND column_name='deleted_at'
+				        AND data_type='timestamp with time zone')
+				"""); var result = query.executeQuery()) {
+			if (!result.next() || !result.getBoolean(1)) {
+				throw new SQLException("Expected account deletion timestamp in bms.account", "55000");
 			}
 		}
 		assertTypedStorage(connection, true);
+		try (var query = connection.prepareStatement("""
+				SELECT count(*) = 3 FROM information_schema.columns
+				WHERE table_schema = 'bms' AND table_name = 'site'
+				    AND column_name IN ('tc_current_offset_modbus0', 'tc_current_offset_modbus1', 'tc_current_offset_modbus2')
+				    AND data_type = 'smallint' AND is_nullable = 'NO'
+				"""); var result = query.executeQuery()) {
+			if (!result.next() || !result.getBoolean(1)) {
+				throw new SQLException("Expected typed TC current offsets in bms.site", "55000");
+			}
+		}
 		try (var query = connection.prepareStatement("""
 				SELECT count(*) = 2 AND to_regprocedure('bms.audit_jsonb_diff(jsonb,jsonb)') IS NOT NULL
 				FROM information_schema.columns

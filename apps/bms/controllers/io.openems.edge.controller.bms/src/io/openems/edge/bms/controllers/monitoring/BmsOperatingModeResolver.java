@@ -19,7 +19,7 @@ final class BmsOperatingModeResolver {
 	private UUID lastGeneration;
 	private long lastSequence = -1;
 
-	public synchronized ModeEvidence resolve(BmsCalculationSnapshot snapshot, double domainCurrentA,
+	public synchronized ModeEvidence resolve(BmsCalculationSnapshot snapshot,
 			ActiveCalibrationContext context, double referenceFloatVoltageV, BmsMonitoringPolicy policy,
 			long nowMillis) {
 		var now = Instant.ofEpochMilli(nowMillis);
@@ -29,9 +29,10 @@ final class BmsOperatingModeResolver {
 					snapshot.sequence(), ModeQuality.STALE, "Current or snapshot evidence is stale");
 		}
 
+		double tcCurrentA = snapshot.stringCurrent();
 		var processMode = processMode(context == null ? null : context.processType());
 		if (processMode != null && processMode != OperatingMode.FLOAT) {
-			if (!directionConsistent(processMode, domainCurrentA, policy.currentDeadbandA())) {
+			if (!directionConsistent(processMode, tcCurrentA, policy.currentDeadbandA())) {
 				this.reset();
 				return candidate(snapshot, now, ModeSource.ACTIVE_CALIBRATION,
 						"Active process and current direction are inconsistent");
@@ -44,7 +45,7 @@ final class BmsOperatingModeResolver {
 					"Resolved from active calibration process and fresh current");
 		}
 
-		OperatingMode inferred = infer(snapshot, domainCurrentA, referenceFloatVoltageV, processMode, policy);
+		OperatingMode inferred = infer(snapshot, tcCurrentA, referenceFloatVoltageV, processMode, policy);
 		ModeSource source = processMode == OperatingMode.FLOAT ? ModeSource.ACTIVE_CALIBRATION
 				: ModeSource.TELEMETRY_INFERENCE;
 		if (!isNewSnapshot(snapshot)) {
@@ -84,13 +85,13 @@ final class BmsOperatingModeResolver {
 	private static OperatingMode infer(BmsCalculationSnapshot snapshot, double current, double floatVoltage,
 			OperatingMode processMode, BmsMonitoringPolicy policy) {
 		double deadband = policy.currentDeadbandA();
-		if (current > deadband) return OperatingMode.DISCHARGING;
+		if (current < -deadband) return OperatingMode.DISCHARGING;
 		boolean nearFloat = finite(snapshot.stringVoltage()) && Double.isFinite(floatVoltage)
 				&& Math.abs(snapshot.stringVoltage() - floatVoltage) <= policy.floatVoltageToleranceV();
 		if (processMode == OperatingMode.FLOAT) {
-			return current <= deadband && nearFloat ? OperatingMode.FLOAT : OperatingMode.UNKNOWN;
+			return nearFloat ? OperatingMode.FLOAT : OperatingMode.UNKNOWN;
 		}
-		if (current < -deadband) return nearFloat ? OperatingMode.FLOAT : OperatingMode.CHARGING;
+		if (current > deadband) return nearFloat ? OperatingMode.FLOAT : OperatingMode.CHARGING;
 		if (!Double.isFinite(floatVoltage)) return OperatingMode.UNKNOWN;
 		return nearFloat ? OperatingMode.FLOAT : OperatingMode.IDLE;
 	}
@@ -108,8 +109,8 @@ final class BmsOperatingModeResolver {
 
 	private static boolean directionConsistent(OperatingMode mode, double current, double deadband) {
 		return switch (mode) {
-		case CHARGING -> current < -deadband;
-		case DISCHARGING -> current > deadband;
+		case CHARGING -> current > deadband;
+		case DISCHARGING -> current < -deadband;
 		case IDLE -> Math.abs(current) <= deadband;
 		default -> true;
 		};

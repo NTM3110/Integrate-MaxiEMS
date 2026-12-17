@@ -1,4 +1,6 @@
 using System.Collections.Immutable;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Maxiems.Deployer.Core.Contracts;
 using static Maxiems.Deployer.Infrastructure.OpenEms.OpenEmsComponentMapping;
 
@@ -6,6 +8,10 @@ namespace Maxiems.Deployer.Infrastructure.OpenEms;
 
 public sealed class OpenEmsComponentReconciler
 {
+    private const string Rrd4jComponentId = "rrd4j0";
+    private const string Rrd4jFactoryPid = "Timedata.Rrd4j";
+    private const string EnabledProperty = "enabled";
+
     private readonly OpenEmsJsonRpcClient client;
     private readonly int readBackAttempts;
     private readonly TimeSpan readBackDelay;
@@ -56,7 +62,8 @@ public sealed class OpenEmsComponentReconciler
                 continue;
             }
             entries.Add(new OpenEmsManagedCheckpointEntry(desired.Id, desired.FactoryPid, existing,
-                desired.Properties.Select(property => property.Name).ToImmutableArray()));
+                desired.Properties.Select(property => property.Name).ToImmutableArray(),
+                AllowsRrd4jRemoval(desired)));
         }
         return new(entries.ToImmutable());
     }
@@ -70,6 +77,11 @@ public sealed class OpenEmsComponentReconciler
         {
             if (entry.Before is not null)
             {
+                if (entry.AllowRrd4jRemoval)
+                {
+                    await this.RestoreRrd4jAsync(entry.Before, cancellationToken).ConfigureAwait(false);
+                    continue;
+                }
                 await this.client.UpdateComponentAsync(entry.Before.Id,
                     ToRestoredPropertyArray(entry.Before.Properties, entry.ManagedProperties), cancellationToken)
                     .ConfigureAwait(false);
@@ -100,6 +112,11 @@ public sealed class OpenEmsComponentReconciler
                 }
                 continue;
             }
+            if (entry.AllowRrd4jRemoval)
+            {
+                await this.VerifyRrd4jAsync(entry.Before, current, cancellationToken).ConfigureAwait(false);
+                continue;
+            }
             if (!current.TryGetValue(entry.Before.Id, out var actual) || !SnapshotsEqual(entry.Before, actual))
             {
                 throw new OpenEmsReconciliationException(entry.Before.Id, ["snapshot"]);
@@ -117,6 +134,7 @@ public sealed class OpenEmsComponentReconciler
         var before = await client.GetEdgeConfigAsync(cancellationToken).ConfigureAwait(false);
         var rollback = new Stack<RollbackAction>();
         var results = ImmutableArray.CreateBuilder<ComponentUpsertResult>();
+        var allowRrd4jRemoval = manifest.Components.Any(AllowsRrd4jRemoval);
         var currentKey = manifest.Components[0].Id ?? manifest.Components[0].FactoryPid;
         var recoveryInvoked = false;
         async Task RecoverOnceAsync(CancellationToken token)
@@ -158,21 +176,36 @@ public sealed class OpenEmsComponentReconciler
 
                 rollback.Push(new(existing.Id, existing.FactoryPid, existing,
                     desired.Properties.Select(property => property.Name).ToImmutableArray()));
-                await client.UpdateComponentAsync(existing.Id, ToMigratedPropertyArray(desired),
-                    cancellationToken).ConfigureAwait(false);
+                var properties = ToMigratedPropertyArray(desired);
+                if (AllowsRrd4jRemoval(desired))
+                {
+                    if (!await this.UpdateExistingRrd4jAsync(properties, cancellationToken).ConfigureAwait(false))
+                    {
+                        results.Add(Result(desired, existing.Id, ComponentUpsertAction.SkippedMissing));
+                        continue;
+                    }
+                }
+                else
+                {
+                    await client.UpdateComponentAsync(existing.Id, properties, cancellationToken).ConfigureAwait(false);
+                }
                 var updated = await ReadBackAsync(desired, existing, recovery, cancellationToken).ConfigureAwait(false);
-                results.Add(Result(desired, updated.Id, ComponentUpsertAction.Updated));
+                results.Add(updated is null
+                    ? Result(desired, existing.Id, ComponentUpsertAction.SkippedMissing)
+                    : Result(desired, updated.Id, ComponentUpsertAction.Updated));
             }
             return new(results.ToImmutable());
         }
         catch (Exception exception) when (exception is not OperationCanceledException
             || !cancellationToken.IsCancellationRequested)
         {
-            throw await RollBackAndWrapAsync(currentKey, before, rollback, exception).ConfigureAwait(false);
+            throw await RollBackAndWrapAsync(currentKey, before, rollback, exception, allowRrd4jRemoval)
+                .ConfigureAwait(false);
         }
         catch (OperationCanceledException exception)
         {
-            throw await RollBackAndWrapAsync(currentKey, before, rollback, exception).ConfigureAwait(false);
+            throw await RollBackAndWrapAsync(currentKey, before, rollback, exception, allowRrd4jRemoval)
+                .ConfigureAwait(false);
         }
     }
 
@@ -180,9 +213,10 @@ public sealed class OpenEmsComponentReconciler
         ComponentDefinition desired,
         Func<CancellationToken, Task>? convergenceRecovery,
         CancellationToken cancellationToken) =>
-        await this.ReadBackAsync(desired, null, convergenceRecovery, cancellationToken).ConfigureAwait(false);
+        await this.ReadBackAsync(desired, null, convergenceRecovery, cancellationToken).ConfigureAwait(false)
+        ?? throw new OpenEmsReconciliationException(desired.Id ?? desired.FactoryPid, ["presence"]);
 
-    private async Task<OpenEmsComponentSnapshot> ReadBackAsync(
+    private async Task<OpenEmsComponentSnapshot?> ReadBackAsync(
         ComponentDefinition desired,
         OpenEmsComponentSnapshot? preserveFrom,
         Func<CancellationToken, Task>? convergenceRecovery,
@@ -193,6 +227,8 @@ public sealed class OpenEmsComponentReconciler
         {
             var actual = FindExisting(desired,
                 await client.GetEdgeConfigAsync(cancellationToken).ConfigureAwait(false));
+            if (actual is null && AllowsRrd4jRemoval(desired))
+                return null;
             differences = actual is null
                 ? desired.Properties.Select(property => property.Name).ToList()
                 : preserveFrom is null
@@ -220,7 +256,8 @@ public sealed class OpenEmsComponentReconciler
         string currentKey,
         IReadOnlyDictionary<string, OpenEmsComponentSnapshot> before,
         Stack<RollbackAction> rollback,
-        Exception failure)
+        Exception failure,
+        bool allowRrd4jRemoval)
     {
         var rollbackFailures = new List<Exception>();
         var hadRollbackActions = rollback.Count != 0;
@@ -236,6 +273,10 @@ public sealed class OpenEmsComponentReconciler
                     {
                         await client.DeleteComponentAsync(componentId, CancellationToken.None).ConfigureAwait(false);
                     }
+                }
+                else if (allowRrd4jRemoval && IsManagedRrd4j(action.Before))
+                {
+                    await this.RestoreRrd4jAsync(action.Before, CancellationToken.None).ConfigureAwait(false);
                 }
                 else
                 {
@@ -253,7 +294,7 @@ public sealed class OpenEmsComponentReconciler
         {
             try
             {
-                await VerifySnapshotAsync(before).ConfigureAwait(false);
+                await VerifySnapshotAsync(before, allowRrd4jRemoval).ConfigureAwait(false);
             }
             catch (Exception exception)
             {
@@ -271,15 +312,25 @@ public sealed class OpenEmsComponentReconciler
         return new(key, differences, failure, rollbackFailure);
     }
 
-    private async Task VerifySnapshotAsync(IReadOnlyDictionary<string, OpenEmsComponentSnapshot> expected)
+    private async Task VerifySnapshotAsync(
+        IReadOnlyDictionary<string, OpenEmsComponentSnapshot> expected,
+        bool allowRrd4jRemoval)
     {
         var actual = await client.GetEdgeConfigAsync(CancellationToken.None).ConfigureAwait(false);
-        if (actual.Count != expected.Count)
+        var removedRrd4jCount = allowRrd4jRemoval
+            && expected.TryGetValue(Rrd4jComponentId, out var rrd4j) && IsManagedRrd4j(rrd4j)
+            && !actual.ContainsKey(Rrd4jComponentId) ? 1 : 0;
+        if (actual.Count != expected.Count - removedRrd4jCount)
         {
             throw new OpenEmsJsonRpcException("Rollback component count does not match the pre-run snapshot.");
         }
         foreach (var component in expected)
         {
+            if (allowRrd4jRemoval && IsManagedRrd4j(component.Value))
+            {
+                await this.VerifyRrd4jAsync(component.Value, actual, CancellationToken.None).ConfigureAwait(false);
+                continue;
+            }
             if (!actual.TryGetValue(component.Key, out var restored)
                 || !SnapshotsEqual(component.Value, restored))
             {
@@ -288,6 +339,76 @@ public sealed class OpenEmsComponentReconciler
             }
         }
     }
+
+    private static bool AllowsRrd4jRemoval(ComponentDefinition desired) =>
+        desired.UpdateOnly && desired.Id == Rrd4jComponentId && desired.FactoryPid == Rrd4jFactoryPid
+        && desired.Properties.Length == 1 && desired.Properties[0] is
+            { Name: EnabledProperty, Value: ComponentBooleanValue { Value: false } };
+
+    private static bool IsManagedRrd4j(OpenEmsComponentSnapshot component) =>
+        component.Id == Rrd4jComponentId && component.FactoryPid == Rrd4jFactoryPid;
+
+    private async Task<bool> UpdateExistingRrd4jAsync(JsonArray properties, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await this.client.UpdateComponentAsync(Rrd4jComponentId, properties, cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+        catch (OpenEmsJsonRpcException)
+        {
+            // A concurrent Felix deletion can race the previous read. Only confirmed absence is harmless.
+            var current = await this.client.GetEdgeConfigAsync(cancellationToken).ConfigureAwait(false);
+            if (!current.ContainsKey(Rrd4jComponentId))
+                return false;
+            throw;
+        }
+    }
+
+    private async Task RestoreRrd4jAsync(OpenEmsComponentSnapshot before, CancellationToken cancellationToken)
+    {
+        var current = await this.client.GetEdgeConfigAsync(cancellationToken).ConfigureAwait(false);
+        if (Rrd4jCheckpointMatches(before, current))
+            return;
+        if (!IsManagedRrd4j(current[Rrd4jComponentId]))
+            throw new OpenEmsReconciliationException(Rrd4jComponentId, ["factoryPid"]);
+
+        var enabled = new Dictionary<string, JsonElement>();
+        if (before.Properties.TryGetValue(EnabledProperty, out var previousValue))
+            enabled.Add(EnabledProperty, previousValue);
+        await this.UpdateExistingRrd4jAsync(ToRestoredPropertyArray(enabled, [EnabledProperty]), cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private async Task VerifyRrd4jAsync(
+        OpenEmsComponentSnapshot before,
+        IReadOnlyDictionary<string, OpenEmsComponentSnapshot> current,
+        CancellationToken cancellationToken)
+    {
+        for (var attempt = 0; attempt < this.readBackAttempts; attempt++)
+        {
+            if (Rrd4jCheckpointMatches(before, current))
+                return;
+            if (attempt < this.readBackAttempts - 1)
+            {
+                await Task.Delay(this.readBackDelay, cancellationToken).ConfigureAwait(false);
+                current = await this.client.GetEdgeConfigAsync(cancellationToken).ConfigureAwait(false);
+            }
+        }
+        throw new OpenEmsReconciliationException(Rrd4jComponentId,
+            IsManagedRrd4j(current[Rrd4jComponentId]) ? [EnabledProperty] : ["factoryPid"]);
+    }
+
+    private static bool Rrd4jCheckpointMatches(
+        OpenEmsComponentSnapshot before,
+        IReadOnlyDictionary<string, OpenEmsComponentSnapshot> current) =>
+        !current.TryGetValue(Rrd4jComponentId, out var actual)
+        || (IsManagedRrd4j(actual) && JsonElement.DeepEquals(EffectiveRrd4jEnabled(before), EffectiveRrd4jEnabled(actual)));
+
+    private static JsonElement EffectiveRrd4jEnabled(OpenEmsComponentSnapshot component) =>
+        component.Properties.TryGetValue(EnabledProperty, out var value) && value.ValueKind != JsonValueKind.Null
+            ? value
+            : JsonSerializer.SerializeToElement(true); // Timedata.Rrd4j metatype default
 
     private async Task<string?> FindCreatedIdAsync(
         string? expectedId,

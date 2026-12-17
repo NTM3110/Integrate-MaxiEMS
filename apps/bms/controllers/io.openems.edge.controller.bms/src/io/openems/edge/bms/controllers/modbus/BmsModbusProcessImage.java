@@ -1,6 +1,7 @@
 package io.openems.edge.bms.controllers.modbus;
 
 import java.util.Map;
+import java.util.function.IntSupplier;
 import java.util.function.Supplier;
 
 import com.ghgande.j2mod.modbus.procimg.DigitalIn;
@@ -23,9 +24,16 @@ public class BmsModbusProcessImage implements ProcessImage {
 	}
 
 	private final Supplier<Map<Integer, MonitoringData>> monitoringFrames;
+	private final IntSupplier dataAlarmSelection;
 
 	public BmsModbusProcessImage(Supplier<Map<Integer, MonitoringData>> monitoringFrames) {
+		this(monitoringFrames, () -> BmsMonitoringModbusMap.ALL_DATA_ALARM_MASK);
+	}
+
+	public BmsModbusProcessImage(Supplier<Map<Integer, MonitoringData>> monitoringFrames,
+			IntSupplier dataAlarmSelection) {
 		this.monitoringFrames = monitoringFrames;
+		this.dataAlarmSelection = dataAlarmSelection;
 	}
 
 	@Override
@@ -54,7 +62,7 @@ public class BmsModbusProcessImage implements ProcessImage {
 			}
 			// Capture one immutable provider frame for the complete FC4 request.
 			var registers = BmsMonitoringModbusMap.registers(data.frame(), firstAddress, lastAddress,
-					data.configuredCellCount());
+					data.configuredCellCount(), this.dataAlarmSelection.getAsInt());
 			int cellCount = registers.get(BmsMonitoringModbusMap.CONFIGURED_CELL_COUNT_ADDRESS);
 			int lastSupportedAddress = BmsMonitoringModbusMap.CONFIGURED_CELL_COUNT_ADDRESS
 					+ cellCount * BmsMonitoringModbusMap.REGISTERS_PER_CELL;
@@ -62,9 +70,11 @@ public class BmsModbusProcessImage implements ProcessImage {
 				throw new IllegalAddressException("Input register range exceeds the configured cell count");
 			}
 			for (var i = 0; i < count; i++) {
-				var value = registers.get(firstAddress + i);
+				int address = firstAddress + i;
+				// Retired relative addresses remain zero padding in a contiguous FC4 response.
+				var value = address == 37 || address == 38 ? Integer.valueOf(0) : registers.get(address);
 				if (value == null) throw new IllegalArgumentException("Unsupported BMS monitoring address "
-						+ (firstAddress + i));
+						+ address);
 				result[i] = new SimpleInputRegister(value);
 			}
 		} catch (IllegalArgumentException e) {

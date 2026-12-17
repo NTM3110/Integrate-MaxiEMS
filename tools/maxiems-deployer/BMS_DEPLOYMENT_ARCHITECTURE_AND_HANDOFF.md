@@ -1920,18 +1920,19 @@ marker, the setup helper seeds the selected three bridges only when all three
 managed bridge config paths are absent. If any managed bridge path exists, it
 preserves every bridge, writes no marker, and stops for an explicit migration.
 
-Nếu bỏ option, profile là `real`. Ở fresh install, helper tạo ba
-`Bridge.Modbus.Serial` cùng logical IDs `modbus0`, `modbus1`, `modbus2`:
+Nếu bỏ option, profile là `real`. Khi cài mới, helper tạo các bridge
+`Bridge.BmsModbus.Serial` theo profile:
 
 | Profile | modbus0 | modbus1 | modbus2 |
 | --- | --- | --- | --- |
 | real | `/dev/ttyS1` | `/dev/ttyS7` | `/dev/ttyS9` |
-| demo | `/dev/ttyBMS1` | `/dev/ttyBMS3` | `/dev/ttyBMS5` |
+| demo | `/dev/ttyBMS1` | `/dev/ttyBMS3` | Chưa tạo |
 
 Các bridge dùng 9600, 8 data bits, parity NONE, stop bit ONE. Update không ghi
 đè bridge. `/var/lib/maxiems/state/bms/deployment-profile` khóa lựa chọn để một
-lần deploy sau không vô tình đổi real thành demo hoặc ngược lại. Demo pair thứ
-ba cần simulator `/dev/ttyBMS6`; deployer chỉ sở hữu OpenEMS endpoint.
+lần deploy sau không vô tình đổi real thành demo hoặc ngược lại. Lệnh
+`--migrate-profile real-to-demo` lưu đường dẫn cổng thật, chuyển hai bridge đầu
+sang PTY và vô hiệu hóa `modbus2`. Service simulator CSV tạo hai cặp PTY.
 
 Payload builder không tin active config từ dist đầu vào. Nó validate
 `config/device-config.bms.example.json`, yêu cầu `device.product=bms`, NTP,

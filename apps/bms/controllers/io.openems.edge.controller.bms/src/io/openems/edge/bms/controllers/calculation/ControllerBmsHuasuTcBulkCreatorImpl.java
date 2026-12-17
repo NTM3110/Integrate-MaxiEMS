@@ -41,6 +41,7 @@ import io.openems.edge.bms.drivers.huasu.ta.BmsHuasuTa;
 import io.openems.edge.bms.drivers.huasu.tc.BmsHuasuTc;
 import io.openems.edge.common.channel.Doc;
 import io.openems.edge.common.channel.value.Value;
+import io.openems.edge.bridge.modbus.api.AbstractOpenemsModbusComponent;
 import io.openems.edge.bridge.modbus.api.ModbusComponent;
 import io.openems.edge.bms.bridge.modbus.api.BmsModbusBatchBridge;
 import io.openems.edge.bms.bridge.modbus.api.BmsModbusBatchBridge.CompletedBatch;
@@ -56,12 +57,12 @@ import io.openems.edge.bms.service.reference.contracts.ActiveCalibrationEstimato
 import io.openems.edge.bms.service.reference.contracts.InitialBaselineReferenceDatasetProvider;
 import io.openems.edge.bms.service.calibration.model.ActiveCalibrationEstimatorContext;
 import io.openems.edge.bms.service.calibration.model.InitialBaselineReferenceDataset;
-import io.openems.edge.bms.service.monitoring.model.BmsCurrentDirectionMapping;
 import io.openems.edge.bms.service.calculation.model.BmsCalculationSnapshot;
 import io.openems.edge.bms.service.calculation.model.BmsCalculationSnapshot.EstimatorProvenance;
 import io.openems.edge.bms.service.calculation.model.BmsCalculationSnapshot.EstimatorQuality;
 import io.openems.edge.bms.service.calculation.model.BmsCalculationSnapshot.EstimatorReferenceIdentity;
 import io.openems.edge.bms.service.calculation.model.SocEstimatorCheckpoint;
+import io.openems.edge.bms.service.maintenance.contracts.TcCurrentOffsetService;
 import io.openems.edge.bms.service.strings.model.SocCheckpointPolicy;
 
 /**
@@ -90,6 +91,8 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 	private volatile InitialBaselineReferenceDatasetProvider baselineProvider;
 	@Reference(cardinality = ReferenceCardinality.OPTIONAL, policy = ReferencePolicy.DYNAMIC)
 	private volatile ActiveCalibrationEstimatorContextProvider activeEstimatorContextProvider;
+	@Reference(cardinality = ReferenceCardinality.OPTIONAL, policy = ReferencePolicy.DYNAMIC)
+	private volatile TcCurrentOffsetService tcCurrentOffsetService;
 	private volatile SocEstimatorCheckpointStore checkpointStore;
 
 	private final Map<Integer, SoCEngine> socEngines = new HashMap<>();
@@ -227,7 +230,6 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 
 	private void apply(Config config) {
 		EstimatorMode.parse(config.estimatorMode());
-		BmsCurrentDirectionMapping.parse(config.dischargeCurrentDirection());
 		var checkpointPolicy = SocCheckpointPolicy.parse(config.socCheckpointPolicy());
 		if (config.stringKey() == null || config.stringKey().isBlank()
 				|| config.estimatorMaximumGapSeconds() <= 0 || config.baselineReferenceFreshnessSeconds() <= 0
@@ -264,7 +266,7 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 		BmsModbusBatchBridge batchBridge = null;
 		boolean startupBatchAttempt = false;
 		try {
-			var bridgeId = this.config.modbusId().split(",", 2)[0].trim();
+			var bridgeId = this.configuredBridgeId();
 			var bridge = this.componentManager.getComponent(bridgeId);
 			if (bridge instanceof BmsModbusBatchBridge foundBridge) {
 				batchBridge = foundBridge;
@@ -367,6 +369,23 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 		return batch == null ? !communicationFailed : batch.outcomes().get(sourceId) == Outcome.SUCCESS;
 	}
 
+	private String configuredBridgeId() {
+		return this.config.modbusId().split(",", 2)[0].trim();
+	}
+
+	private int currentOffsetRaw(BmsHuasuTc tc) {
+		var configured = tc == null ? null : tc.getTcCurrentOffsetRaw();
+		if (configured != null) {
+			return configured;
+		}
+		var offsetService = this.tcCurrentOffsetService;
+		if (offsetService == null || !(tc instanceof AbstractOpenemsModbusComponent modbusTc)
+				|| !Integer.valueOf(TcCurrentOffsetService.TC_UNIT_ID).equals(modbusTc.getUnitId())) {
+			return 0;
+		}
+		return offsetService.offsetRaw(this.configuredBridgeId());
+	}
+
 	/**
 	 * Runs one scheduled calculation. The JSON API never invokes this method; it
 	 * reads only the last immutable snapshot published at the end of this method.
@@ -419,26 +438,27 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 		this.calculatedStringSoh = null;
 		var tc = this.tc();
 		var currentValue = tc.getStringCurrent();
-		var rawCurrent = currentValue.get();
 		var tcCommunicationFailed = !sourceFreshInBatch(batch, tc.id(),
 				tc instanceof ModbusComponent modbusComponent && modbusComponent.getModbusCommunicationFailed());
-		var ambientRaw = tcCommunicationFailed ? null : tc.getAmbientTemperature().get();
+		var ambientValue = tcCommunicationFailed ? null : tc.getAmbientTemperature();
+		var ambientRaw = ambientValue == null ? null : ambientValue.get();
 		var previousSnapshot = this.latestSnapshot;
-		var currentProvenance = adaptCurrent(currentValue, tcCommunicationFailed, previousSnapshot,
-				this.snapshotGenerationStartedAt);
+		var ambientMeasuredAt = ambientRaw == null ? null : measurementTimestamp(ambientValue);
+		var hasFreshAmbient = ambientMeasuredAt != null && ambientMeasuredAt > this.snapshotGenerationStartedAt
+				&& (previousSnapshot == null || ambientMeasuredAt > previousSnapshot.capturedAt());
 		/*
 		 * BmsHuasuTcImpl already converts the Modbus signed-magnitude word to a
-		 * signed value in deciamperes. Decode it exactly once in the driver; here
-		 * only scale deciamperes to amperes.
+		 * signed value in deciamperes. Apply the signed software offset in the
+		 * same units before converting to amperes.
 		 */
+		var currentProvenance = adaptCurrent(currentValue, tcCommunicationFailed, previousSnapshot,
+				this.snapshotGenerationStartedAt, this.currentOffsetRaw(tc));
 		var hasCurrent = currentProvenance.current() != null
 				&& currentProvenance.quality() == BmsCalculationSnapshot.CurrentQuality.FRESH;
 		var current = hasCurrent ? currentProvenance.current() : 0d;
 		var estimatorMode = EstimatorMode.parse(this.config.estimatorMode());
 		var estimatorInputs = estimatorMode.baselineAware()
 				? this.estimatorInputs(cycleAt) : EstimatorInputs.empty();
-		var domainCurrent = hasCurrent
-				? BmsCurrentDirectionMapping.parse(this.config.dischargeCurrentDirection()).toDomainCurrent(current) : null;
 		var count = this.config.numberOfCells();
 		this.prepareEstimatorState(estimatorInputs, count, currentProvenance.measuredAt());
 		var voltages = new Double[count];
@@ -450,13 +470,6 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 		var availabilityWarnings = new String[count];
 		var cellMeasuredAts = new Long[count];
 		var cellQualities = new BmsCalculationSnapshot.CellQuality[count];
-		/*
-		 * A TC ambient/current value alone is not a successful BMS interval: if all
-		 * TA modules fail, refreshing the snapshot timestamp from TC would keep
-		 * stale cell values live forever. A cycle is successful only when at least
-		 * one TA channel supplied data; a single missing TA therefore remains a
-		 * partial interval and does not count as a whole-interval failure.
-		 */
 		var hasTaMeasurements = false;
 		var calculatedSocCount = 0;
 		var calculatedSohCount = 0;
@@ -560,10 +573,10 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 						&& estimator.isUsableVoltage(voltages[offset])
 								? estimator.initialSoCFromVoltage(voltages[offset]) * 100d : null;
 				var capacity = estimatorInputs.capacityAh(cell);
-				var stableFloat = this.stableFloat(cell, voltages[offset], domainCurrent,
+				var stableFloat = this.stableFloat(cell, voltages[offset], currentProvenance.current(),
 						currentProvenance.measuredAt(), hasCurrent, capacity != null);
 				var result = PerCellSocEstimator.update(this.estimatorStates.get(cell),
-						estimatorInputs.referenceIdentity(), capacity, domainCurrent,
+						estimatorInputs.referenceIdentity(), capacity, currentProvenance.current(),
 						currentProvenance.measuredAt(), hasCurrent, voltageFallback, stableFloat,
 						this.config.estimatorTimeScale(),
 						this.config.estimatorMaximumGapSeconds() * 1_000L);
@@ -622,9 +635,11 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 		// provide values. Missing device data is represented only on that cell.
 		var stringWarning = tcCommunicationFailed
 				? "MODBUS_COMMUNICATION_FAILED" : null;
-		if (hasTaMeasurements || hasWarning(availabilityWarnings) || stringWarning != null) {
+		// TC readings can refresh the frame while TA cells keep their own measurement ages.
+		var hasMeasurements = hasTaMeasurements || hasCurrent || hasFreshAmbient;
+		if (hasMeasurements || hasWarning(availabilityWarnings) || stringWarning != null) {
 			long capturedAt;
-			if (hasTaMeasurements) {
+			if (hasMeasurements) {
 				capturedAt = cycleAt;
 				this.lastSuccessfulCaptureAt = capturedAt;
 				this.firstFailedCycleAt = 0;
@@ -634,11 +649,14 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 				}
 				capturedAt = this.lastSuccessfulCaptureAt != 0 ? this.lastSuccessfulCaptureAt : this.firstFailedCycleAt;
 			}
-			this.publishSnapshot(previousSnapshot, currentProvenance, ambientRaw, count, voltages, temperatures,
+			// Ambient has no separate quality field in the monitoring snapshot. Do not
+			// let a missing or unchanged TC channel look fresh when TA data refreshes it.
+			var ambient = hasFreshAmbient ? ambientTemperature(ambientRaw) : null;
+			this.publishSnapshot(previousSnapshot, currentProvenance, ambient, count, voltages, temperatures,
 					resistances, socs, sohs, irs, availabilityWarnings, cellMeasuredAts, cellQualities,
 					stringWarning, capturedAt, estimatorInputs);
 		}
-		return hasTaMeasurements;
+		return hasMeasurements;
 	}
 
 	/** Returns the last fully completed generation through one volatile read. */
@@ -767,11 +785,11 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 				.ifPresent(this.estimatorStates::putAll);
 	}
 
-	private boolean stableFloat(int cell, Double voltage, Double domainCurrent, Long currentMeasuredAt,
+	private boolean stableFloat(int cell, Double voltage, Double tcCurrentA, Long currentMeasuredAt,
 			boolean currentFresh, boolean hasCapacityReference) {
-		if (!hasCapacityReference || !currentFresh || domainCurrent == null || !Double.isFinite(domainCurrent)
+		if (!hasCapacityReference || !currentFresh || tcCurrentA == null || !Double.isFinite(tcCurrentA)
 				|| currentMeasuredAt == null || voltage == null || !Double.isFinite(voltage)
-				|| Math.abs(domainCurrent) > this.config.estimatorFloatCurrentDeadbandA()
+				|| Math.abs(tcCurrentA) > this.config.estimatorFloatCurrentDeadbandA()
 				|| Math.abs(voltage - this.config.cellFloatVoltage()) > this.config.estimatorFloatVoltageToleranceV()) {
 			this.floatCandidateSince.remove(cell);
 			return false;
@@ -878,7 +896,7 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 	}
 
 	private void publishSnapshot(BmsCalculationSnapshot previousSnapshot, CurrentProvenance currentProvenance,
-			Integer ambientRaw, int count,
+			Double ambientTemperature, int count,
 			Double[] voltages,
 			Double[] temperatures, Double[] resistances, Double[] socs, Double[] sohs, Double[] irs,
 			String[] availabilityWarnings, Long[] cellMeasuredAts,
@@ -908,7 +926,6 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 		var minTemperature = Helper.getMinTemperatureBattery(count, liveTemperatures);
 		var maxResistance = Helper.getMaxResistanceBattery(count, liveResistances);
 		var minResistance = Helper.getMinResistanceBattery(count, liveResistances);
-		var ambientTemperature = ambientTemperature(ambientRaw, previousSnapshot);
 		var baselineEstimator = EstimatorMode.parse(this.config.estimatorMode()).baselineAware();
 		var complete = new BmsCalculationSnapshot(this.snapshotGeneration, ++this.snapshotSequence, capturedAt, count,
 				ambientTemperature,
@@ -928,7 +945,7 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 						: legacyProvenance("LEGACY_AGGREGATE", this.calculatedStringSoc, "Legacy string SoC aggregate"),
 				baselineEstimator ? aggregateProvenance(this.calculatedStringSoh, cells, false)
 						: legacyProvenance("LEGACY_AGGREGATE", this.calculatedStringSoh, "Legacy string SoH aggregate"),
-				this.config.configVersionId() > 0 ? this.config.configVersionId() : null);
+				this.config.configVersionId() > 0 ? this.config.configVersionId() : null, currentProvenance.rawTcCurrentA());
 
 		// This is the only publication point. Readers see the previous complete
 		// generation or this complete generation, never the local work in progress.
@@ -956,48 +973,52 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 	}
 
 	static CurrentProvenance adaptCurrent(Value<Integer> value, boolean communicationFailed,
-			BmsCalculationSnapshot previousSnapshot, long generationStartedAt) {
+			BmsCalculationSnapshot previousSnapshot, long generationStartedAt, int offsetRaw) {
 		var rawCurrent = value == null ? null : value.get();
-		var sourceMeasuredAt = rawCurrent == null || value.getTimestamp() == null ? null
-				: value.getTimestamp().atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
-		var current = rawCurrent == null ? null : rawCurrent / 10d;
+		var sourceMeasuredAt = rawCurrent == null ? null : measurementTimestamp(value);
+		var current = rawCurrent == null ? null : (rawCurrent + offsetRaw) / 10d;
+		var rawTcCurrentA = rawCurrent == null ? null : rawCurrent / 10d;
 
 		if (communicationFailed) {
-			return retainCurrent(current, sourceMeasuredAt, previousSnapshot,
+			return retainCurrent(current, rawTcCurrentA, sourceMeasuredAt, previousSnapshot,
 					BmsCalculationSnapshot.CurrentQuality.COMMUNICATION_FAILED, "MODBUS_COMMUNICATION_FAILED");
 		}
 		if (rawCurrent == null) {
-			if (previousSnapshot != null && previousSnapshot.stringCurrent() != null) {
-				return new CurrentProvenance(previousSnapshot.stringCurrent(), previousSnapshot.currentMeasuredAt(),
-						BmsCalculationSnapshot.CurrentQuality.MISSING, "CURRENT_DATA_UNAVAILABLE");
-			}
-			return new CurrentProvenance(null, null, BmsCalculationSnapshot.CurrentQuality.MISSING,
-					"CURRENT_DATA_UNAVAILABLE");
+			return retainCurrent(null, null, null, previousSnapshot,
+					BmsCalculationSnapshot.CurrentQuality.MISSING, "CURRENT_DATA_UNAVAILABLE");
 		}
 		if (sourceMeasuredAt == null) {
-			return new CurrentProvenance(current, null, BmsCalculationSnapshot.CurrentQuality.TIMESTAMP_MISSING,
+			return new CurrentProvenance(current, rawTcCurrentA, null, BmsCalculationSnapshot.CurrentQuality.TIMESTAMP_MISSING,
 					"CURRENT_TIMESTAMP_MISSING");
 		}
 		if (sourceMeasuredAt <= generationStartedAt
 				|| previousSnapshot != null && previousSnapshot.currentMeasuredAt() != null
 						&& sourceMeasuredAt <= previousSnapshot.currentMeasuredAt()) {
-			return new CurrentProvenance(current, sourceMeasuredAt, BmsCalculationSnapshot.CurrentQuality.RETAINED,
+			return new CurrentProvenance(current, rawTcCurrentA, sourceMeasuredAt, BmsCalculationSnapshot.CurrentQuality.RETAINED,
 					"CURRENT_VALUE_RETAINED");
 		}
-		return new CurrentProvenance(current, sourceMeasuredAt, BmsCalculationSnapshot.CurrentQuality.FRESH, null);
+		return new CurrentProvenance(current, rawTcCurrentA, sourceMeasuredAt, BmsCalculationSnapshot.CurrentQuality.FRESH, null);
 	}
 
-	private static CurrentProvenance retainCurrent(Double current, Long measuredAt,
+	private static Long measurementTimestamp(Value<Integer> value) {
+		var timestamp = value.getTimestamp();
+		return timestamp == null ? null : timestamp.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
+	}
+
+	private static CurrentProvenance retainCurrent(Double current, Double rawTcCurrentA, Long measuredAt,
 			BmsCalculationSnapshot previousSnapshot, BmsCalculationSnapshot.CurrentQuality quality, String warning) {
 		if (current != null) {
-			return new CurrentProvenance(current, measuredAt, quality, warning);
+			return new CurrentProvenance(current, rawTcCurrentA, measuredAt, quality, warning);
 		}
-		return new CurrentProvenance(previousSnapshot == null ? null : previousSnapshot.stringCurrent(),
-				previousSnapshot == null ? null : previousSnapshot.currentMeasuredAt(), quality, warning);
+		if (previousSnapshot != null && previousSnapshot.stringCurrent() != null) {
+			return new CurrentProvenance(previousSnapshot.stringCurrent(), previousSnapshot.rawTcCurrentA(),
+					previousSnapshot.currentMeasuredAt(), quality, warning);
+		}
+		return new CurrentProvenance(null, null, null, quality, warning);
 	}
 
-	static record CurrentProvenance(Double current, Long measuredAt, BmsCalculationSnapshot.CurrentQuality quality,
-			String warning) {
+	static record CurrentProvenance(Double current, Double rawTcCurrentA, Long measuredAt,
+			BmsCalculationSnapshot.CurrentQuality quality, String warning) {
 	}
 
 	private static Double finite(double value) {
@@ -1045,11 +1066,8 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 		return available == 0 ? null : sum;
 	}
 
-	static Double ambientTemperature(Integer ambientRaw, BmsCalculationSnapshot previousSnapshot) {
-		if (ambientRaw != null) {
-			return ambientRaw / 10d;
-		}
-		return previousSnapshot == null ? null : previousSnapshot.ambientTemperature();
+	static Double ambientTemperature(Integer ambientRaw) {
+		return ambientRaw == null ? null : ambientRaw / 10d;
 	}
 
 	static Double aggregateStringEstimate(Double[] values, int configuredCellCount, boolean baselineAware,

@@ -41,6 +41,7 @@ final class BmsSchema {
 					)
 					""");
 			execute(statement, "ALTER TABLE bms.auth_user ADD COLUMN IF NOT EXISTS display_name VARCHAR(160)");
+			execute(statement, "ALTER TABLE bms.auth_user ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ");
 			execute(statement, "UPDATE bms.auth_user SET display_name=username WHERE display_name IS NULL OR btrim(display_name)=''");
 			execute(statement, "ALTER TABLE bms.auth_user ALTER COLUMN display_name SET NOT NULL");
 			execute(statement, """
@@ -49,6 +50,11 @@ final class BmsSchema {
 							AND conrelid='bms.auth_user'::regclass) THEN
 							ALTER TABLE bms.auth_user ADD CONSTRAINT auth_user_display_name_check
 							CHECK (btrim(display_name) <> '');
+						END IF;
+						IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='auth_user_deleted_disabled'
+							AND conrelid='bms.auth_user'::regclass) THEN
+							ALTER TABLE bms.auth_user ADD CONSTRAINT auth_user_deleted_disabled
+							CHECK (deleted_at IS NULL OR NOT enabled);
 						END IF;
 					END $$
 					""");

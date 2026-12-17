@@ -180,13 +180,10 @@ public class MonitoringAlarmSchemaPostgresTest {
 		assertEquals(ProcessResult.PROCESSED, this.store.process(missing, policy, this.start.plusSeconds(200)));
 		assertEquals(MonitoringAlarmStore.SensorOutputState.ACTIVE, this.store.sensorOutputState("str1"));
 		assertEquals(ProcessResult.DUPLICATE, this.store.process(missing, policy, this.start.plusSeconds(201)));
-		for (int sequence = 101; sequence <= 103; sequence++) {
-			assertEquals(ProcessResult.PROCESSED, this.store.process(
-					frame(sequence, false, OperatingMode.IDLE, 0.0, 90.0, List.of()), policy,
-					this.start.plusSeconds(sequence + 100)));
-			assertEquals(sequence == 103 ? MonitoringAlarmStore.SensorOutputState.INACTIVE
-					: MonitoringAlarmStore.SensorOutputState.ACTIVE, this.store.sensorOutputState("str1"));
-		}
+		assertEquals(ProcessResult.PROCESSED, this.store.process(
+				frame(101, false, OperatingMode.IDLE, 0.0, 90.0, List.of()), policy,
+				this.start.plusSeconds(201)));
+		assertEquals(MonitoringAlarmStore.SensorOutputState.INACTIVE, this.store.sensorOutputState("str1"));
 	}
 
 	@Test
@@ -245,7 +242,7 @@ public class MonitoringAlarmSchemaPostgresTest {
             assertEquals("INITIAL_BASELINE_FLOAT_CURRENT",row.getString(5));assertEquals(.1,row.getDouble(6),.0001);assertEquals("A",row.getString(7));
             assertEquals(77,row.getLong(8));assertEquals(78,row.getLong(9));assertEquals(79,row.getLong(10));
             assertEquals("RECOVERY_FLOAT_STABILIZATION",row.getString(11));assertEquals(AlarmLifecyclePolicy.VERSION,row.getInt(12));
-            assertEquals(3,row.getInt(13));assertEquals(3,row.getInt(14));assertEquals(.05,row.getDouble(15),.0001);assertFalse(row.getBoolean(16));
+            assertEquals(3,row.getInt(13));assertEquals(1,row.getInt(14));assertEquals(0,row.getDouble(15),.0001);assertFalse(row.getBoolean(16));
         }
 
 	}
@@ -419,18 +416,14 @@ public class MonitoringAlarmSchemaPostgresTest {
 			this.store.process(frame(sequence, false, OperatingMode.CHARGING, -45.0, 90.0, List.of(detail)),
 					policy, this.start.plusSeconds(sequence));
 		}
-		for (int sequence = 4; sequence <= 5; sequence++) {
-			this.store.process(frame(sequence, false, OperatingMode.CHARGING, 0.0, 90.0, List.of()), policy,
-					this.start.plusSeconds(sequence));
-		}
 		long occurrenceId;
 		try (var connection = this.dataSource.getConnection()) {
 			occurrenceId = scalarLong(connection, "SELECT id FROM bms.monitoring_alarm_occurrence");
 		}
 
 		assertEquals(ProcessResult.PROCESSED,
-				this.store.process(frame(6, false, OperatingMode.CHARGING, 0.0, 90.0, List.of()), policy,
-						this.start.plusSeconds(6)));
+				this.store.process(frame(4, false, OperatingMode.CHARGING, -39.0, 90.0, List.of()), policy,
+						this.start.plusSeconds(4)));
 
 		try (var connection = this.dataSource.getConnection()) {
 			assertEquals("CLEARED", scalarString(connection,
@@ -448,6 +441,57 @@ public class MonitoringAlarmSchemaPostgresTest {
 				WHERE occurrence_id=%d AND transition_type='CLEARED'
 				""".formatted(occurrenceId)));
 		}
+	}
+
+	@Test
+	public void changedVoltageThresholdImmediatelyClearsAndPreservesBothThresholds() throws Exception {
+		var policy = AlarmLifecyclePolicy.defaults();
+		var publication = UUID.randomUUID();
+		this.store.process(highVoltageFrame(1, 242, 0).withPublication(publication, 1), policy,
+				this.start.plusSeconds(1));
+		assertTrue(this.store.list("str1", false, 0, 100).isEmpty());
+
+		for (int sequence = 2; sequence <= 4; sequence++) {
+			this.store.process(highVoltageFrame(sequence, 210, 1).withPublication(publication, sequence), policy,
+					this.start.plusSeconds(sequence));
+		}
+		var raised = this.store.list("str1", false, 0, 100).getFirst();
+		assertEquals(Alarm.BATTERY_VOLTAGE_HIGH, raised.alarm());
+		assertEquals(210.0, raised.triggerThresholdValue(), 0.001);
+
+		// The new policy republishes the still-current physical sample.
+		var recovered = highVoltageFrame(4, 242, 2).withPublication(publication, 5);
+		assertEquals(ProcessResult.PROCESSED, this.store.process(recovered, policy, this.start.plusSeconds(5)));
+		assertEquals(ProcessResult.DUPLICATE, this.store.process(recovered, policy, this.start.plusSeconds(6)));
+		assertTrue(this.store.list("str1", false, 0, 100).isEmpty());
+
+		var closed = this.store.list("str1", true, 0, 100).getFirst();
+		assertEquals(raised.id(), closed.id());
+		assertEquals(this.start.plusSeconds(5), closed.clearedAt());
+		assertEquals(210.0, closed.triggerThresholdValue(), 0.001);
+		assertEquals(List.of("RAISED", "CONDITION_CLEARED", "CLEARED"),
+				closed.transitions().stream().map(transition -> transition.type()).toList());
+		assertEquals(List.of(210.0, 242.0, 242.0),
+				closed.transitions().stream().map(transition -> transition.thresholdValue()).toList());
+		assertEquals(240.8, closed.transitions().getLast().observedValue(), 0.001);
+	}
+
+	private BmsMonitoringSnapshot highVoltageFrame(long sequence, double highThreshold, long policyVersion) {
+		double voltage = 240.8;
+		boolean active = voltage > highThreshold;
+		var alarm = Alarm.BATTERY_VOLTAGE_HIGH;
+		var details = active ? List.of(new AlarmDetail(alarm, null, voltage, highThreshold, "Battery voltage is high"))
+				: List.<AlarmDetail>of();
+		var original = frame(sequence, false, OperatingMode.IDLE, 0.0, 90.0, details);
+		var string = new BmsMonitoringSnapshot.StringMeasurements(voltage, voltage / 2, 0.0, 0.0, null,
+				2.2, 2.4, 2.3, 2_600, 1_800.0, 25.0, 27.0, 25.5, 90.0, null, 88.0, 85.0);
+		var thresholds = new BmsMonitoringSnapshot.AppliedThresholds(0.15, 0.15, 200, highThreshold, 1.25,
+				4, 6, 3, 0.3, 40.0, 70, 40, 2, policyVersion);
+		return new BmsMonitoringSnapshot(original.stringKey(), original.snapshotGeneration(),
+				original.snapshotSequence(), original.capturedAt(), original.currentMeasuredAt(),
+				original.currentQuality(), original.stale(), original.reference(), string, original.cells(), thresholds,
+				original.activeCalibration(), original.operatingMode(), original.currentDirectionMapping(),
+				original.activeAlarms(), original.alarmMask(), details, original.qualityWarning());
 	}
 
 	private BmsMonitoringSnapshot frame(long sequence, boolean stale, OperatingMode mode, Double current,

@@ -62,7 +62,7 @@ case "$1" in
  *) exit 0;;
 esac''')
         self.common = self.root / 'common'
-        self.common.write_text('''reload_managed_sway() { echo "reload-managed-sway" >> "$FIXTURE_LOG"; }
+        self.common.write_text('''reload_managed_sway() { echo "reload-managed-sway" >> "$FIXTURE_LOG"; return "${RELOAD_EXIT:-0}"; }
 require_root() { :; }
 require_arg_count() { [[ "$1" == "$2" ]]; }
 require_root_owned() { [[ -e "$1" && ! -L "$1" ]]; }
@@ -114,8 +114,8 @@ MAXIEMS_DEPLOY_STATE="$FIXTURE_ROOT/transactions"
             text = text.replace('/usr/bin/' + name, str(self.bin / name))
         return text.replace('/usr/sbin/usermod', str(self.bin / 'usermod'))
 
-    def run_ops(self):
-        return subprocess.run(['bash', str(self.script)], env=self.env,
+    def run_ops(self, *arguments):
+        return subprocess.run(['bash', str(self.script), *arguments], env=self.env,
                               capture_output=True, text=True, check=False)
 
     def require_success(self):
@@ -213,6 +213,33 @@ MAXIEMS_DEPLOY_STATE="$FIXTURE_ROOT/transactions"
         self.log.write_text('')
         self.require_success()
         self.assertNotIn('restart maxiems-kiosk.service', self.log.read_text())
+
+    def test_live_refresh_reloads_sway_then_restarts_unchanged_managed_service(self):
+        self.require_success()
+        self.log.write_text('')
+        result = self.run_ops('--refresh')
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(['reload-managed-sway', 'systemctl restart maxiems-kiosk.service',
+                          'systemctl is-active --quiet maxiems-kiosk.service'],
+                         self.log.read_text().splitlines())
+        self.assertIn('Managed Chromium kiosk service restarted', result.stdout)
+
+    def test_live_refresh_refuses_extra_arguments_and_nonmatching_service(self):
+        self.require_success()
+        self.log.write_text('')
+        self.assertNotEqual(0, self.run_ops('--refresh', 'nginx.service').returncode)
+        self.assertEqual('', self.log.read_text())
+        with self.unit.open('a') as content:
+            content.write('\n# Changed outside the release\n')
+        self.assertEqual(65, self.run_ops('--refresh').returncode)
+        self.assertEqual('', self.log.read_text())
+
+    def test_live_refresh_reports_sway_reload_failure_before_browser_restart(self):
+        self.require_success()
+        self.log.write_text('')
+        self.env['RELOAD_EXIT'] = '66'
+        self.assertEqual(66, self.run_ops('--refresh').returncode)
+        self.assertEqual('reload-managed-sway\n', self.log.read_text())
 
     def test_missing_legacy_panel_wallpaper_is_migrated(self):
         self.config.parent.mkdir(parents=True)

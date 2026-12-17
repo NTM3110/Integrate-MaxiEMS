@@ -15,7 +15,8 @@ public record SocEstimatorCheckpoint(int schemaVersion, String stringKey, int ce
 				cells, null);
 	}
 
-	public static final int CURRENT_SCHEMA_VERSION = 2;
+	/** Version 2 could contain SoC accumulated under a different TC sign convention. */
+	public static final int CURRENT_SCHEMA_VERSION = 3;
 
 	public SocEstimatorCheckpoint {
 		cells = cells == null ? Map.of() : Map.copyOf(cells);

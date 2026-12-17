@@ -24,9 +24,9 @@ import org.osgi.service.metatype.annotations.ObjectClassDefinition;
 	@AttributeDefinition(name = "Configured cell count")
 	int configuredCellCount() default 0;
 
-	@AttributeDefinition(name = "Discharge current direction",
-			description = "POSITIVE when positive raw current means discharge; otherwise NEGATIVE")
-	String dischargeCurrentDirection() default "POSITIVE";
+	@AttributeDefinition(name = "Discharge current direction (legacy)",
+			description = "Live HUASU monitoring always treats negative TC current as discharge.")
+	String dischargeCurrentDirection() default "NEGATIVE";
 
 	@AttributeDefinition(name = "Snapshot freshness (seconds)")
 	int snapshotFreshnessSeconds() default 60;

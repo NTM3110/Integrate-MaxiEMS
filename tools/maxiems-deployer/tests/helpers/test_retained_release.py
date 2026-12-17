@@ -14,8 +14,9 @@ OPS = (ROOT / 'remote/usr/local/libexec/maxiems-deploy-ops').read_text()
 
 
 def function(name):
-    start = OPS.index(name + '() {')
-    return OPS[start:OPS.index('\n}\n', start) + 2]
+    start = OPS.index(name + '() ')
+    end = ')' if OPS.startswith(name + '() (', start) else '}'
+    return OPS[start:OPS.index('\n' + end + '\n', start) + 2]
 
 
 class RetainedReleaseTest(unittest.TestCase):
@@ -35,10 +36,15 @@ class RetainedReleaseTest(unittest.TestCase):
             'active_transaction_is() { true; }',
             'require_regular_no_symlink() { [[ -f "$1" && ! -L "$1" ]] || die unsafe; }',
             'transaction_dir() { printf "%s" "$TEST_TRANSACTION"; }',
+            'require_release_exists() { [[ -d "$MAXIEMS_RELEASES/$1" ]] || die missing; }',
+            'boot_mountpoint() { [[ -f "$MAXIEMS_ROOT/boot-mounted" ]]; }',
             'restore_path() { :; }', 'restore_service() { :; }',
-            function('stage_release'), function('abort_transaction'),
-        ]).replace('/usr/bin/chown -R root:root', '/usr/bin/true').replace('/usr/bin/systemctl', '/usr/bin/true').replace('--owner=root --group=root ', '')
-        self.script += '\nMANAGED_WEBSOCKET_CONFIG="$1/websocket.config"\nMAXIEMS_ROOT="$1"\nMAXIEMS_RELEASES="$1/releases"\nMAXIEMS_INCOMING="$1/incoming"\nTEST_TRANSACTION="$1/transaction"\nMAXIEMS_DEPLOY_LOCK="$1/lock"\n'
+            'require_modbus_server_migrated() { :; }', 'MANAGED_CONFIG=""',
+            function('stage_release'), function('abort_transaction'), function('commit_transaction'),
+            function('snapshot_path'), function('require_boot_firmware_mount'), function('replace_boot_logo'),
+            function('install_boot_logos'), function('close_boot_logo_installation'),
+        ]).replace('/usr/bin/chown -R root:root', '/usr/bin/true').replace('/usr/bin/systemctl', '/usr/bin/true').replace('--owner=root --group=root ', '').replace('/usr/bin/mountpoint', 'boot_mountpoint')
+        self.script += '\nMANAGED_WEBSOCKET_CONFIG="$1/websocket.config"\nMAXIEMS_ROOT="$1"\nMAXIEMS_RELEASES="$1/releases"\nMAXIEMS_INCOMING="$1/incoming"\nTEST_TRANSACTION="$1/transaction"\nMAXIEMS_DEPLOY_LOCK="$1/lock"\nBOOT_FIRMWARE="$1/firmware"\n'
 
     def make_archive(self, include_gesture=False):
         files = {'edge/openems.jar': b'backend', 'ui/index.html': b'frontend',
@@ -101,6 +107,23 @@ class RetainedReleaseTest(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(0o555, stat.S_IMODE(
             (self.destination / 'helpers/maxiems-keyboard-gesture').stat().st_mode))
+
+    def test_same_release_profile_commit_preserves_rollback_release(self):
+        self.retain()
+        previous = self.releases / '20261026000000-aaaaaaaaaaaa'
+        previous.mkdir()
+        obsolete = self.releases / '20261025000000-bbbbbbbbbbbb'
+        obsolete.mkdir()
+        (self.root / 'previous').symlink_to(previous)
+        (self.root / 'current').symlink_to(self.destination)
+        (self.transaction / 'previous-release').write_text(self.release_id + '\n')
+
+        result = self.run_script(f'commit_transaction {self.release_id}\n')
+
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(previous, (self.root / 'previous').resolve(strict=True))
+        self.assertEqual(self.destination, (self.root / 'current').resolve(strict=True))
+        self.assertFalse(obsolete.exists())
 
     def test_modified_partial_extra_or_linked_release_is_rejected_without_replacement(self):
         for change in ('modified', 'partial', 'extra', 'symlink', 'directory-link', 'special', 'marker'):
@@ -169,6 +192,99 @@ class RetainedReleaseTest(unittest.TestCase):
         self.archive_hash = '0' * 64
         self.assertEqual(64, self.stage().returncode)
         self.assertTrue(self.destination.is_dir())
+
+    def prepare_boot_logos(self):
+        self.assertEqual(0, self.stage().returncode)
+        self.destination.chmod(0o755)
+        for directory in self.destination.iterdir():
+            if directory.is_dir():
+                directory.chmod(0o755)
+        (self.lock / 'id').write_text(self.release_id + '\n')
+        (self.root / 'current').symlink_to(self.destination, target_is_directory=True)
+        firmware = self.root / 'firmware'
+        firmware.mkdir()
+        (self.root / 'boot-mounted').touch()
+        assets = self.destination / 'boot-logos'
+        assets.mkdir()
+        (assets / 'logo.bmp').write_bytes(b'new boot logo')
+        (assets / 'logo_kernel.bmp').write_bytes(b'new kernel logo')
+        return firmware
+
+    def test_installs_boot_logo_pair_idempotently_and_restores_previous_state_on_abort(self):
+        firmware = self.prepare_boot_logos()
+        logo = firmware / 'logo.bmp'
+        kernel_logo = firmware / 'logo_kernel.bmp'
+        logo.write_bytes(b'previous logo')
+        result = self.run_script('install_boot_logos\n')
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(b'new boot logo', logo.read_bytes())
+        self.assertEqual(b'new kernel logo', kernel_logo.read_bytes())
+        inode = logo.stat().st_ino
+        result = self.run_script('install_boot_logos\n')
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(inode, logo.stat().st_ino)
+        result = self.run_script(f'abort_transaction {self.release_id}\n')
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(b'previous logo', logo.read_bytes())
+        self.assertFalse(kernel_logo.exists())
+
+    def test_boot_logos_reject_unmounted_firmware_and_symlink_destinations(self):
+        firmware = self.prepare_boot_logos()
+        (self.root / 'boot-mounted').unlink()
+        self.assertEqual(64, self.run_script('install_boot_logos\n').returncode)
+        self.assertEqual([], list(firmware.iterdir()))
+        (self.root / 'boot-mounted').touch()
+        target = self.root / 'outside.bmp'
+        target.write_bytes(b'operator file')
+        (firmware / 'logo_kernel.bmp').symlink_to(target)
+        self.assertEqual(64, self.run_script('install_boot_logos\n').returncode)
+        self.assertFalse((firmware / 'logo.bmp').exists())
+        self.assertEqual(b'operator file', target.read_bytes())
+
+    def test_committed_transaction_cannot_install_boot_logos_late(self):
+        firmware = self.prepare_boot_logos()
+        result = self.run_script(f'commit_transaction {self.release_id}\n')
+        self.assertEqual(0, result.returncode, result.stderr)
+        # Model a late request that had already read the active release ID before commit.
+        self.lock.mkdir()
+        (self.lock / 'id').write_text(self.release_id + '\n')
+        result = self.run_script('install_boot_logos\n')
+        self.assertEqual(64, result.returncode, result.stderr)
+        self.assertIn('deployment transaction is not active', result.stderr)
+        self.assertEqual([], list(firmware.iterdir()))
+
+    def test_failed_boot_logo_restore_still_rolls_back_release_and_allows_retry(self):
+        firmware = self.prepare_boot_logos()
+        logo = firmware / 'logo.bmp'
+        logo.write_bytes(b'previous logo')
+        self.assertEqual(0, self.run_script('install_boot_logos\n').returncode)
+        (self.root / 'boot-mounted').unlink()
+        result = self.run_script(f'abort_transaction {self.release_id}\n')
+        self.assertEqual(64, result.returncode, result.stderr)
+        self.assertIn('boot logo rollback failed', result.stderr)
+        self.assertFalse(self.destination.exists())
+        self.assertTrue(self.lock.is_dir())
+        (self.root / 'boot-mounted').touch()
+        result = self.run_script(f'abort_transaction {self.release_id}\n')
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(b'previous logo', logo.read_bytes())
+
+    def test_boot_logo_restore_reports_atomic_rename_failure(self):
+        firmware = self.prepare_boot_logos()
+        logo = firmware / 'logo.bmp'
+        logo.write_bytes(b'previous logo')
+        self.assertEqual(0, self.run_script('install_boot_logos\n').returncode)
+        logo.unlink()
+        logo.mkdir()
+        result = self.run_script(f'abort_transaction {self.release_id}\n')
+        self.assertEqual(64, result.returncode, result.stderr)
+        self.assertIn('boot logo rollback failed', result.stderr)
+        self.assertFalse(self.destination.exists())
+        self.assertFalse(list(firmware.glob('.maxiems-boot-logo.*')))
+        logo.rmdir()
+        result = self.run_script(f'abort_transaction {self.release_id}\n')
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(b'previous logo', logo.read_bytes())
 
 
 if __name__ == '__main__':

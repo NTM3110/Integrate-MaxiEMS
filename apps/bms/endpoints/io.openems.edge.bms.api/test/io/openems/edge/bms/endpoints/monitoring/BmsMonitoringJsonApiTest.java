@@ -87,7 +87,9 @@ public class BmsMonitoringJsonApiTest {
 		}
 		var expectedActiveMask = 0;
 		var expectedValidityMask = 0;
+		var comparedAlarmMask = 0;
 		for (var alarmBit : BmsMonitoringModbusMap.alarmBits()) {
+			comparedAlarmMask |= alarmBit.mask();
 			if (frame.alarmEvaluations().get(alarmBit.alarm()) != BmsMonitoringSnapshot.AlarmEvaluation.AVAILABLE) {
 				continue;
 			}
@@ -95,9 +97,9 @@ public class BmsMonitoringJsonApiTest {
 			if (frame.activeAlarms().contains(alarmBit.alarm())) expectedActiveMask |= alarmBit.mask();
 		}
 		assertEquals(expectedActiveMask,
-				registers.get(BmsMonitoringModbusMap.ALARM_ACTIVE_MASK_ADDRESS).intValue());
+				registers.get(BmsMonitoringModbusMap.ALARM_ACTIVE_MASK_ADDRESS) & comparedAlarmMask);
 		assertEquals(expectedValidityMask,
-				registers.get(BmsMonitoringModbusMap.ALARM_VALIDITY_MASK_ADDRESS).intValue());
+				registers.get(BmsMonitoringModbusMap.ALARM_VALIDITY_MASK_ADDRESS) & comparedAlarmMask);
 		var cell = json.getAsJsonArray("cells").get(0).getAsJsonObject();
 		assertEquals("RETAINED", cell.get("quality").getAsString());
 		assertEquals(frame.capturedAt().minusSeconds(12).toEpochMilli(), cell.get("measuredAtEpochMs").getAsLong());
@@ -142,6 +144,21 @@ public class BmsMonitoringJsonApiTest {
 		missing.removeMonitoringProvider(missing.providersForTest().get(0));
 		assertTrue(invokeRaw(missing, BmsMonitoringJsonApi.GET, params("valid"))
 				.getAsJsonObject("error").get("message").getAsString().contains("No monitoring provider"));
+	}
+
+	@Test
+	public void exposesLiveResistanceAlarmAverageOnlyWhenUsed() {
+		var source = frame();
+		assertFalse(BmsMonitoringJsonApi.frame(source).has("liveResistanceAlarmReferenceUohm"));
+		var fallback = new BmsMonitoringSnapshot(source.stringKey(), source.snapshotGeneration(), source.snapshotSequence(),
+				source.capturedAt(), source.currentMeasuredAt(), source.currentQuality(), source.stale(), source.reference(),
+				source.string(), source.cells(), source.thresholds(), source.activeCalibration(), source.operatingMode(),
+				source.currentDirectionMapping(), source.activeAlarms(), source.alarmMask(), source.alarmDetails(),
+				source.qualityWarning(), source.calculationSnapshot(), source.publicationGeneration(),
+				source.publicationRevision(), source.alarmEvaluations(), source.socEstimator(), source.sohEstimator(),
+				source.alarmTestReference(), 2_000.5);
+		var json = BmsMonitoringJsonApi.frame(fallback);
+		assertEquals(2_000.5, json.get("liveResistanceAlarmReferenceUohm").getAsDouble(), 0);
 	}
 
 	@Test

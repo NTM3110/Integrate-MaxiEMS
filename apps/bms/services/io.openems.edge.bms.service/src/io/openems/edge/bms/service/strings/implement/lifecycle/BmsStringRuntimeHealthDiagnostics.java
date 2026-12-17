@@ -1,5 +1,7 @@
 package io.openems.edge.bms.service.strings.implement.lifecycle;
 
+import static io.openems.edge.bms.service.strings.model.BmsStringModels.MAX_CELL_QUANTITY;
+
 import java.util.ArrayList;
 import org.osgi.service.component.annotations.Component;
 import org.osgi.service.component.annotations.Reference;
@@ -21,7 +23,9 @@ public class BmsStringRuntimeHealthDiagnostics {
 	public RuntimeHealth read(Definition definition) { return this.read(definition, System.currentTimeMillis()); }
 
 	RuntimeHealth read(Definition definition, long now) {
-		if (definition.cellQty() < 1 || definition.cellQty() > 200) throw new IllegalArgumentException("Invalid configured cell count");
+		if (definition.cellQty() < 1 || definition.cellQty() > MAX_CELL_QUANTITY) {
+			throw new IllegalArgumentException("Invalid configured cell count");
+		}
 		var ready = new ArrayList<Integer>();
 		for (int cell = 1; cell <= definition.cellQty(); cell++) {
 			if (this.ready("bmsHuasuTa-" + definition.id() + "-cell" + cell, BmsHuasuTa.class)) ready.add(cell);

@@ -43,7 +43,15 @@ class KioskUpgradeTest(unittest.TestCase):
         include_line = 'include ~/.config/sway/config.d/maxiems-kiosk.conf'
         matrix = '    calibration_matrix 0 -1 1 1 0 0'
         self.assertEqual(1, CURRENT_INCLUDE.read_text().count(matrix))
-        for previous in ('', '# Personal setting\noutput * scale 1\n', include_line + '\n'):
+        for previous, append in (
+            ('', True),
+            ('# Personal setting\noutput * scale 1\n', True),
+            ('include /etc/sway/config.d/*\n', True),
+            (include_line + '\n', False),
+            ('include config.d/*\n', False),
+            ('include ~/.config/sway/config.d/*.conf # User settings\n', False),
+            ('include /home/admin/.config/sway/config.d/*\n', False),
+        ):
             with self.subTest(previous=previous), tempfile.TemporaryDirectory() as directory:
                 config = Path(directory) / 'config'
                 if previous:
@@ -53,8 +61,10 @@ class KioskUpgradeTest(unittest.TestCase):
                         'sway_config="$1"; include_line="$2"\n' + write_config,
                         'bash', str(config), include_line], check=True)
                 content = config.read_text()
-                self.assertEqual(1, content.count(include_line))
+                self.assertEqual(previous.count(include_line) + int(append), content.count(include_line))
                 self.assertTrue(content.startswith(previous))
+                if not append:
+                    self.assertEqual(previous, content)
                 self.assertNotIn('calibration_matrix', content)
 
     @staticmethod

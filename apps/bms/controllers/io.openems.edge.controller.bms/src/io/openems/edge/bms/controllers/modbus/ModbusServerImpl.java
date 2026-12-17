@@ -19,13 +19,10 @@ import org.osgi.service.metatype.annotations.Designate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import com.ghgande.j2mod.modbus.slave.ModbusSlave;
-import com.ghgande.j2mod.modbus.slave.ModbusSlaveFactory;
-import com.ghgande.j2mod.modbus.slave.ModbusSlaveType;
-import com.ghgande.j2mod.modbus.Modbus;
 import com.ghgande.j2mod.modbus.util.SerialParameters;
 
 import io.openems.edge.bms.service.modbus.contracts.BmsModbusServerRuntime;
+import io.openems.edge.bms.service.modbus.model.BmsModbusServerModels;
 import io.openems.edge.bms.service.modbus.model.BmsModbusServerModels.RuntimeState;
 import io.openems.edge.bms.service.modbus.model.BmsModbusServerModels.Transport;
 import io.openems.edge.bms.service.modbus.model.IpLiteral;
@@ -35,36 +32,60 @@ import io.openems.edge.bms.controllers.modbus.BmsModbusProcessImage.MonitoringDa
 import io.openems.edge.common.component.AbstractOpenemsComponent;
 import io.openems.edge.common.component.OpenemsComponent;
 import io.openems.edge.controller.api.Controller;
+import io.openems.edge.controller.modbus.server.ModbusServer;
 import io.openems.edge.bridge.modbus.api.Parity;
 import io.openems.edge.bridge.modbus.api.Stopbit;
 
-/** Read-only Modbus/TCP projections of one immutable monitoring snapshot per request. */
+/** BMS register mapping and configuration for the shared Modbus server. */
 @Designate(ocd = Config.class, factory = true)
-@Component(name = "Controller.Bms.ModbusTcp", immediate = true, configurationPolicy = ConfigurationPolicy.REQUIRE)
-public class ControllerBmsModbusTcpImpl extends AbstractOpenemsComponent
+@Component(name = BmsModbusServerModels.FACTORY_PID, immediate = true, configurationPolicy = ConfigurationPolicy.REQUIRE)
+public class ModbusServerImpl extends AbstractOpenemsComponent
 		implements OpenemsComponent, Controller, BmsModbusServerRuntime {
-	private static final Logger LOG = LoggerFactory.getLogger(ControllerBmsModbusTcpImpl.class);
+	private static final Logger LOG = LoggerFactory.getLogger(ModbusServerImpl.class);
 	private final Map<BmsMonitoringSnapshotProvider, Integer> monitoringProviders = new ConcurrentHashMap<>();
-	private final BmsModbusProcessImage processImage = new BmsModbusProcessImage(this::monitoringFrames);
-	private ModbusSlave slave;
+	private volatile int dataAlarmSelection = BmsMonitoringModbusMap.ALL_DATA_ALARM_MASK;
+	private final ModbusServer server = new ModbusServer(
+			new BmsModbusProcessImage(this::monitoringFrames, () -> this.dataAlarmSelection));
+	private ListenerSettings listenerSettings;
 	private volatile RuntimeState runtimeState = RuntimeState.DISABLED;
 	private volatile String runtimeError;
 
-	public ControllerBmsModbusTcpImpl() {
+	public ModbusServerImpl() {
 		super(OpenemsComponent.ChannelId.values(), Controller.ChannelId.values());
 	}
 
 	@Activate
 	protected synchronized void activate(ComponentContext context, Config config) {
 		super.activate(context, config.id(), config.alias(), config.enabled());
+		this.listenerSettings = ListenerSettings.from(config);
+		this.dataAlarmSelection = config.dataAlarmMask();
 		this.start(config);
 	}
 
 	@Modified
 	protected synchronized void modified(ComponentContext context, Config config) {
+		var settings = ListenerSettings.from(config);
+		if (settings.equals(this.listenerSettings)
+				&& (this.runtimeState != RuntimeState.ERROR || this.dataAlarmSelection != config.dataAlarmMask())) {
+			this.dataAlarmSelection = config.dataAlarmMask();
+			return;
+		}
 		if (!this.stop()) return;
 		super.modified(context, config.id(), config.alias(), config.enabled());
+		this.listenerSettings = settings;
+		this.dataAlarmSelection = config.dataAlarmMask();
 		this.start(config);
+	}
+
+	private record ListenerSettings(String id, String alias, boolean enabled, Transport transport, int unitId,
+			String bindAddress, int port, String serialPortId, String portName, int baudRate, int databits,
+			String parity, String stopbits) {
+
+		private static ListenerSettings from(Config config) {
+			return new ListenerSettings(config.id(), config.alias(), config.enabled(), config.transport(),
+					config.unitId(), config.bindAddress(), config.port(), config.serialPortId(), config.portName(),
+					config.baudRate(), config.databits(), config.parity(), config.stopbits());
+		}
 	}
 
 	@Deactivate
@@ -110,48 +131,27 @@ public class ControllerBmsModbusTcpImpl extends AbstractOpenemsComponent
 			return;
 		}
 		try {
-			this.slave = createSlave(config);
-			this.slave.addProcessImage(config.unitId(), this.processImage);
-			this.slave.open();
+			if (config.transport() == Transport.SERIAL_RTU) {
+				this.server.startRtu(serialParameters(config), config.unitId());
+			} else {
+				this.server.startTcp(IpLiteral.parse(config.bindAddress()), config.port(), config.unitId());
+			}
 			this.runtimeState = RuntimeState.ACTIVE;
 			LOG.info("BMS Modbus server active over {} with unit-ID {}", config.transport(), config.unitId());
 		} catch (Exception e) {
-			// The factory registers the slave before open binds the socket.
-			try {
-				this.closeSlave();
-			} catch (RuntimeException closeError) {
-				e.addSuppressed(closeError);
-			}
 			this.fail("Unable to start BMS Modbus server over " + config.transport() + ": " + e.getMessage(), e);
 		}
 	}
 
-	private static ModbusSlave createSlave(Config config) throws Exception {
-		synchronized (ModbusSlaveFactory.class) {
-			if (config.transport() == Transport.SERIAL_RTU) {
-				if (ModbusSlaveFactory.getSlave(ModbusSlaveType.SERIAL, config.portName()) != null) {
-					throw new IllegalStateException("Serial port already has a Modbus listener");
-				}
-				return createSerialSlave(config);
-			}
-			if (ModbusSlaveFactory.getSlave(ModbusSlaveType.TCP, config.port()) != null) {
-				throw new IllegalStateException("TCP port already has a Modbus listener");
-			}
-			return ModbusSlaveFactory.createTCPSlave(IpLiteral.parse(config.bindAddress()), config.port(), 10, false, 60);
-		}
-	}
-
-	private static ModbusSlave createSerialSlave(Config config) throws Exception {
-		if (config.portName().isBlank()) throw new IllegalArgumentException("Serial device path is missing");
+	private static SerialParameters serialParameters(Config config) {
 		var params = new SerialParameters();
 		params.setPortName(config.portName());
 		params.setBaudRate(config.baudRate());
 		params.setDatabits(config.databits());
 		params.setParity(Parity.valueOf(config.parity()).getValue());
 		params.setStopbits(Stopbit.valueOf(config.stopbits()).getValue());
-		params.setEncoding(Modbus.SERIAL_ENCODING_RTU);
 		params.setEcho(false);
-		return ModbusSlaveFactory.createSerialSlave(params);
+		return params;
 	}
 
 	private void fail(String message, Exception cause) {
@@ -160,16 +160,9 @@ public class ControllerBmsModbusTcpImpl extends AbstractOpenemsComponent
 		if (cause == null) LOG.error(message); else LOG.error(message, cause);
 	}
 
-	private void closeSlave() {
-		if (this.slave != null) {
-			this.slave.close();
-			this.slave = null;
-		}
-	}
-
 	private boolean stop() {
 		try {
-			this.closeSlave();
+			this.server.close();
 			this.runtimeState = RuntimeState.DISABLED;
 			return true;
 		} catch (Exception e) {
@@ -186,6 +179,11 @@ public class ControllerBmsModbusTcpImpl extends AbstractOpenemsComponent
 	@Override
 	public String runtimeError() {
 		return this.runtimeError;
+	}
+
+	@Override
+	public int dataAlarmSelection() {
+		return this.dataAlarmSelection;
 	}
 
 	Map<Integer, MonitoringData> monitoringFrames() {

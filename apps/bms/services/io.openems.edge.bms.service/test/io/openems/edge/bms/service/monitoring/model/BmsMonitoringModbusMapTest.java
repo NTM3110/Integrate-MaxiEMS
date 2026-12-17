@@ -4,6 +4,7 @@ import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 
 import java.time.Instant;
 import java.util.EnumMap;
@@ -32,7 +33,7 @@ public class BmsMonitoringModbusMapTest {
 
 	@Test
 	public void shouldPreserveV6RegistersInTheExtendedCatalog() {
-		assertEquals(7, BmsMonitoringModbusMap.CONTRACT_VERSION);
+		assertEquals(10, BmsMonitoringModbusMap.CONTRACT_VERSION);
 		assertEquals(998, BmsMonitoringModbusMap.LAST_RELATIVE_ADDRESS);
 		assertArrayEquals(new int[] { 1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31, 33 },
 				BmsMonitoringModbusMap.measurementRegisters().stream().mapToInt(value -> value.address()).toArray());
@@ -70,25 +71,27 @@ public class BmsMonitoringModbusMapTest {
 		var frame = frame(generation);
 		var registers = BmsMonitoringModbusMap.registers(frame);
 
-		assertEquals(998, registers.size());
-		var expectedMeasurements = new int[] { 25_325, 12_660, -157, -3_989, 15, 2_291, 2_309,
+		assertEquals(996, registers.size());
+		assertFalse(registers.containsKey(37));
+		assertFalse(registers.containsKey(38));
+		var expectedMeasurements = new int[] { 25_325, 12_660, BmsMonitoringModbusMap.UNAVAILABLE_S32, -3_989, 15, 2_291, 2_309,
 				2_302, 1_901, 1_800, 251, 260, 254, 9_995, 1_025, 8_756, 8_001 };
 		for (var index = 0; index < expectedMeasurements.length; index++) {
 			assertEquals("measurement " + index, expectedMeasurements[index],
 					s32(registers, BmsMonitoringModbusMap.measurementRegisters().get(index).address()));
 		}
-		assertEquals(Alarm.LOW_SOC.mask() | Alarm.SENSOR_MODULE_FAILURE.mask(),
+		assertEquals(0x2000 | Alarm.LOW_SOC.mask() | Alarm.SENSOR_MODULE_FAILURE.mask(),
 				registers.get(BmsMonitoringModbusMap.ALARM_ACTIVE_MASK_ADDRESS).intValue());
-		assertEquals(0x0fff,
+		assertEquals(0x2fff,
 				registers.get(BmsMonitoringModbusMap.ALARM_VALIDITY_MASK_ADDRESS).intValue());
-		assertEquals(0, registers.get(BmsMonitoringModbusMap.ALARM_ACTIVE_MASK_ADDRESS) & 0xf000);
-		assertEquals(0, registers.get(BmsMonitoringModbusMap.ALARM_VALIDITY_MASK_ADDRESS) & 0xf000);
+		assertEquals(0, registers.get(BmsMonitoringModbusMap.ALARM_ACTIVE_MASK_ADDRESS) & 0xd000);
+		assertEquals(0, registers.get(BmsMonitoringModbusMap.ALARM_VALIDITY_MASK_ADDRESS) & 0xd000);
 	}
 
 	@Test
 	public void shouldUseExplicitSentinelWithoutTurningUnavailableIntoZero() {
 		var missing = BmsMonitoringModbusMap.registers(null);
-		assertEquals(998, missing.size());
+		assertEquals(996, missing.size());
 		assertEquals(BmsMonitoringModbusMap.UNAVAILABLE_S32, s32(missing, 40));
 		assertEquals(0, missing.get(46).intValue());
 		assertEquals(BmsMonitoringModbusMap.UNAVAILABLE_S32, s32(missing, 1));
@@ -121,12 +124,33 @@ public class BmsMonitoringModbusMapTest {
 				Alarm.FLOAT_CHARGE_OVERCURRENT, AlarmEvaluation.UNAVAILABLE));
 		var registers = BmsMonitoringModbusMap.registers(noReference);
 		assertEquals(25_325, s32(registers, 1));
-		assertEquals(0x0900, registers.get(BmsMonitoringModbusMap.ALARM_ACTIVE_MASK_ADDRESS).intValue());
-		assertEquals(0x0faf, registers.get(BmsMonitoringModbusMap.ALARM_VALIDITY_MASK_ADDRESS).intValue());
+		assertEquals(0x2900, registers.get(BmsMonitoringModbusMap.ALARM_ACTIVE_MASK_ADDRESS).intValue());
+		assertEquals(0x2faf, registers.get(BmsMonitoringModbusMap.ALARM_VALIDITY_MASK_ADDRESS).intValue());
 		var stale = qualityFrame(base, true, Map.of(Alarm.LOW_SOC, AlarmEvaluation.UNAVAILABLE));
 		registers = BmsMonitoringModbusMap.registers(stale);
 		assertEquals(0x0800, registers.get(BmsMonitoringModbusMap.ALARM_ACTIVE_MASK_ADDRESS).intValue());
 		assertEquals(0x0eff, registers.get(BmsMonitoringModbusMap.ALARM_VALIDITY_MASK_ADDRESS).intValue());
+	}
+
+	@Test
+	public void selectedDataAlarmValidityUsesTheConfiguredConditions() {
+		var base = frame(UUID.randomUUID());
+		var unavailable = qualityFrame(base, false, Map.of(Alarm.CELL_RESISTANCE, AlarmEvaluation.UNAVAILABLE));
+		var summary = 1 << BmsMonitoringModbusMap.SELECTED_DATA_ALARM_BIT;
+		var knownAndActive = BmsMonitoringModbusMap.registers(unavailable, 35, 36, 0,
+				Alarm.CELL_RESISTANCE.mask() | Alarm.LOW_SOC.mask());
+		assertEquals(summary, knownAndActive.get(35) & summary);
+		assertEquals(summary, knownAndActive.get(36) & summary);
+
+		var knownAndInactive = BmsMonitoringModbusMap.registers(unavailable, 35, 36, 0, Alarm.HIGH_CELL_VOLTAGE.mask());
+		assertEquals(0, knownAndInactive.get(35) & summary);
+		assertEquals(summary, knownAndInactive.get(36) & summary);
+		for (var selected : new int[] {0, Alarm.CELL_RESISTANCE.mask(), Alarm.SENSOR_MODULE_FAILURE.mask()}) {
+			var unknown = BmsMonitoringModbusMap.registers(unavailable, 35, 36, 0, selected);
+			assertEquals(0, unknown.get(35) & summary);
+			assertEquals(0, unknown.get(36) & summary);
+			assertEquals(Alarm.SENSOR_MODULE_FAILURE.mask(), unknown.get(35) & Alarm.SENSOR_MODULE_FAILURE.mask());
+		}
 	}
 
 	@Test
@@ -190,20 +214,6 @@ public class BmsMonitoringModbusMapTest {
 		assertEquals(246, s32(registers, 51));
 		assertEquals(0x0404, registers.get(53) & 0x0404);
 		assertEquals(0, registers.get(46).intValue());
-		assertEquals(0x04, registers.get(38) & 0x14);
-	}
-
-	@Test
-	public void stringCurrentUsesFreshMagnitudeAndTheAppliedThreshold() {
-		var base = frame(UUID.randomUUID());
-		var lowerLimit = new BmsMonitoringSnapshot.AppliedThresholds(0.15, 0.15, 200, 242, 1.25, 4, 6, 3,
-				0.3, 10, 70, 40, 2);
-		var high = BmsMonitoringModbusMap.registers(withCollector(base, lowerLimit, CurrentQuality.FRESH, null));
-		assertEquals(0x04, high.get(37) & 0x04);
-		assertEquals(0x04, high.get(38) & 0x04);
-		var retained = BmsMonitoringModbusMap.registers(withCollector(base, lowerLimit, CurrentQuality.RETAINED, null));
-		assertEquals(0, retained.get(37) & 0x04);
-		assertEquals(0, retained.get(38) & 0x04);
 	}
 
 	@Test
@@ -213,21 +223,21 @@ public class BmsMonitoringModbusMapTest {
 				CellQuality.UNAVAILABLE);
 		var faultFrame = withCollector(base, base.thresholds(), CurrentQuality.COMMUNICATION_FAILED, failed);
 		var fault = BmsMonitoringModbusMap.registers(faultFrame);
-		assertEquals(0x10, fault.get(37) & 0x10);
-		assertEquals(0x10, fault.get(38) & 0x10);
+		assertEquals(0x1000, fault.get(35) & 0x1000);
+		assertEquals(0x1000, fault.get(36) & 0x1000);
 		var expiredFault = BmsMonitoringModbusMap.registers(qualityFrame(faultFrame, true, Map.of()));
-		assertEquals(0, expiredFault.get(37) & 0x10);
-		assertEquals(0, expiredFault.get(38) & 0x10);
+		assertEquals(0, expiredFault.get(35) & 0x1000);
+		assertEquals(0, expiredFault.get(36) & 0x1000);
 		var fresh = new Cell(1, 2.29, 25.0, 550, null, null, null, null, null, null, base.currentMeasuredAt(),
 				CellQuality.FRESH);
 		var normal = BmsMonitoringModbusMap.registers(
 				withCollector(base, base.thresholds(), CurrentQuality.COMMUNICATION_FAILED, fresh));
-		assertEquals(0, normal.get(37) & 0x10);
-		assertEquals(0x10, normal.get(38) & 0x10);
+		assertEquals(0, normal.get(35) & 0x1000);
+		assertEquals(0x1000, normal.get(36) & 0x1000);
 		var unknown = BmsMonitoringModbusMap.registers(
 				withCollector(base, base.thresholds(), CurrentQuality.RETAINED, failed));
-		assertEquals(0, unknown.get(37) & 0x10);
-		assertEquals(0, unknown.get(38) & 0x10);
+		assertEquals(0, unknown.get(35) & 0x1000);
+		assertEquals(0, unknown.get(36) & 0x1000);
 	}
 
 	private static BmsMonitoringSnapshot withCollector(BmsMonitoringSnapshot base,

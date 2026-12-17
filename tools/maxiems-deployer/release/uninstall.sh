@@ -17,6 +17,9 @@ getty_dropin=/etc/systemd/system/getty@tty1.service.d/90-maxiems-kiosk-autologin
 profile_launcher=/etc/profile.d/90-maxiems-kiosk-sway.sh
 sway_include=/home/admin/.config/sway/config.d/maxiems-kiosk.conf
 sway_config=/home/admin/.config/sway/config
+keyboard_directory=/var/lib/maxiems/kbd
+keyboard_controller=/opt/maxiems/current/helpers/maxiems-keyboard-controller
+keyboard_gesture=/opt/maxiems/current/helpers/maxiems-keyboard-gesture
 nginx_site=/etc/nginx/sites-available/maxiems
 nginx_link=/etc/nginx/sites-enabled/maxiems
 current=/opt/maxiems/current
@@ -31,6 +34,78 @@ known_file() {
 	local path=$1 marker=$2
 	regular_or_absent "$path"
 	[[ ! -e $path ]] || grep -Fq -- "$marker" "$path" || refuse "$path"
+}
+
+stop_keyboard_helpers() {
+	local admin_uid pattern attempt
+	admin_uid=$(id -u admin 2>/dev/null) || return 0
+	pattern="^((/usr/bin/|/bin/)?bash )?${keyboard_controller}$|^${keyboard_gesture}( --debug)?$"
+	if ! pgrep -u "$admin_uid" -f -- "$pattern" >/dev/null; then return 0; fi
+	pkill -TERM -u "$admin_uid" -f -- "$pattern" || true
+	for ((attempt = 0; attempt < 30; attempt++)); do
+		if ! pgrep -u "$admin_uid" -f -- "$pattern" >/dev/null; then return 0; fi
+		sleep 0.1
+	done
+	return 1
+}
+
+remove_keyboard_state() {
+	[[ -e $keyboard_directory || -L $keyboard_directory ]] || return 0
+	python3 - "$keyboard_directory" <<'PY'
+import errno
+import fcntl
+import grp
+import os
+import pathlib
+import pwd
+import stat
+import sys
+
+path = pathlib.Path(sys.argv[1])
+flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
+try:
+    admin = pwd.getpwnam('admin').pw_uid
+    openems = grp.getgrnam('openems').gr_gid
+    parent = os.open(path.parent, flags)
+    directory = os.open(path.name, flags, dir_fd=parent)
+    state = os.fstat(directory)
+    if (state.st_uid, state.st_gid, stat.S_IMODE(state.st_mode)) != (0, openems, 0o770):
+        sys.exit(1)
+
+    lock = 'kbd-command.lock'
+    fifo = 'kbd-command'
+    try:
+        lock_fd = os.open(lock, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    except FileNotFoundError:
+        lock_fd = None
+    if lock_fd is not None:
+        info = os.fstat(lock_fd)
+        if not stat.S_ISREG(info.st_mode) or (info.st_uid, info.st_nlink, info.st_size) != (admin, 1, 0):
+            sys.exit(1)
+        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    try:
+        info = os.stat(fifo, dir_fd=directory, follow_symlinks=False)
+    except FileNotFoundError:
+        info = None
+    if info is not None:
+        if not stat.S_ISFIFO(info.st_mode) or (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (admin, openems, 0o620):
+            sys.exit(1)
+        os.unlink(fifo, dir_fd=directory)
+    if lock_fd is not None:
+        info = os.stat(lock, dir_fd=directory, follow_symlinks=False)
+        if not os.path.samestat(info, os.fstat(lock_fd)):
+            sys.exit(1)
+        os.unlink(lock, dir_fd=directory)
+    if os.path.samestat(state, os.stat(path.name, dir_fd=parent, follow_symlinks=False)):
+        try:
+            os.rmdir(path.name, dir_fd=parent)
+        except OSError as error:
+            if error.errno != errno.ENOTEMPTY:
+                raise
+except (KeyError, OSError):
+    sys.exit(1)
+PY
 }
 
 # Local bootstrap normally removes its own helper on EXIT. Interrupted installers
@@ -166,12 +241,32 @@ import pathlib
 import sys
 
 path = pathlib.Path(sys.argv[1])
-managed_line = 'include ~/.config/sway/config.d/maxiems-kiosk.conf'
-lines = path.read_text(encoding='utf-8').splitlines(keepends=True)
-remaining = [line for line in lines if line.strip() != managed_line]
+managed_paths = {
+    '~/.config/sway/config.d/maxiems-kiosk.conf',
+    '/home/admin/.config/sway/config.d/maxiems-kiosk.conf',
+    './config.d/maxiems-kiosk.conf',
+    'config.d/maxiems-kiosk.conf',
+}
+
+def is_managed_include(line):
+    tokens = line.split(maxsplit=2)
+    return (len(tokens) >= 2 and tokens[0] == 'include' and tokens[1] in managed_paths
+            and (len(tokens) == 2 or tokens[2].startswith('#')))
+
+with path.open(encoding='utf-8', newline='') as stream:
+    lines = stream.readlines()
+remaining = [line for line in lines if not is_managed_include(line)]
 if remaining != lines:
-    path.write_text(''.join(remaining), encoding='utf-8')
+    path.write_text(''.join(remaining), encoding='utf-8', newline='')
 PY
+fi
+
+# Stop Wayland helpers outside the kiosk service before removing their files.
+# The controller terminates its own keyboard child when handling TERM.
+if stop_keyboard_helpers; then
+	remove_keyboard_state || printf 'Keeping unrecognized or busy keyboard state: %s\n' "$keyboard_directory" >&2
+else
+	printf 'Keeping keyboard state because a managed keyboard helper is still running: %s\n' "$keyboard_directory" >&2
 fi
 
 # Keep operator packages, user accounts, passwords, PostgreSQL, ConfigAdmin,

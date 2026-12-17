@@ -25,8 +25,9 @@ public sealed class RootHelperProtocolTests
     {
         var deploy = ReadHelper("maxiems-deploy-ops");
         var helper = ReadHelper("maxiems-deploy-helper");
-        StringAssert.Contains(helper, "bms-ready|bms-migrate-demo-to-real)");
+        StringAssert.Contains(helper, "bms-ready|bms-migrate-demo-to-real|bms-migrate-real-to-demo)");
         StringAssert.Contains(deploy, "bms-migrate-demo-to-real) /usr/local/libexec/maxiems-bms-setup migrate-demo-to-real ;;");
+        StringAssert.Contains(deploy, "bms-migrate-real-to-demo) /usr/local/libexec/maxiems-bms-setup migrate-real-to-demo ;;");
         StringAssert.Contains(deploy, "snapshot_path \"$transaction\" 'bms-deployment-profile' '/var/lib/maxiems/state/bms/deployment-profile'");
         StringAssert.Contains(deploy, "restore_path \"$transaction\" 'bms-deployment-profile' '/var/lib/maxiems/state/bms/deployment-profile'");
     }

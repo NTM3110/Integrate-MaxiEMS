@@ -469,17 +469,15 @@ riêng trỏ vào `/opt/maxiems/current`, lần tự khởi động tiếp theo 
 release mới khi đổi helper, sudoers hoặc kiosk assets. `install.sh` không cho
 ghép CLI mới với payload cũ.
 
-Fresh `demo` mapping:
+Ánh xạ cổng khi cài mới profile `demo`:
 
 | Bridge | OpenEMS | Simulator |
 | --- | --- | --- |
 | `modbus0` | `/dev/ttyBMS1` | `/dev/ttyBMS2` |
 | `modbus1` | `/dev/ttyBMS3` | `/dev/ttyBMS4` |
-| `modbus2` | `/dev/ttyBMS5` | `/dev/ttyBMS6` |
 
-Simulator mới có hai pair đầu. Deployer seed `/dev/ttyBMS5`, nhưng simulator
-process/dataset cho `/dev/ttyBMS6` vẫn chưa triển khai. Bridge thứ ba chưa tạo
-demo telemetry.
+Service simulator CSV tạo và quản lý hai cặp PTY. Với thiết bị đã chạy profile
+`real`, xem [lệnh chuyển sang demo và cách khởi động simulator](BMS_DEPLOY.md#chuyển-cài-đặt-real-sang-demo-hai-cổng).
 
 CLI hỏi ba secret theo thứ tự:
 

@@ -1,5 +1,7 @@
 package io.openems.edge.bms.service.strings.implement.persistence;
 
+import static io.openems.edge.bms.service.strings.model.BmsStringModels.MAX_CELL_QUANTITY;
+
 import io.openems.edge.bms.service.strings.contracts.StringManagementOperations;
 import io.openems.edge.bms.service.strings.contracts.StringRepository;
 import java.sql.SQLException;
@@ -140,7 +142,9 @@ public class StringManagementService implements StringManagementOperations {
 		validateVoltageRange(request.floatVoltage(), request.floatVoltageToleranceV(), "Float");
 		validateVoltageRange(request.boostVoltage(), request.boostVoltageToleranceV(), "Boost");
 		if (request.stringName() == null || request.stringName().isBlank()) throw new IllegalArgumentException("String name is required");
-		if (request.cellQty() < 1 || request.cellQty() > 200) throw new IllegalArgumentException("Cell quantity must be between 1 and 200");
+		if (request.cellQty() < 1 || request.cellQty() > MAX_CELL_QUANTITY) {
+			throw new IllegalArgumentException("Cell quantity must be between 1 and " + MAX_CELL_QUANTITY);
+		}
 		if (request.bridgeId() == null || request.bridgeId().isBlank()) throw new IllegalArgumentException("A dedicated Modbus bridge is required");
 		if (request.startTaUnitId() < 1) throw new IllegalArgumentException("Starting TA Modbus unit must be positive");
 	}
@@ -156,6 +160,7 @@ public class StringManagementService implements StringManagementOperations {
 				request.boostVoltage(), request.rNew(), request.highResistanceThreshold(),
 				request.highTemperatureThreshold(), request.lowVoltageThreshold(), request.highVoltageThreshold(),
 				request.bridgeId(), request.startTaUnitId(), request.socCheckpointPolicy(), request.dischargeCurrentDirection(),
-				request.floatVoltageToleranceV(), request.boostVoltageToleranceV(), request.nominalCellVoltageV(), request.ratedVoltageV());
+				request.floatVoltageToleranceV(), request.boostVoltageToleranceV(), request.nominalCellVoltageV(), request.ratedVoltageV(),
+				request.tcCurrentOffsetRaw());
 	}
 }

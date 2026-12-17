@@ -269,10 +269,8 @@ public class R3StringRepositoryPostgresTest {
 		alarms.process(missing, lifecycle, at);
 		var sensorFilter = new AlarmFilter("SENSOR_MODULE_FAILURE", null, null, null, null, null, null);
 		assertEquals(1, alarms.listR3("str1", false, 0, 10, sensorFilter).alarms().size());
-		for (int index = 1; index <= 3; index++) {
-			var recoveredAt = at.plusSeconds(index);
-			alarms.process(frame(generation, 4 + index, recoveredAt, oldVersion), lifecycle, recoveredAt);
-		}
+		var firstHealthyAt = at.plusSeconds(1);
+		alarms.process(frame(generation, 5, firstHealthyAt, oldVersion), lifecycle, firstHealthyAt);
 		var recovered = alarms.listR3("str1", true, 0, 10, sensorFilter).alarms().stream()
 				.filter(row -> row.cellIndex() == null).findFirst().orElseThrow();
 		assertEquals("CLEARED", recovered.status());
@@ -951,8 +949,8 @@ public class R3StringRepositoryPostgresTest {
 		assertEquals(3, history.list(reasons).records().size());
 
 		var holdAt = fullHour.plusSeconds(30 * 60);
-		alarms.process(voltageFrame(restartedGeneration, 2, holdAt, currentVersion, 241, floatMode, null),
-				policy, holdAt);
+		alarms.process(voltageFrame(restartedGeneration, 2, holdAt, currentVersion, 250,
+				BmsMonitoringSnapshot.OperatingMode.UNKNOWN, high), policy, holdAt);
 		var sameSlotViolationAt = holdAt.plusSeconds(10);
 		alarms.process(voltageFrame(restartedGeneration, 3, sameSlotViolationAt, currentVersion, 250, floatMode, high),
 				policy, sameSlotViolationAt);
@@ -967,11 +965,8 @@ public class R3StringRepositoryPostgresTest {
 				policy, validAgainAt);
 		assertEquals(3, history.list(reasons).records().size());
 		var recoverAt = validAgainAt.plusSeconds(10);
-		for (int sequence = 7; sequence <= 9; sequence++) {
-			var captured = recoverAt.plusSeconds(sequence);
-			alarms.process(voltageFrame(restartedGeneration, sequence, captured, currentVersion, 220, floatMode, null),
-					policy, captured);
-		}
+		alarms.process(voltageFrame(restartedGeneration, 7, recoverAt, currentVersion, 241, floatMode, null),
+				policy, recoverAt);
 		assertTrue(alarms.listR3("str1", false, 0, 10, new AlarmFilter(high.name(), null, null, null,
 				null, null, null)).alarms().isEmpty());
 		for (int sequence = 10; sequence <= 12; sequence++) {
@@ -1021,7 +1016,7 @@ public class R3StringRepositoryPostgresTest {
 				CurrentQuality.FRESH, false, null, measurements, base.cells(), thresholds, ActiveCalibrationContext.none(),
 				mode, base.currentDirectionMapping(), active == null ? Set.of() : Set.of(active),
 				active == null ? 0 : active.mask(), details, null, base.calculationSnapshot(), generation,
-				sequence, Map.of());
+				sequence, base.alarmEvaluations());
 	}
 
 	private static BmsMonitoringSnapshot chargeAlarmFrame(UUID generation, long sequence, Instant at,
@@ -1115,7 +1110,8 @@ public class R3StringRepositoryPostgresTest {
 				false, null, measurements, cells, null, ActiveCalibrationContext.none(),
 				BmsMonitoringSnapshot.ModeEvidence.unknown(generation, sequence, at, "test"),
 				BmsCurrentDirectionMapping.POSITIVE, Set.of(), 0, List.of(), null, calculation, generation,
-				sequence, Map.of());
+				sequence, Map.of(BmsMonitoringSnapshot.Alarm.SENSOR_MODULE_FAILURE,
+						BmsMonitoringSnapshot.AlarmEvaluation.AVAILABLE));
 	}
 
 	private static Definition definition(double resistance) {

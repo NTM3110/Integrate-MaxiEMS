@@ -42,6 +42,10 @@ if [[ -n "${MAXIEMS_MANAGEMENT_PASSWORD_FILE:-}" ]]; then
     [[ -f "$MAXIEMS_MANAGEMENT_PASSWORD_FILE" && ! -L "$MAXIEMS_MANAGEMENT_PASSWORD_FILE" ]] \
         || { echo 'Management password input must be a regular private file.' >&2; exit 64; }
     /usr/bin/install --mode=0600 -- "$MAXIEMS_MANAGEMENT_PASSWORD_FILE" "$output/openems-management-password.txt"
+else
+    # Public deployment default requested by the operator; keep it editable and private.
+    # The CLI validates this file and uses the existing transactional admin reset path.
+    (umask 077; printf '%s\n' 'admin123' > "$output/openems-management-password.txt")
 fi
 /usr/bin/install --mode=0755 -- "$here/release/install.sh" "$output/install.sh"
 /usr/bin/install --mode=0755 -- "$here/release/uninstall.sh" "$output/uninstall.sh"

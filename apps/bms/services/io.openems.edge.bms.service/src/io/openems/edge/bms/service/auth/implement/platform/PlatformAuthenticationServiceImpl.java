@@ -57,14 +57,12 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 	// Preserve the legacy NOT NULL column and rollback compatibility. Token validity
 	// is controlled by explicit revocation and account enablement, never by time.
 	private static final Instant NON_EXPIRING_STORAGE_DATE = Instant.parse("9999-12-31T23:59:59Z");
-	private volatile int minimumPasswordLength = 12;
 
 	@Activate
 	@Modified
 	protected void activate(Config config) {
-		this.minimumPasswordLength = Math.max(12, config.minimumPasswordLength());
 		if (!config.bootstrapAdminPassword().isBlank()) {
-			this.bootstrapAdministrator(config.bootstrapAdminUsername(), config.bootstrapAdminName(),
+			this.createInitialAdministrator(config.bootstrapAdminUsername(), config.bootstrapAdminName(),
 					config.bootstrapAdminPassword().toCharArray());
 		}
 		if (config.importLegacyOpenmucAdministrator() && !this.hasUsers()) {
@@ -208,10 +206,8 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 			if (username == null || username.isBlank() || username.trim().length() > 128) {
 				throw new IllegalArgumentException("Enter the administrator username.");
 			}
-			if (password.length < this.minimumPasswordLength || CharBuffer.wrap(password).chars()
-					.allMatch(Character::isWhitespace)) {
-				throw new IllegalArgumentException("Enter a password of at least " + this.minimumPasswordLength
-						+ " characters.");
+			if (!isNonBlankPassword(password)) {
+				throw new IllegalArgumentException("Enter a non-blank password.");
 			}
 			if (!this.database.isAvailable() || !this.database.usesR3Schema()) {
 				throw new SQLException("R3 account storage is unavailable");
@@ -240,7 +236,9 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 				}
 			}
 		} finally {
-			Arrays.fill(password, '\0');
+			if (password != null) {
+				Arrays.fill(password, '\0');
+			}
 		}
 	}
 
@@ -295,8 +293,8 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 	@Override
 	public boolean changePassword(AuthenticatedPrincipal principal, char[] oldPassword, char[] newPassword) {
 		try {
-			if (!this.database.isAvailable() || principal == null || oldPassword == null || newPassword == null
-					|| newPassword.length < this.minimumPasswordLength) {
+			if (!this.database.isAvailable() || principal == null || oldPassword == null
+					|| !isNonBlankPassword(newPassword)) {
 				return false;
 			}
 			try (var connection = this.database.getConnection()) {
@@ -415,18 +413,9 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 		}
 	}
 
-	private boolean bootstrapAdministrator(String username, String name, char[] password) {
-		// Bootstrap credentials are explicitly configured for first startup. They may
-		// be weaker than the normal change-password policy and should be changed
-		// immediately after the first login.
-		return this.createInitialAdministrator(username, name, password, false);
-	}
-
-	private boolean createInitialAdministrator(String username, String name, char[] password,
-			boolean enforceMinimumPasswordLength) {
+	private boolean createInitialAdministrator(String username, String name, char[] password) {
 		if (!this.database.isAvailable() || username == null || username.isBlank()
-				|| name == null || name.isBlank() || name.trim().length() > 160
-				|| (enforceMinimumPasswordLength && password.length < this.minimumPasswordLength)) {
+				|| name == null || name.isBlank() || name.trim().length() > 160) {
 			return false;
 		}
 		try (var connection = this.database.getConnection()) {
@@ -526,7 +515,7 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 						this.log.warn("Legacy OpenMUC account was not imported: username or password is blank.");
 						return;
 					}
-					if (this.createInitialAdministrator(username, username, password, false)) {
+					if (this.createInitialAdministrator(username, username, password)) {
 						this.log.info("Imported the legacy OpenMUC BMS administrator [{}] into MaxiEMS platform authentication.", username);
 					}
 				} finally {
@@ -556,8 +545,9 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 	public List<Account> listAccounts(AuthenticatedPrincipal actor) throws SQLException {
 		requireAdministrator(actor);
 		try (var connection = this.database.getConnection(); var query = connection.prepareStatement(
-				isR3(connection) ? "SELECT id,username,display_name,enabled FROM bms.account ORDER BY username"
-						: "SELECT id,username,display_name,enabled FROM bms.auth_user ORDER BY username");
+				isR3(connection)
+						? "SELECT id,username,display_name,enabled FROM bms.account WHERE deleted_at IS NULL ORDER BY username"
+						: "SELECT id,username,display_name,enabled FROM bms.auth_user WHERE deleted_at IS NULL ORDER BY username");
 				var result = query.executeQuery()) {
 			var accounts = new ArrayList<Account>();
 			while (result.next()) {
@@ -578,8 +568,8 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 			if (username.isBlank() || username.length() > 128 || name.isBlank() || name.length() > 160) {
 				throw new IllegalArgumentException("Enter a username and name within the allowed lengths");
 			}
-			if (password.length < this.minimumPasswordLength) {
-				throw new IllegalArgumentException("The password is shorter than the device minimum");
+			if (!isNonBlankPassword(password)) {
+				throw new IllegalArgumentException("Enter a non-blank password.");
 			}
 			var id = UUID.randomUUID();
 			var salt = newSalt();
@@ -632,7 +622,9 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 				Arrays.fill(salt, (byte) 0);
 			}
 		} finally {
-			Arrays.fill(password, '\0');
+			if (password != null) {
+				Arrays.fill(password, '\0');
+			}
 		}
 	}
 
@@ -645,7 +637,7 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 			connection.setAutoCommit(false);
 			try {
 				if (isR3(connection)) {
-					var updated = updateAccountR3(connection, actor, id, enabled, singleRole(roles));
+					var updated = updateAccountR3(connection, actor, id, enabled, singleRole(roles), false);
 					connection.commit();
 					return updated;
 				}
@@ -668,15 +660,51 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 					update.executeUpdate();
 				}
 				saveRoles(connection, id, roles);
-				try (var revoke = connection.prepareStatement(
-						"UPDATE bms.auth_session SET revoked_at=now() WHERE user_id=? AND revoked_at IS NULL")) {
-					revoke.setObject(1, id);
-					revoke.executeUpdate();
-				}
+				revokeSessions(connection, id, false);
 				this.audit(connection, actor.id(), "ACCOUNT_UPDATED", id + " enabled=" + before.enabled() + "->" + enabled
 						+ " roles=" + roleList(before.roles()) + "->" + roleList(roles));
 				connection.commit();
 				return new Account(id, before.username(), before.name(), enabled, roles);
+			} catch (SQLException | RuntimeException error) {
+				connection.rollback();
+				throw error;
+			}
+		}
+	}
+
+	@Override
+	public void deleteAccount(AuthenticatedPrincipal actor, UUID id) throws SQLException {
+		requireAdministrator(actor);
+		if (actor.id().equals(id)) {
+			throw new IllegalArgumentException("You cannot delete your own account");
+		}
+		try (var connection = this.database.getConnection()) {
+			connection.setAutoCommit(false);
+			try {
+				if (isR3(connection)) {
+					updateAccountR3(connection, actor, id, false, null, true);
+				} else {
+					try (var lock = connection.createStatement()) {
+						lock.execute("LOCK TABLE bms.auth_user IN SHARE ROW EXCLUSIVE MODE");
+					}
+					var currentActor = account(connection, actor.id());
+					if (!currentActor.enabled() || !currentActor.roles().contains(PlatformRole.PLATFORM_ADMIN)) {
+						throw new SecurityException("Administrator permission is required");
+					}
+					var target = account(connection, id);
+					if (target.enabled() && target.roles().contains(PlatformRole.PLATFORM_ADMIN)) {
+						requireAnotherAdministrator(connection, id);
+					}
+					try (var delete = connection.prepareStatement("""
+							UPDATE bms.auth_user SET enabled=false,deleted_at=now(),updated_at=now() WHERE id=?
+							""")) {
+						delete.setObject(1, id);
+						delete.executeUpdate();
+					}
+					revokeSessions(connection, id, false);
+					this.audit(connection, actor.id(), "ACCOUNT_DELETED", id.toString());
+				}
+				connection.commit();
 			} catch (SQLException | RuntimeException error) {
 				connection.rollback();
 				throw error;
@@ -689,15 +717,25 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 		return roles.iterator().next();
 	}
 
-	private static Account updateAccountR3(java.sql.Connection connection, AuthenticatedPrincipal actor, UUID id,
-			boolean enabled, PlatformRole role) throws SQLException {
+	private static Account updateAccountR3(Connection connection, AuthenticatedPrincipal actor, UUID id,
+			boolean enabled, PlatformRole role, boolean deleting) throws SQLException {
 		try (var lock = connection.createStatement()) {
 			lock.execute("LOCK TABLE bms.account IN SHARE ROW EXCLUSIVE MODE");
+		}
+		if (deleting) {
+			try (var query = connection.prepareStatement("""
+					SELECT 1 FROM bms.account WHERE id=? AND enabled AND bms_role='PLATFORM_ADMIN'
+					""")) {
+				query.setObject(1, actor.id());
+				try (var row = query.executeQuery()) {
+					if (!row.next()) throw new SecurityException("Administrator permission is required");
+				}
+			}
 		}
 		Account before;
 		long epoch;
 		try (var query = connection.prepareStatement(
-				"SELECT username,display_name,enabled,bms_role,credential_epoch FROM bms.account WHERE id=?")) {
+				"SELECT username,display_name,enabled,bms_role,credential_epoch FROM bms.account WHERE id=? AND deleted_at IS NULL")) {
 			query.setObject(1, id);
 			try (var row = query.executeQuery()) {
 				if (!row.next()) throw new IllegalArgumentException("Account was not found");
@@ -716,25 +754,32 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 				}
 			}
 		}
-		var after = new Account(id, before.username(), before.name(), enabled, Set.of(role));
-		if (before.equals(after)) return before;
+		var after = new Account(id, before.username(), before.name(), enabled, deleting ? before.roles() : Set.of(role));
+		if (!deleting && before.equals(after)) return before;
 		try (var update = connection.prepareStatement("""
 				UPDATE bms.account SET enabled=?,bms_role=?,credential_epoch=credential_epoch+1,
-				    row_epoch=row_epoch+1,changed_at=now() WHERE id=?
+				    row_epoch=row_epoch+1,changed_at=now(),deleted_at=CASE WHEN ? THEN now() ELSE NULL END
+				WHERE id=?
 				""")) {
 			update.setBoolean(1, enabled);
-			update.setString(2, role.name());
-			update.setObject(3, id);
+			update.setString(2, singleRole(after.roles()).name());
+			update.setBoolean(3, deleting);
+			update.setObject(4, id);
 			update.executeUpdate();
 		}
-		int revoked;
-		try (var revoke = connection.prepareStatement(
-				"UPDATE bms.account_session SET revoked_at=now() WHERE account_id=? AND revoked_at IS NULL")) {
-			revoke.setObject(1, id);
-			revoked = revoke.executeUpdate();
-		}
-		auditAccountChangeR3(connection, actor, "ACCOUNT_UPDATED", before, after, epoch, epoch + 1, revoked);
+		int revoked = revokeSessions(connection, id, true);
+		auditAccountChangeR3(connection, actor, deleting ? "ACCOUNT_DELETED" : "ACCOUNT_UPDATED", before, after,
+				epoch, epoch + 1, revoked);
 		return after;
+	}
+
+	private static int revokeSessions(Connection connection, UUID id, boolean r3) throws SQLException {
+		try (var revoke = connection.prepareStatement(r3
+				? "UPDATE bms.account_session SET revoked_at=now() WHERE account_id=? AND revoked_at IS NULL"
+				: "UPDATE bms.auth_session SET revoked_at=now() WHERE user_id=? AND revoked_at IS NULL")) {
+			revoke.setObject(1, id);
+			return revoke.executeUpdate();
+		}
 	}
 
 	private static void auditAccountChangeR3(java.sql.Connection connection, AuthenticatedPrincipal actor,
@@ -766,7 +811,8 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 	}
 
 	private Account account(Connection connection, UUID id) throws SQLException {
-		try (var query = connection.prepareStatement("SELECT username,display_name,enabled FROM bms.auth_user WHERE id=?")) {
+		try (var query = connection.prepareStatement(
+				"SELECT username,display_name,enabled FROM bms.auth_user WHERE id=? AND deleted_at IS NULL")) {
 			query.setObject(1, id);
 			try (var result = query.executeQuery()) {
 				if (!result.next()) throw new IllegalArgumentException("Account was not found");
@@ -774,6 +820,11 @@ public class PlatformAuthenticationServiceImpl implements PlatformAuthentication
 						this.roles(connection, id));
 			}
 		}
+	}
+
+	private static boolean isNonBlankPassword(char[] password) {
+		return password != null && CharBuffer.wrap(password).chars()
+				.anyMatch(character -> !Character.isWhitespace(character) && !Character.isSpaceChar(character));
 	}
 
 	private static void requireAdministrator(AuthenticatedPrincipal actor) {

@@ -1,0 +1,699 @@
+MaxiEMS Release History
+=======================
+
+Entries are ordered from oldest to newest. Each release carries this cumulative
+file so deployment history remains available offline on the appliance.
+
+v0.0.6 - v0.0.13
+-----------------
+- Legacy deployment bundles created before cumulative release notes were
+  introduced. Refer to each bundle's BUILD-METADATA and SHA256SUMS files.
+
+v0.0.14 - 2026-08-05
+-------------------
+- Added authenticated BMS string readiness diagnostics from ConfigAdmin changes
+  through TA/TC reads, calculator snapshots, and UI visibility.
+- Added bounded in-memory readiness traces and String-page progress reporting.
+
+v0.0.15 - 2026-08-05
+-------------------
+- Rejected retained pre-update TA/TC values and stale component generations.
+- Prevented calculator snapshots with a different configured cell count from
+  being combined with the current string definition.
+- Hid aggregate and cell values while corrected readiness checks were pending.
+
+v0.0.16 - 2026-08-06
+-------------------
+- Added the configurable read-only BMS Modbus/TCP FC4 server and fixed register
+  mapping for external SCADA and PLC clients.
+- Allowed matching partial calculator snapshots after all reconciled TA, TC,
+  and calculator components are ready; full fresh-read coverage remains visible
+  as a separate diagnostic milestone.
+- Added the exact PID-specific Modbus.target to the first TA/TC configuration
+  update, avoiding the activation self-update and serialized restart storm.
+- Replaced destructive string reconfiguration with differential reconciliation:
+  retained cells remain active, only added cells are created, only excess cells
+  are deleted, and unchanged TC/calculator configurations are not rewritten.
+- Added rollback and full-delete verification to prevent partially reconciled
+  strings and orphan calculator configurations.
+- Added focused lifecycle, readiness-generation, partial-snapshot, rollback,
+  and configuration-target tests.
+
+v0.0.17 - 2026-08-06
+-------------------
+- Packaged the appliance runtime later reused byte-for-byte by v0.0.18 after
+  verification against the immutable v0.0.17 checksum manifest.
+
+v0.0.18 - 2026-08-25
+-------------------
+- Defaults to server-only deployment: Nginx serves the current
+  `maxicom-bms-svelte` UI, while Sway and Chromium do not start automatically.
+- Open `http://localhost` manually from GNOME or use the appliance IP from LAN.
+- Added safe recovery for incomplete installs and fixed coexistence with an
+  existing Nginx `default_server` on port 80.
+- Added `upgrade.sh --kiosk` to enable the retained Sway/Chromium/tty1 kiosk in
+  a future upgrade, and `upgrade.sh --server-only` to disable it again.
+
+v0.0.19 - 2026-08-25
+-------------------
+- Replaced the deployed UI with `maxicom-frontend` using its BMS device profile.
+- Added authenticated BMS Ethernet and 4G/LTE configuration on the Network page.
+- Integrated the supplied `io.openems.edge.modem.4g` bundle; Quectel EC200 uses
+  AT commands and ECM directly without requiring the optional PPP SDK script.
+- Provisioned `modem4g0`, the restricted optional PPP update helper, serial-port
+  permissions, and the dynamic TA/TC/calculator ConfigAdmin directories.
+- Retained server-only startup by default; Chromium and Sway are not started.
+
+v0.0.20 - 2026-08-26
+-------------------
+- Removed RTS backend connection UI and probing from the BMS profile.
+- Kept `localhost` as the BMS backend setting while routing WebSocket and REST
+  traffic through same-origin Nginx proxies for both local and LAN browsers.
+- Removed the duplicate System Info entry from the BMS System sidebar section
+  while retaining Management System Info.
+
+v0.0.21 - 2026-08-26
+-------------------
+- Corrected BMS Ethernet mode mapping so NetworkManager automatic and manual
+  modes are displayed as Automatic and Manual in the frontend.
+- Allowed manual IPv4 configuration without a default gateway, matching the
+  optional Gateway field in the UI.
+- Prevented the BMS Serial & TCP page from probing or displaying the RTS
+  JSON-RPC service.
+
+v0.0.22 - 2026-10-26
+-------------------
+- Added dedicated BMS batch Modbus workers with configurable response timing,
+  rest between modules, missing-TA scan loops, and shared PORT1/PORT2/PORT3 settings.
+- Added selectable detailed or summary-and-failed-cell batch logging, a rolling
+  batch log file, and configurable backend journal limits in a separate namespace.
+- Added discharge-current direction to Battery Strings; new strings default to
+  POSITIVE (positive = discharge, negative = charge).
+- Kept the application header and sidebar fixed while tab content scrolls.
+- Removed automatic session expiry while retaining explicit logout, revocation,
+  password-change and disabled-account checks.
+- Added explicit demo-to-real profile migration with configuration rollback.
+- Improved upgrade readiness retries and retained kiosk configuration support.
+- Restored cumulative release notes; technical build identity is recorded
+  separately in build-info.txt and the payload manifest.
+
+October 2026 intermediate build history
+--------------------------------------
+These builds preceded the restored public v0.0.22 numbering. Their technical
+IDs are retained below without inventing retrospective semantic versions.
+Entries come from retained manifests and task implementation records; a built
+and verified artifact does not by itself mean it was deployed on an appliance.
+
+2026-10-12 - 20261012045948-b5b66da3ebde
+- Packaged the dedicated BMS serial batch worker, per-module 100 ms response
+  timeout, calculator acknowledgement boundary, and managed bridge migration.
+
+2026-10-13 - 20261013043358-4b83bb8c27ed
+- Allowed the read-only BMS Modbus server to bind port 502 through the Edge
+  systemd capability and corrected deployment listener validation.
+
+2026-10-19 - 20261019022028-2c8b51363b12
+- Earlier system-service kiosk deployment recorded as the rollback target.
+  Its complete artifact notes are not retained in the current workspace.
+
+2026-10-19 - 20261019080425-84cb5a10a969
+- Recognized the managed keyboard-only Sway include during upgrades, while
+  rejecting unknown commands and symlinks.
+
+2026-10-20 - 20261020021926-6da0f9bad76d
+- Bounded keyboard shutdown, removed the unbounded wait, and stopped stale
+  keyboard processes before opening the requested layout.
+
+2026-10-20 - 20261020022750-4fb817d50af2
+- Limited automatic keyboard RPC to localhost clients. This build was rejected
+  before SSH by an outdated compatibility gate; it was superseded below.
+
+2026-10-20 - 20261020025207-aaf7fd61c046
+- Updated the keyboard compatibility gate and added CLI payload verification.
+  Subsequent browser testing found mismatched SvelteKit bootstrap assets.
+
+2026-10-20 - 20261020030256-5d8f0923419e
+- Rebuilt matching frontend assets and rejected mixed SvelteKit bootstrap keys
+  before packaging, correcting the blank-page regression.
+
+2026-10-20 - 20261020031949-5a8901059c9d
+- Kept the existing keyboard open for repeated input in the same layout;
+  changed layouts, hide, and recovery still restart it when required.
+
+2026-10-20 - 20261020033231-991bcef8fc8f
+- Disabled Chromium pinch zoom in the kiosk supervisor.
+
+2026-10-20 - 20261020040824-6509d8be90a6
+- Selected Xwayland for Snap Chromium and discovered the actual admin-owned
+  display socket. Moved the local bootstrap helper away from a noexec /run.
+- Included an ARM64 deployer for local installation. This demo deployment
+  passed the target health check; physical touch validation remained open.
+
+2026-10-21 - 20261021090628-0cf0a32def15
+- Added one diagnostic result per TA/TC read with outcome, duration and error,
+  plus calculator/monitoring correlation for each completed batch.
+
+2026-10-21 - 20261021092656-0cf0a32def15
+- Added local uninstall.sh following v0.0.21 integration-removal behavior,
+  retaining persistent configuration, database, data and logs.
+- Reused the same canonical payload as the previous build; installer files
+  outside the payload changed, and the build identity timestamp differs.
+
+2026-10-22 - 20261022015951-e3d29b5b70ff
+- Added multi-loop Scan Missing TA, per-loop results and intermittent-module
+  classification. Missing means no successful read in completed loops.
+- Added /var/log/openems/bms-batch.log with rolling retention for batch and
+  maintenance diagnostics. The scan response timeout was still 1000 ms here.
+
+2026-10-22 - later timing and kiosk updates (build IDs not retained)
+- Added configurable minimum read slots and rest between modules, including
+  failed reads; shared settings apply to PORT1, PORT2 and PORT3.
+- Consolidated wait-until and response timeout into a single timing setting
+  with a 100 ms default; extra rest supports up to 20000 ms.
+- Published separate kiosk-only packages for Chromium installation, tty1
+  autologin/Sway startup, upgrade recognition, and a waiting page with Reload.
+  These are kiosk integration packages, not replacements for the Edge/UI payload.
+- Follow-up UI/data updates used TC raw current divided by 10, displayed left
+  and right midpoint voltages, and exposed the left midpoint at Modbus data ID 2
+  without adding a right-midpoint register. Backend readiness retries were
+  improved. Exact individual build identities for these updates are unavailable.
+
+2026-10-23 - 20261023074339-1251f2cc07d0
+- Added shared batch log mode selection: every cell, or summary plus failed/
+  skipped cells. Added backend journal namespace limits and UI configuration.
+- Preserved custom journal settings across upgrades and restored them on rollback.
+
+2026-10-23 - 20261023092852-ccd38537e77f
+- Added Battery Strings discharge-current direction with POSITIVE default and
+  consistent calculator/monitoring configuration, retaining explicit old values.
+- Fixed the application header and sidebar; only tab content scrolls.
+
+2026-10-23 - 20261023100449-275a2faad03f
+- Added explicit --migrate-profile demo-to-real migration, physical-port
+  preflight checks, preservation of persistent data and transaction rollback.
+- Identity is recorded in the task implementation notes; this artifact directory
+  is no longer present in the current workspace.
+
+2026-10-26 - 20261026025300-48f2a73d54e5
+- Packaged sessions without automatic time expiry. Explicit logout/revocation,
+  password changes and disabled-account checks remain effective.
+- Included current-direction UI, shared batch/journal settings and profile migration.
+- Its top-level release notes were subsequently restored to this cumulative
+  history and metadata moved to build-info.txt without changing its payload.
+  Target-side notes for this already-built payload retain the earlier format;
+  future rebuilt payloads carry cumulative release.txt to the target as well.
+
+v0.0.23 - 2026-10-26
+-------------------
+- Fixed the kiosk keyboard failing to reopen after its own Hide button on the
+  login page. Repeated input touches show the existing keyboard process again.
+- Guarded show signals during keyboard startup so rapid input touches do not
+  terminate the keyboard. Kept normal/dialer layout switching and authentication
+  requirements unchanged.
+- Included cumulative release history in the payload and kept technical build
+  identity in build-info.txt.
+
+v0.0.24 - 2026-10-26
+-------------------
+- Added an editable deployment-folder OpenEMS management-password setting.
+  Deployment checks hidden input against this setting before release deployment
+  and can reset the installed OpenEMS administrator password without the old one.
+- Preserved other OpenEMS users and roles during administrator-password reset,
+  with credential restoration on deployment rollback.
+- Added early installed-profile validation and early existing-password checks
+  for legacy deployments that do not select deployment-managed credentials.
+- Retained the v0.0.23 keyboard Hide/reopen and startup-signal fixes.
+
+v0.0.25 - 2026-10-26
+-------------------
+- Fixed local deployment preflight permissions by routing installed-state
+  inspection through an explicitly allowed bootstrap-helper operation.
+- Added permission-boundary tests for the actual temporary sudoers policy;
+  arbitrary privileged shells remain disallowed.
+- Added clear preflight failure details and detection of the original v0.0.21
+  configuration layout, preventing it from being mistaken for a fresh install.
+- Retained deployment-managed administrator passwords and keyboard fixes.
+
+v0.0.26 - 2026-10-26
+-------------------
+- Tối giản Health Monitor: hiển thị Substation và MAXiCom serial number;
+  overview giữ String status, String Data và toàn bộ Calibration running.
+- Thay Export 24h bằng Expand/Minimize; chỉ mở chi tiết một string mỗi lần,
+  ẩn các string còn lại và khôi phục overview khi thu nhỏ.
+- Bỏ badge calibration cạnh điện áp danh định và bỏ số cell/online dưới tên
+  string; giữ legend trạng thái cell một hàng riêng dưới measurement tabs.
+- Giữ đồng hồ trên header, bỏ chữ Device và không hiển thị UTC/timezone.
+- String SoC là trung bình các cell FRESH hợp lệ; String SoH giữ cách tính cũ.
+- Giữ toàn bộ sửa lỗi keyboard, mật khẩu deploy và local preflight của v0.0.25.
+
+v0.0.27 - 2026-10-26
+-------------------
+- Sửa Health Monitor overview luôn giữ hai cột bằng nhau, mỗi string chiếm
+  một nửa vùng nội dung, kể cả chỉ có một string hoặc string cuối khi số lẻ.
+- Chỉ string được Expand mới chiếm toàn bộ chiều rộng; Minimize khôi phục
+  bố cục hai cột và hiển thị lại các string còn lại.
+- Giữ đầy đủ Calibration running, đồng hồ header và các thay đổi của v0.0.26.
+
+v0.0.28 - 2026-10-27
+-------------------
+- Sửa reinstall sau uninstall: xác minh payload và đối chiếu đầy đủ release
+  còn giữ trước khi tái sử dụng; từ chối nội dung thiếu, thừa hoặc bị sửa.
+- Rollback giữ nguyên release có từ trước, chỉ xóa release do transaction tạo.
+- Ghim tên nhóm cell và tên cột khi cuộn bảng; giữ hai cột overview 50/50,
+  chế độ Expand một string và đồng hồ header không có chữ Device.
+- Giữ các sửa lỗi keyboard, mật khẩu deploy và local preflight trước đó.
+
+v0.0.29 - 2026-10-27
+-------------------
+- Cho phép Abort calibration event khi dữ liệu cell thiếu hoặc stale;
+  thao tác Abort vẫn do backend cung cấp và giữ yêu cầu lý do/xác nhận trên UI.
+- Khi current stage đã FAILED, giữ nguyên kết quả, evidence và thông tin
+  hoàn tất của stage; ghi audit hủy event mà không viết lại stage đã kết thúc.
+- Giữ sửa lỗi reinstall và rollback của v0.0.28, header bảng cell ghim khi cuộn,
+  overview hai cột 50/50, Expand một string và đồng hồ không có chữ Device.
+
+v0.0.30 - 2026-10-28
+-------------------
+- Thêm tùy chọn --install-sway để cài Sway, Xwayland, dbus-user-session và
+  fonts-dejavu-core từ bộ dependency Ubuntu ARM64 offline đã xác minh.
+- Tùy chọn mặc định tắt, độc lập với --kiosk managed|preserve; khi không chọn,
+  giữ hành vi cài prerequisite hiện có.
+- Đồng bộ include cấu hình Sway do MAXiEMS quản lý cho cài mới, nâng cấp và
+  chạy lại, dùng đường dẫn ~/.config/sway/config làm điểm vào thống nhất.
+- Giữ sửa Abort calibration event, reinstall an toàn, header bảng ghim,
+  overview hai cột, đồng hồ và các sửa lỗi của v0.0.29.
+
+v0.0.31 - 2026-10-28
+-------------------
+- Thêm --install-chromium mặc định tắt: chỉ khi chọn mới cài online trên target
+  các dependency còn thiếu qua APT và Chromium từ Snap Store chính thức,
+  kênh stable; bỏ qua cài đặt nếu đã có Chromium dùng được.
+- Chromium và dependency của tùy chọn này yêu cầu Internet trên target;
+  không đóng gói Chromium offline hoặc dùng cache snapd riêng.
+- Giữ --install-sway độc lập, mặc định và cấu hình touch/include Sway hiện có,
+  cùng toàn bộ sửa lỗi calibration, reinstall và giao diện của các bản trước.
+
+v0.0.32 - 2026-10-29
+-------------------
+- Thêm --kiosk auto: kiểm tra và bổ sung Sway/Chromium còn thiếu trước khi
+  cấu hình kiosk do MAXiEMS quản lý; mặc định vẫn là --kiosk managed.
+- Sway dùng dependency offline đã xác minh; Chromium và dependency cần thiếu
+  được cài online qua APT và Snap Store chính thức như v0.0.31.
+- Giữ nguyên kiosk đang hoạt động đúng, sửa phần cấu hình managed còn thiếu
+  và từ chối cấu hình không nhận diện thay vì tự ghi đè.
+- Báo cáo giữ lựa chọn auto của operator, helper thực hiện theo luồng managed;
+  giữ toàn bộ sửa lỗi calibration, reinstall, touch và giao diện trước đó.
+
+v0.0.33 - 2026-11-05
+-------------------
+- Health Monitor hiển thị tổng alarm đang active trên các string, thống nhất
+  cách đếm với badge từng string và Alarm Monitor; không đếm số string có lỗi.
+- Bấm badge active alarm mở Alerts / Alarm Monitor và chọn đúng string tương ứng.
+- Giữ String SoC là trung bình SoC hữu hạn của các cell còn fresh; kiểm chứng
+  calculator trong payload mới. Giữ nguyên String SoH và estimator của từng cell.
+
+v0.0.34 - 2026-11-06
+-------------------
+- Đưa trạng thái và nút mở Calibration Event vào đầu thẻ string trên Health Monitor.
+- Hiển thị nhãn ID1, ID2 theo chỉ số string.
+- Tổng quan String Data hiển thị bốn ô lớn với kiểu chữ đồng nhất: điện áp
+  string, dòng điện, nhiệt độ trung bình và String SoC. Các số đo bổ sung
+  nằm trong phần chi tiết khi mở rộng thẻ.
+- Danh sách cell hiển thị số đo gây alarm ngay trên dòng tương ứng, kèm giá trị
+  và ngưỡng tại thời điểm kích hoạt nếu dữ liệu có sẵn.
+
+v0.0.35 - 2026-11-11
+-------------------
+- Chỉnh BMS Dashboard và IR Test vừa chiều rộng cửa sổ. Thanh bên thu gọn
+  khi cửa sổ hẹp. Các nút và nội dung dài tự xuống dòng.
+- Đặt timeout mặc định Scan Missing TA là 200 ms mỗi module mỗi vòng quét
+  trên giao diện và API. Operator vẫn có thể chỉnh timeout và số vòng.
+
+v0.0.36 - 2026-11-11
+-------------------
+- Bản thử nghiệm frontend cho Microsoft EdgeHTML 18. Dùng SystemJS và các
+  polyfill để tải app khi trình duyệt thiếu dynamic import.
+- Giữ luồng tải frontend hiện tại cho trình duyệt hiện đại. Bản thử giữ
+  backend v0.0.35 để kiểm tra riêng thay đổi tương thích trình duyệt.
+
+v0.0.37 - 2026-11-18
+-------------------
+- Hoàn tất các luồng BMS trên PostgreSQL R3 v12 với 29 bảng, cấu hình giàn
+  theo phiên bản, lịch sử số đo, báo cáo kiểm tra và nguồn tham chiếu Alarm.
+- Thu thập mẫu xác nhận thủ công, ước tính dung lượng còn lại từ Initial
+  Baseline và bắt buộc đổi mật khẩu sau phục hồi tài khoản.
+- Chỉnh cụm nút xuất Excel/PDF, History và thu gọn trong chi tiết giàn.
+  Bỏ khối Manual completions trên báo cáo.
+- Đóng gói SQL R3 001–012 và cập nhật bước khởi tạo, nâng cấp, kiểm tra
+  sẵn sàng cho database R3. Tài khoản đầu tiên mặc định admin/admin.
+
+v0.0.38 - 2026-11-18
+-------------------
+- Đồng bộ chữ trang Measurement History về 14px cho bộ lọc, nút, tiêu đề
+  cột, số đo, lý do lưu và trạng thái chất lượng, bao gồm Quality/coverage.
+
+v0.0.39 - 2026-11-18
+-------------------
+- Measurement History mở Graph mặc định, có tab Table và chọn thông số.
+- Bộ lọc By date, By hour, By month và By year dùng chung cho biểu đồ,
+  bảng và CSV; backend PostgreSQL R3 tính Average/Max theo tháng/năm.
+- Chỉnh giao diện Return to Battery Monitoring và Data cleanup: công tắc,
+  thời gian lưu, trạng thái dọn dẹp và bảng tệp xuất; hỗ trợ màn hình hẹp.
+
+v0.0.40 - 2026-11-18
+-------------------
+- Bộ lọc lịch sử theo tháng/năm dùng dropdown, giới hạn 10 năm gần nhất
+  tính theo UTC+07:00; Graph, Table và CSV giữ cùng phạm vi đã áp dụng.
+- Chỉnh cảnh báo lỗi module cảm biến theo nhóm thu thập, lưu danh sách module
+  bị ảnh hưởng trong cùng một cảnh báo và cập nhật lịch sử/chuyển trạng thái.
+- Trước batch vật lý đầy đủ đầu tiên sau khi kích hoạt, chờ đủ trạng thái
+  SUCCESS/FAILED cho các lượt đọc được cấu hình; SKIPPED chưa mở đánh giá cảnh
+  báo. Sau khi sẵn sàng, mất kết nối vẫn được đánh giá theo lifecycle thường.
+- Bổ sung API Clear alarm history dành riêng admin: xóa vật lý occurrence đã
+  đóng, transition và email phụ thuộc theo giao dịch; giữ cảnh báo đang hoạt
+  động, dữ liệu số đo/event và ghi audit thao tác.
+- Readiness tách trạng thái component TA/TC đã cấu hình khỏi độ mới của dữ
+  liệu cảm biến; API runtimeHealth xác thực và chỉ đọc.
+- PostgreSQL R3 v14 giữ 29 bảng, 783 cột; gói có đủ migration 001–014, metadata
+  module bị ảnh hưởng và dấu vết bản ghi lịch sử cảnh báo đã được xóa.
+- Chromium ngoại tuyến được tách sang gói độc lập; bản phát hành BMS không
+  chứa các file Snap/assertion hoặc cache phụ thuộc Chromium.
+
+v0.0.41 - 2026-11-18
+-------------------
+- Đặt ảnh logoAT 1280×800 làm nền kiosk Sway, fit trên nền trắng; đóng gói
+  asset đúng checksum, bổ sung swaybg trong điều kiện tiên quyết ngoại tuyến.
+- Chế độ kiosk managed nạp lại cấu hình Sway của admin sau cập nhật; giữ
+  chế độ preserve, hỗ trợ nâng cấp đường dẫn cũ và rollback theo trạng thái.
+- Khởi tạo số serial MAXiCom còn trống từ MAC eth1 trên thiết bị đích theo
+  dạng MB + 12 ký tự hex viết hoa; giữ giá trị đã nhập tay, kể cả cập nhật
+  đồng thời. Không tự tạo serial khi MAC thiếu hoặc không hợp lệ.
+- Giữ các chức năng v0.0.40 và PostgreSQL R3 v14: 29 bảng, 783 cột; Chromium
+  ngoại tuyến tiếp tục nằm trong gói riêng, không kèm trong bản phát hành BMS.
+
+v0.0.42 - 2026-11-18
+-------------------
+- Deployer hiển thị task và trạng thái vận hành theo từng phase, cập nhật
+  trực tiếp từ tiến trình SSH trong khi lệnh vẫn chạy thay vì chờ hoàn tất.
+- Thêm heartbeat 15 giây và thời gian đã chạy trên giao diện trong thao tác
+  kéo dài. Stream trạng thái prerequisite/recovery an toàn; giữ timeout, hủy
+  thao tác và che thông tin nhạy cảm.
+- Giữ backend/UI đã kiểm chứng của v0.0.41, PostgreSQL R3 v14 (29 bảng),
+  nền kiosk Sway và serial mặc định theo MAC eth1. Chromium vẫn ở gói riêng.
+
+v0.0.43 - 2026-11-18
+-------------------
+- Gói phát hành kèm file mật khẩu quản trị OpenEMS có quyền 0600, chỉnh được
+  bên cạnh installer. Mặc định admin123 dùng cho luồng đặt lại quản trị khi
+  cài/nâng cấp; tách biệt tài khoản BMS ban đầu admin/admin. Không đổi tài
+  khoản BMS đang tồn tại.
+- Giữ file override do operator cung cấp; credential nằm ngoài payload và
+  danh sách checksum tài nguyên bất biến, không đưa nội dung vào log.
+- Giữ live progress/heartbeat và các chức năng BMS đã kiểm chứng; backend/UI
+  không đổi, Chromium ngoại tuyến tiếp tục ở gói riêng.
+
+v0.0.44 - 2026-11-18
+-------------------
+- Thêm cấu hình I/O PORT1/PORT2/PORT3 (mặc định PORT3), địa chỉ 254, gán
+  bốn alarm cho hai giàn và chế độ Manual/Auto; cập nhật serial bridge dùng chung.
+- Thêm thao tác restart kiosk và mở lại keyboard từ logo trước/sau đăng nhập.
+  Endpoint keyboard.open dùng kết nối mới, gọi force-normal an toàn, tương
+  thích controller cũ và không gián đoạn kết nối ứng dụng đang dùng.
+- Managed Sway dùng base config đã bỏ wallpaper mặc định lỗi, giữ nền AT,
+  keybinding/touch; đồng bộ nâng cấp, preserve/rollback và kiosk-only templates.
+- Giữ serial mặc định theo eth1, PostgreSQL R3 v14 (29 bảng), chức năng BMS
+  trước đó và file mật khẩu quản trị riêng quyền 0600. Chromium vẫn ở gói riêng.
+
+v0.0.45 - 2026-11-19
+-------------------
+- Module I/O dùng ba BMS bridge hiện hữu, mỗi cổng chỉ chạy Battery hoặc I/O.
+  Chặn đăng ký trộn vai trò, task/callback cũ và ACK cũ khi chuyển liên kết;
+  Save I/O không xóa/tạo hoặc khởi động lại bridge.
+- Tách Save connection và Save control settings. Auto/Manual áp khi lưu;
+  Manual bỏ qua alarm mapping, không cần giàn. Baud và format serial chỉnh
+  tại Serial & TCP, I/O chỉ chọn cổng, địa chỉ và bật/tắt kết nối.
+- Thêm Test connection chủ động, đọc mới DI/DO và hiển thị log lỗi thực tế;
+  hồi phục chuỗi đổi PORT3 sang PORT1 rồi về PORT3 được kiểm bằng fixture.
+- Chặn chiếm cổng giữa I/O, battery, Modbus Server và maintenance; cập nhật
+  hiển thị chủ sở hữu cổng và dọn cấu hình I/O legacy có kiểm tra ownership.
+- Inspect tại Battery String Setup mở Battery Monitoring và mở rộng đúng giàn.
+  Uninstall dọn bootstrap helper đã xác nhận để có thể cài lại.
+- Giữ PostgreSQL R3 v14 (29 bảng), nền Sway, keyboard recovery và các tính
+  năng trước đó. Chromium ngoại tuyến tiếp tục ở gói riêng.
+
+v0.0.46 - 2026-11-19
+-------------------
+- Activate IR hiển thị log gửi lệnh với TA ID, lần thử, thanh ghi 0x000C và
+  giá trị 0xF0F0; hiển thị transaction completed sau khi giao dịch ghi thành
+  công, trước khi chờ kết quả đo IR. Lỗi ghi vẫn hiện theo từng lần thử.
+- Chỉ báo activated khi đọc được IR lớn hơn 0; giữ nguyên lệnh, số lần thử,
+  timeout và nhịp polling. Giữ toàn bộ chức năng v0.0.45 và Chromium riêng.
+
+v0.0.47 - 2026-11-23
+-------------------
+- ARM64 bổ sung vuốt lên từ cạnh dưới màn hình để mở bàn phím ảo. Sway khởi
+  động helper cùng phiên, có thể thử ở màn hình chào trước khi Chromium mở.
+- Cài nâng cấp theo chế độ managed chuyển cấu hình Sway được quản lý từ
+  v0.0.46 sang cấu hình mới. Cử chỉ có hiệu lực khi phiên Sway tiếp theo bắt
+  đầu. Giữ nguyên backend, UI và các gói ngoại tuyến của v0.0.46.
+
+v0.0.48 - 2026-11-23
+-------------------
+- Khi nâng cấp BMS, tắt component ghi RRD4J hiện hữu `rrd4j0`. Nếu chưa có
+  component này, trình cài đặt bỏ qua. Giữ các tệp RRD đã lưu và lịch sử BMS
+  trong PostgreSQL.
+
+v0.0.49 - 2026-11-23
+-------------------
+- Khi nâng cấp Sway ở chế độ managed, bỏ dòng nền cũ trỏ tới
+  `/home/admin/logoAT_2.png` nếu tệp đó đã mất. Nền AT Energy đóng gói tiếp tục
+  được nạp từ cấu hình do MAXiEMS quản lý.
+- Helper cử chỉ có tùy chọn `--debug` để xem trạng thái touchscreen, kích thước
+  dải nhận chạm, lý do bỏ qua cử chỉ và lúc gọi lệnh mở bàn phím.
+
+v0.0.50 - 2026-11-23
+-------------------
+- Cử chỉ vuốt dùng lệnh mở thường để hiện lại bàn phím đang chạy sau Hide.
+  Giảm khoảng cách tối thiểu giữa hai lần mở từ 750 ms xuống 100 ms.
+  Nút logo vẫn khởi động lại bàn phím khi cần khôi phục.
+
+v0.0.51 - 2026-11-23
+-------------------
+- Bỏ giới hạn 900 ms cho thời lượng vuốt để nhận cả các cú vuốt chậm.
+  Giữ khoảng cách 100 ms giữa hai lần mở và lưu thời lượng trong log debug.
+
+v0.0.52 - 2026-11-23
+-------------------
+- Backend journal limits có tùy chọn ghi phương thức request JSON-RPC để
+  truy vết sự cố. Chế độ này mặc định tắt và không ghi payload hay token.
+- Ghi dấu yêu cầu reboot của quản trị viên trước khi gọi lệnh hệ thống,
+  kể cả khi chế độ truy vết request đang tắt.
+
+v0.0.53 - 2026-11-30
+-------------------
+- Bridge BMS giữ cổng RS485 mở khi TA không phản hồi và tiếp tục đọc module
+  kế tiếp. Bridge mở lại cổng khi driver báo lỗi kết nối serial.
+- Batch chỉ có TC trả lời vẫn cập nhật timestamp của snapshot khi có phép đo
+  mới. Dữ liệu từng cell TA tiếp tục hết hạn theo timestamp riêng.
+- Mục TC calibration hiển thị range và dòng điện theo ampe, lấy giá trị
+  thanh ghi chia cho 10. Khi ghi range, đổi giá trị nhập từ ampe sang đơn vị
+  thanh ghi bằng cách nhân 10.
+
+v0.0.54 - 2026-11-30
+-------------------
+- Calibrate TC lưu offset dòng điện có dấu riêng cho PORT1, PORT2 và PORT3
+  trong PostgreSQL R3 v16. BMS tính dòng điện bằng cách cộng offset vào số
+  đếm raw đã giải mã dấu rồi chia 10. Lưu offset không ghi thanh ghi TC
+  và không dừng polling. Write Range vẫn dùng để cấu hình range trên TC.
+- Serial & TCP → Serial Port Configuration có nút Reset all TC offsets.
+  Sau khi quản trị viên xác nhận, cả ba offset về 0.0 A trong một giao dịch.
+  Calibrate TC tự khôi phục lựa chọn cổng và range trong trình duyệt.
+- Bản đồ Modbus FC04 v8 đưa lỗi mất liên lạc toàn bộ TC và TA vào bit 12
+  của 1035/1036 ở String 1. Bỏ tín hiệu tại 1037/1038 và trả 0 ở hai địa chỉ
+  dành trống. Số cell vẫn ở 1039 và khối cell đầu tiên vẫn bắt đầu ở 1040.
+- Khi nâng cấp từ R3 v15, trình cài đặt áp dụng migration 016, mặc định
+  offset của mỗi cổng là 0. Khôi phục backend v15 cần database R3 v15 tương thích.
+
+v0.0.55 - 2026-12-01
+-------------------
+- Trang Modbus Server cho phép lưu cấu hình khi tắt Serial RTU và chưa chọn
+  cổng. Khi bật Serial RTU, người dùng vẫn phải chọn cổng.
+- Backend chờ tối đa 8 giây để listener RTU dừng trước khi giải phóng quyền
+  giữ cổng. Maintenance có thể dùng lại cổng sau khi lưu thành công.
+- Trang quản lý tài khoản BMS chỉ hiển thị các vai trò BMS và quản trị
+  liên quan. Vai trò RTS và BESS đã gán được giữ lại khi chỉnh sửa tài khoản.
+- Mật khẩu tài khoản BMS phải có ít nhất một ký tự khác khoảng trắng.
+  Bỏ yêu cầu độ dài tối thiểu 12 ký tự.
+
+v0.0.56 - 2026-12-02
+-------------------
+- Bản đồ Modbus FC04 v9 bổ sung Selected Data Alarms tại bit 13
+  của Alarm Active Mask và Alarm Validity Mask (1035/1036 với str1).
+  Bit 11 báo lỗi TA/TC, bit 12 báo mất liên lạc toàn bộ collector.
+- Modbus Server có tab Alarm Mapping để chọn các cảnh báo đưa vào bit 13.
+  Cấu hình mặc định chọn cả 11 cảnh báo dữ liệu. Mỗi chuỗi trả kết quả
+  riêng theo cùng danh sách đã lưu.
+- Lưu Alarm Mapping giữ listener TCP/RTU hoạt động và không đổi quyền
+  giữ cổng. Các địa chỉ thanh ghi hiện có giữ nguyên.
+
+v0.0.57 - 2026-12-02
+-------------------
+- Installer thêm include Sway dành cho kiosk khi cấu hình admin chỉ có include
+  hệ thống. Controller bàn phím và cử chỉ vuốt tự chạy trong phiên Sway mới.
+- Uninstaller dừng các helper bàn phím MAXiEMS và dọn pipe cùng lock do chúng
+  tạo. Giữ cấu hình Sway cá nhân, database, dữ liệu đo và các bản release cũ.
+
+v0.0.58 - 2026-12-07
+-------------------
+- Bổ sung IEC 104 Server qua TCP cho SCADA, mặc định tắt. Quản trị viên có
+  thể cấu hình địa chỉ bind và cổng. Bảng điểm hiển thị Common Address, IOA,
+  kiểu dữ liệu và đơn vị theo string và cell.
+- General Interrogation trả snapshot đầy đủ của string được chọn hoặc tất cả
+  string. Dữ liệu từng cell gồm điện áp, điện trở, nhiệt độ và bốn cảnh báo.
+  Server gửi Spontaneous khi trạng thái cảnh báo hoặc chất lượng điểm thay đổi.
+  Thay đổi chỉ về giá trị analog được đọc trong lần GI tiếp theo.
+- Điều chỉnh Selected Data Alarm dùng chung cho Modbus bit 13 và IEC 104 IOA
+  1102 trong Alarm → Alarm Mapping. Cấu hình relay I/O nằm cùng tab và mở được
+  từ I/O Module → Control settings. Measurement History có mục riêng dưới
+  Monitoring & Operations. Bỏ đường cut-off trên biểu đồ số đo từng cell.
+- Add account và Change password mở bằng hộp thoại. Tạo tài khoản yêu cầu xác
+  nhận mật khẩu. Quản trị viên có thể xóa tài khoản sau khi xác nhận, thu hồi
+  phiên và giữ lịch sử audit. R3 migration 017 lưu trạng thái xóa và giữ định
+  danh lịch sử. Trình cài đặt chỉ chạy các migration chưa áp dụng.
+
+v0.0.59 - 2026-12-07
+-------------------
+- Cho phép chuyển thiết bị từ profile real sang demo bằng
+  --deploy-option demo --migrate-profile real-to-demo. Giữ database, tài khoản,
+  string và thiết lập truyền thông. Chuyển lại real khôi phục cổng vật lý đã lưu.
+- BMS demo đọc /dev/ttyBMS1 và /dev/ttyBMS3. Service simulator CSV quản lý
+  hai cặp cổng với /dev/ttyBMS2 và /dev/ttyBMS4. Bridge thứ ba được tắt khi
+  chuyển sang demo.
+- Chuyển server Modbus và IEC 104 sang các module dùng chung. Cấu hình
+  Modbus Server đã lưu dùng factory PID cũ được chuyển sang PID mới khi
+  Edge khởi động, với đường rollback cho cấu hình trong transaction deploy.
+
+v0.0.60 - 2026-12-07
+-------------------
+- IEC 104 gửi Spontaneous (COT 3) khi giá trị hoặc chất lượng của từng điểm
+  thay đổi, gồm số đo float cấp string và cấp cell. Ví dụ nhiệt độ từ 25 °C
+  lên 40 °C được gửi khi chất lượng vẫn hợp lệ, không cần GI.
+- Khi giảm số cell, worker Modbus cho phép gỡ TA giữa các request và bỏ lượt
+  đọc chưa bàn giao nếu danh sách TA/TC đã thay đổi. Sau khi chuyển từ 110
+  xuống 40 cell, lượt mới chỉ đọc 40 TA và 1 TC. Giữ cổng serial mở và giữ
+  bước xác nhận của Calculator cho lượt đã bàn giao.
+- IEC 104 dùng chung quy tắc cảnh báo với Modbus. Cảnh báo hợp lệ OFF khi
+  bình thường và ON khi đang hoạt động. Khi thiếu TA, cảnh báo điện áp
+  string vẫn được đánh giá nếu còn điện áp từ các TA đang trả lời.
+
+v0.0.61 - 2026-12-08
+-------------------
+- Sau khi ứng dụng mới sẵn sàng, deploy kiosk managed hoặc auto reload cấu hình
+  Sway và khởi động lại Chromium kiosk để nạp giao diện của release mới.
+- Thêm --install-boot-logos để cài logo.bmp và logo_kernel.bmp vào /boot/firmware
+  từ payload đã xác minh. Giao dịch deploy khôi phục logo cũ nếu rollback.
+- IEC 104 mặc định lắng nghe trên 0.0.0.0 khi chưa lưu địa chỉ bind. Bỏ trường
+  địa chỉ bind trên cả hai trang IEC 104 Server và Modbus Server. Lưu cấu hình
+  qua giao diện giữ địa chỉ bind đã lưu.
+
+v0.0.62 - 2026-12-08
+-------------------
+- Nhiệt độ môi trường trở thành unavailable khi TC thiếu số đo hoặc channel
+  chưa được làm mới trong batch hiện tại; không dùng lại giá trị cũ.
+- IEC 104 đánh dấu IV cho số đo thiếu, stale hoặc retained; giữ NT khi nguồn
+  không còn hiện hành. Giá trị 0 hợp lệ và dữ liệu fresh vẫn được giữ nguyên.
+
+v0.0.63 - 2026-12-08
+-------------------
+- Battery String Setup nhận số nguyên từ 1 đến 300 khi tạo hoặc sửa string.
+  Giao diện và API cùng kiểm tra giới hạn số lượng cell.
+- Trên một bridge, địa chỉ TA phải liên tiếp trong dải 1–247 và tránh địa chỉ
+  TC cố định 206. Cấu hình bắt đầu từ địa chỉ 1 hỗ trợ tối đa 205 TA.
+- Kiểm thử tự động xác nhận cấu hình 168 cell ở mức 1,2 V mỗi cell và tính được
+  tổng điện áp 201,6 V từ 168 mẫu mô phỏng. Khi thử trên thiết bị với địa chỉ
+  bắt đầu mặc định, dùng TA 1–168 và TC 206.
+- IEC 104 có điểm cho tất cả cell đã cấu hình. Bảng thanh ghi Modbus FC04 v9
+  hỗ trợ tối đa 137 cell mỗi string.
+
+v0.0.64 - 2026-12-14
+-------------------
+- Mặc định, cảnh báo tự kết thúc khi có mẫu hợp lệ đầu tiên trở về bình thường
+  theo ngưỡng đang lưu. Ví dụ, khi điện áp là 240,8 V, đổi ngưỡng cảnh báo cao
+  từ 210 V lên 242 V sẽ kết thúc cảnh báo ở lần đánh giá hợp lệ tiếp theo.
+- Lịch sử giữ riêng số đo và ngưỡng lúc phát sinh và lúc kết thúc cảnh báo.
+  Trong ví dụ trên, lịch sử giữ ngưỡng phát sinh 210 V và ngưỡng kết thúc 242 V.
+- Felix PID Bms.Monitoring.Alarms có Clear samples dùng chung (mặc định 1) và
+  11 mức chênh lệch hồi phục riêng (mặc định 0). Cảnh báo lỗi cảm biến dùng
+  Clear samples và không có mức chênh lệch hồi phục. Bản này không cần migration
+  cơ sở dữ liệu.
+
+v0.0.65 - 2026-12-14
+-------------------
+- Thêm tab riêng Alarm → Alarm Processor để cấu hình bộ xử lý,
+  chu kỳ đọc, Clear samples và các mức chênh lệch hồi phục. UI dùng chung PID
+  Bms.Monitoring.Alarms trong ConfigAdmin với Felix, hiển thị cấu hình đã lưu
+  và báo khi backend áp dụng. Clear samples mặc định 1, mức chênh lệch mặc định 0.
+- Nút Save policy của Trigger Conditions nằm trên thanh thao tác cố định khi
+  cuộn danh sách ngưỡng.
+- Thêm công tắc Monitoring Alarm trong Alarm → Debug để ghi chẩn đoán vào
+  journal. Chế độ ghi lấy mẫu và mặc định tắt.
+- Khi cảnh báo điện áp cao đang mở, điện áp 240,8 V với ngưỡng 242 V và mức
+  chênh lệch hồi phục 2 V vẫn giữ cảnh báo. Nếu đổi mức chênh lệch về 0 V và
+  Clear samples là 1, cảnh báo kết thúc ở lần đánh giá hợp lệ tiếp theo.
+  Kiểm thử trên PostgreSQL R3 cô lập xác nhận trạng thái giữ và kết thúc,
+  cùng ngưỡng lịch sử 210 V lúc phát sinh và 242 V lúc kết thúc.
+
+v0.0.66 - 2026-12-14
+-------------------
+- Cảnh báo nội trở ưu tiên giá trị đã duyệt của từng cell. Khi cả string
+  chưa có nội trở tham chiếu dùng được, ngưỡng bằng trung bình nội trở của
+  ít nhất hai cell có số đo mới, dương và hợp lệ trong cùng đợt đọc, nhân
+  hệ số đã cấu hình. Với baseline có dữ liệu một phần, cell thiếu tham
+  chiếu riêng vẫn tạm dừng đánh giá.
+- Modbus và IEC 104 dùng chung kết quả đánh giá nội trở. Chi tiết cảnh báo
+  giữ ngưỡng lúc phát và lúc kết thúc, và lịch sử ghi nguồn tham chiếu
+  thực tế lúc phát. Alarm Monitor giữ bố cục hiện tại. Không cần migration
+  cơ sở dữ liệu cho thay đổi này.
+
+v0.0.67 - 2026-12-15
+-------------------
+- Installer tự kiểm tra cấu hình Modbus Server trong giao dịch cập nhật.
+  Giữ cấu hình hiện hành hợp lệ hoặc chuyển cấu hình legacy duy nhất còn
+  dùng được. Nếu thiếu cấu hình hoặc có xung đột không chọn được cấu hình
+  đáng tin cậy, sao lưu và tạo cấu hình mới ở trạng thái tắt.
+- Khi cập nhật hoặc rollback, bỏ qua `rrd4j0` nếu component đã bị xóa.
+  Nếu component còn tồn tại, kiểm tra trạng thái `enabled` sau khi áp dụng
+  hoặc hoàn tác thay đổi của installer.
+
+v0.0.68 - 2026-12-15
+-------------------
+- Dashboard và String Detail hiển thị dòng TC đã bù offset theo đúng dấu
+  của kết quả. Với số đo TC +0,40 A và offset −0,50 A, màn hình hiển thị
+  −0,10 A.
+- Mode, cảnh báo quá dòng, thời gian xả còn lại và SoC dùng trực tiếp
+  quy ước dòng TC âm là xả, dương là sạc. Đồng bộ cả coulomb counting
+  và EKF. Bỏ qua checkpoint SoC phiên bản cũ khi khởi động để tránh
+  kế thừa kết quả tích phân theo chiều cũ.
+- Battery Current qua Modbus và IEC 104 xuất ampere gốc của TC trước
+  offset, giữ dấu cảm biến. Bảng Modbus lên contract v10. Địa chỉ thanh ghi
+  và IOA được giữ nguyên.
+- Không cần migration cơ sở dữ liệu cho thay đổi này.
+
+v0.0.69 - 2026-12-15
+-------------------
+- Dashboard bỏ dãy String status và hiển thị tám số đo điện áp,
+  nhiệt độ và nội trở trong String Data của mỗi string. Nhãn dòng
+  điện trên dashboard và chi tiết string là Current.
+- Battery String Setup có Current offset (A) riêng cho từng string,
+  thay ô Negative current = discharge. String mới mặc định 0 A. String hiện hữu
+  dùng offset cũ theo cổng đến lần lưu cấu hình, sau đó giữ offset
+  khi đổi cổng. Không cần migration cơ sở dữ liệu.
+- Dashboard, cảnh báo và SoC dùng dòng sau bù với quy ước âm là xả.
+  Calibrate TC đọc dòng gốc. Modbus Server và IEC 104 Server tiếp tục
+  xuất dòng trước bù.
+
+v0.0.70 - 2026-12-16
+-------------------
+- Dashboard thu gọn hiển thị bốn số đo chính của mỗi string. Tám ô
+  tổng hợp điện áp, nhiệt độ và nội trở nằm trong Additional string
+  measurements khi mở chi tiết string.

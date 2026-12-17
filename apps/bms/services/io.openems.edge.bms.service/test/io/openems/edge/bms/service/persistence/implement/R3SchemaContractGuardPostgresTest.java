@@ -100,7 +100,7 @@ public class R3SchemaContractGuardPostgresTest {
 				FROM bms.site WHERE id=1
 				""")) {
 			assertTrue(row.next());
-			assertEquals(15, row.getInt(1));
+			assertEquals(17, row.getInt(1));
 			assertEquals(29, row.getInt(2));
 		}
 	}

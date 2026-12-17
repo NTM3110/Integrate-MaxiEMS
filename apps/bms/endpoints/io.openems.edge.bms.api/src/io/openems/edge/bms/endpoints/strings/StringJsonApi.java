@@ -147,7 +147,7 @@ public class StringJsonApi implements JsonApi {
 
 	private static Definition request(JsonObject params, int stringIndex, String stringName) {
 		return new Definition(stringIndex, stringName,
-				requiredInt(params, "cellQty"), optional(params, "cellBrand"), optional(params, "cellModel"),
+				requiredCellQuantity(params), optional(params, "cellBrand"), optional(params, "cellModel"),
 				number(params, "ratedCapacity", 0), number(params, "cutoffVoltage", 0),
 				number(params, "floatVoltage", 0), number(params, "boostVoltage", 0), number(params, "rNew", 1450),
 				0, 0, 0, 0,
@@ -156,7 +156,7 @@ public class StringJsonApi implements JsonApi {
 				params.has("dischargeCurrentDirection")
 						? io.openems.edge.bms.service.discharge.model.DischargeCurrentDirection.parse(required(params, "dischargeCurrentDirection")) : null,
 				voltageTolerance(params, "floatVoltageToleranceV"), voltageTolerance(params, "boostVoltageToleranceV"),
-				optionalNominalCellVoltage(params), optionalRatedVoltage(params));
+				optionalNominalCellVoltage(params), optionalRatedVoltage(params), optionalTcCurrentOffsetRaw(params));
 	}
 
 	private static JsonObject detail(Detail value) {
@@ -202,14 +202,16 @@ public class StringJsonApi implements JsonApi {
 		json.addProperty("serialPortId", value.bridgeId());
 		json.addProperty("startTaUnitId", value.startTaUnitId());
 		json.addProperty("socCheckpointPolicy", value.socCheckpointPolicy().name());
-		json.addProperty("dischargeCurrentDirection", value.dischargeCurrentDirection() == null
-				? "POSITIVE" : value.dischargeCurrentDirection().name());
+		json.addProperty("dischargeCurrentDirection", "NEGATIVE");
+		add(json, "tcCurrentOffsetA", value.tcCurrentOffsetRaw() == null
+				? null : java.math.BigDecimal.valueOf(value.tcCurrentOffsetRaw(), 1));
 		return json;
 	}
 
 	private static JsonObject stringData(StringData value) {
 		var json = new JsonObject();
 		add(json, "ambientTemperature", value.ambientTemperature()); add(json, "stringCurrent", value.stringCurrent());
+		add(json, "tcCurrentA", value.tcCurrentA());
 		add(json, "stringSoC", value.stringSoC()); add(json, "stringSoH", value.stringSoH());
 		add(json, "stringVoltage", value.stringVoltage()); add(json, "midpointVoltage", value.midpointVoltage());
 		add(json, "midpointLeftVoltage", value.midpointVoltage());
@@ -313,6 +315,20 @@ public class StringJsonApi implements JsonApi {
 		if (!params.has(property)) throw new IllegalArgumentException("Missing " + property);
 		return params.get(property).getAsInt();
 	}
+	private static int requiredCellQuantity(JsonObject params) {
+		var value = params.get("cellQty");
+		if (value == null || value.isJsonNull()) {
+			throw new IllegalArgumentException("Missing cellQty");
+		}
+		if (!value.isJsonPrimitive()) {
+			throw new IllegalArgumentException("Cell quantity must be a whole number");
+		}
+		try {
+			return value.getAsBigDecimal().intValueExact();
+		} catch (ArithmeticException | NumberFormatException e) {
+			throw new IllegalArgumentException("Cell quantity must be a whole number", e);
+		}
+	}
 	private static int requiredPositiveStringIndex(JsonObject params) {
 		if (!params.has("stringIndex") || params.get("stringIndex").isJsonNull()) {
 			throw new IllegalArgumentException("Missing stringIndex");
@@ -328,6 +344,21 @@ public class StringJsonApi implements JsonApi {
 	private static int optionalInt(JsonObject params, String property, int fallback) {
 		return !params.has(property) || params.get(property).isJsonNull() ? fallback : params.get(property).getAsInt();
 	}
+	private static Integer optionalTcCurrentOffsetRaw(JsonObject params) {
+		var field = params.get("tcCurrentOffsetA");
+		if (field == null) {
+			return null;
+		}
+		try {
+			if (field.isJsonPrimitive() && field.getAsJsonPrimitive().isNumber()) {
+				return field.getAsBigDecimal().movePointRight(1).intValueExact();
+			}
+		} catch (ArithmeticException | NumberFormatException ignored) {
+			// Reject values that cannot be represented as whole deciamperes.
+		}
+		throw new IllegalArgumentException("tcCurrentOffsetA must be a number in 0.1 A steps");
+	}
+
 	private static Double optionalNominalCellVoltage(JsonObject params) {
 		var field = params.get("nominalCellVoltageV");
 		if (field == null || field.isJsonNull()) return null;

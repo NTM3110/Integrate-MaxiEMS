@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 
 import io.openems.edge.bms.service.calculation.model.BmsCalculationSnapshot;
+import io.openems.edge.bms.service.calculation.model.BmsCalculationSnapshot.Cell;
 import io.openems.edge.bms.service.monitoring.model.ActiveCalibrationContext;
 import io.openems.edge.bms.service.monitoring.model.BmsCurrentDirectionMapping;
 import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot;
@@ -28,7 +29,7 @@ public final class BmsMonitoringEvaluator {
 
 	/** Publish startup waiting or a post-acquisition source failure without inventing measurements. */
 	static BmsMonitoringSnapshot missingSource(String stringKey, ActiveCalibrationContext context,
-			BmsMonitoringPolicy policy, BmsCurrentDirectionMapping direction, long nowMillis, boolean startupWaiting) {
+			BmsMonitoringPolicy policy, long nowMillis, boolean startupWaiting) {
 		var evaluations = new EnumMap<Alarm, AlarmEvaluation>(Alarm.class);
 		for (var alarm : Alarm.values()) evaluations.put(alarm, AlarmEvaluation.UNAVAILABLE);
 		if (!startupWaiting) evaluations.put(Alarm.SENSOR_MODULE_FAILURE, AlarmEvaluation.AVAILABLE);
@@ -46,7 +47,7 @@ public final class BmsMonitoringEvaluator {
 				Instant.ofEpochMilli(nowMillis), null, BmsCalculationSnapshot.CurrentQuality.MISSING, true,
 				null, string, Map.of(), thresholds, context,
 				BmsMonitoringSnapshot.ModeEvidence.unknown(BmsMonitoringSnapshot.NO_SOURCE_GENERATION, 0,
-						Instant.ofEpochMilli(nowMillis), reason), direction,
+						Instant.ofEpochMilli(nowMillis), reason), BmsCurrentDirectionMapping.HUASU_TC,
 				startupWaiting ? EnumSet.noneOf(Alarm.class) : EnumSet.of(Alarm.SENSOR_MODULE_FAILURE),
 				startupWaiting ? 0 : Alarm.SENSOR_MODULE_FAILURE.mask(),
 				startupWaiting ? List.of() : List.of(new AlarmDetail(Alarm.SENSOR_MODULE_FAILURE, null, null, null, reason)), reason,
@@ -55,20 +56,17 @@ public final class BmsMonitoringEvaluator {
 
 	public static BmsMonitoringSnapshot evaluate(String stringKey, BmsCalculationSnapshot snapshot,
 			InitialBaselineReferenceDataset baseline, ActiveCalibrationContext context,
-			BmsMonitoringPolicy policy, BmsCurrentDirectionMapping currentDirectionMapping,
-			ModeEvidence mode, long nowMillis) {
-		return evaluate(stringKey, snapshot, baseline, context, policy, currentDirectionMapping, mode, nowMillis, false, false, null);
+			BmsMonitoringPolicy policy, ModeEvidence mode, long nowMillis) {
+		return evaluate(stringKey, snapshot, baseline, context, policy, mode, nowMillis, false, false, null);
 	}
 
 	static BmsMonitoringSnapshot evaluate(String stringKey, BmsCalculationSnapshot snapshot,
 			InitialBaselineReferenceDataset baseline, ActiveCalibrationContext context,
-			BmsMonitoringPolicy policy, BmsCurrentDirectionMapping currentDirectionMapping,
-			ModeEvidence mode, long nowMillis, boolean sourceUnavailable, boolean usesApprovedTestReference,
+			BmsMonitoringPolicy policy, ModeEvidence mode, long nowMillis, boolean sourceUnavailable, boolean usesApprovedTestReference,
 			ApprovedTestReference testReference) {
 		if (snapshot == null) throw new IllegalArgumentException("snapshot is required");
 		if (context == null) context = ActiveCalibrationContext.none();
 		if (policy == null) policy = BmsMonitoringPolicy.defaults();
-		if (currentDirectionMapping == null) throw new IllegalArgumentException("current direction mapping is required");
 		if (mode == null) throw new IllegalArgumentException("operating mode evidence is required");
 
 		var alarms = EnumSet.noneOf(Alarm.class);
@@ -85,19 +83,24 @@ public final class BmsMonitoringEvaluator {
 			}
 		}
 		long freshnessMillis = policy.snapshotFreshnessSeconds() * 1_000L;
+		boolean stale = sourceUnavailable || nowMillis - snapshot.capturedAt() >= freshnessMillis;
+		resistanceReferences.entrySet().removeIf(entry -> entry.getKey() < 1
+				|| entry.getKey() > snapshot.configuredCellCount()
+				|| !BmsMonitoringSnapshot.isUsableResistance(entry.getValue()));
+		Double liveResistanceReference = !stale && resistanceReferences.isEmpty()
+				? liveResistanceAverage(snapshot, nowMillis, freshnessMillis) : null;
 		boolean completeCells = snapshot.cells().size() == snapshot.configuredCellCount()
 				&& !snapshot.cells().isEmpty()
 				&& java.util.stream.IntStream.rangeClosed(1, snapshot.configuredCellCount())
 						.allMatch(snapshot.cells()::containsKey);
 		for (var entry : snapshot.cells().entrySet()) {
 			var value = entry.getValue();
-			Long measuredAt = value.measuredAt() == null
-					&& value.quality() == BmsCalculationSnapshot.CellQuality.FRESH
-							? Long.valueOf(snapshot.capturedAt()) : value.measuredAt();
+			Long measuredAt = cellMeasuredAt(value, snapshot.capturedAt());
 			Long ageMs = measuredAt == null ? null : Math.max(0L, nowMillis - measuredAt);
 			var quality = cellQuality(value.quality(), ageMs, freshnessMillis);
 			var expose = quality == CellMeasurementQuality.FRESH || quality == CellMeasurementQuality.RETAINED;
-			var resistance = resistanceReferences.get(entry.getKey());
+			var resistance = entry.getKey() >= 1 && entry.getKey() <= snapshot.configuredCellCount()
+					? resistanceReferences.getOrDefault(entry.getKey(), liveResistanceReference) : null;
 			Double resistanceThreshold = resistance == null ? null : resistance * policy.resistanceBaselineMultiplier();
 			cells.put(entry.getKey(), new BmsMonitoringSnapshot.CellMeasurements(entry.getKey(),
 					expose ? value.voltage() : null,
@@ -141,10 +144,13 @@ public final class BmsMonitoringEvaluator {
 						"Cell voltage is above the live-average deviation limit");
 			}
 			var resistanceThreshold = cell.resistanceAlarmThresholdUohm();
-			if (finite(cell.resistanceUohm()) && resistanceThreshold != null && cell.resistanceUohm() > resistanceThreshold) {
+			if (cell.resistanceAlarmEvaluation() == AlarmEvaluation.AVAILABLE
+					&& cell.resistanceUohm() > resistanceThreshold) {
+				String reason = liveResistanceReference != null ? "Cell resistance exceeds the live-average limit"
+						: usesApprovedTestReference ? "Cell resistance exceeds the approved test reference"
+								: "Cell resistance exceeds its Initial Baseline";
 				add(alarms, details, Alarm.CELL_RESISTANCE, entry.getKey(), cell.resistanceUohm(),
-						resistanceThreshold, usesApprovedTestReference ? "Cell resistance exceeds the approved test reference"
-								: "Cell resistance exceeds its Initial Baseline");
+						resistanceThreshold, reason);
 			}
 			if (finite(cell.temperatureC())) {
 				if (finite(averageTemperature)
@@ -196,9 +202,8 @@ public final class BmsMonitoringEvaluator {
                 chargeThreshold=policy.ratedCapacityAh()*policy.chargeOvercurrentCapacityFraction();
             else if(baseline!=null)chargeThreshold=baseline.ratedCapacityAh()*policy.chargeOvercurrentCapacityFraction();
         }
-		Double domainCurrent = finite(snapshot.stringCurrent())
-				? currentDirectionMapping.toDomainCurrent(snapshot.stringCurrent()) : null;
-		Double chargeCurrent = domainCurrent != null && domainCurrent < 0 ? -domainCurrent : null;
+		Double tcCurrentA = finite(snapshot.stringCurrent()) ? snapshot.stringCurrent() : null;
+		Double chargeCurrent = tcCurrentA != null && tcCurrentA > 0 ? tcCurrentA : null;
 		boolean validMode = mode.quality() == BmsMonitoringSnapshot.ModeQuality.VALID;
 		boolean floatMode = validMode && mode.mode() == BmsMonitoringSnapshot.OperatingMode.FLOAT;
 		boolean chargeMode = validMode && (mode.mode() == BmsMonitoringSnapshot.OperatingMode.CHARGING || floatMode);
@@ -209,13 +214,11 @@ public final class BmsMonitoringEvaluator {
 		if (chargeMode && chargeCurrent != null && chargeThreshold != null && chargeCurrent > chargeThreshold) add(alarms, details,
 				Alarm.CHARGE_OVERCURRENT, null, chargeCurrent, chargeThreshold, "Charge current exceeds applied limit");
 
-		boolean snapshotStale = sourceUnavailable || nowMillis - snapshot.capturedAt() >= freshnessMillis;
 		boolean currentStale = snapshot.currentMeasuredAt() == null
 				|| nowMillis - snapshot.currentMeasuredAt() >= freshnessMillis;
 		boolean currentAvailable = !currentStale && finite(snapshot.stringCurrent())
 				&& (snapshot.currentQuality() == BmsCalculationSnapshot.CurrentQuality.FRESH
 						|| snapshot.currentQuality() == BmsCalculationSnapshot.CurrentQuality.RETAINED);
-		boolean stale = snapshotStale;
 		if (stale || currentStale || snapshot.stringWarning() != null || snapshot.currentWarning() != null
 				|| !completeCells || snapshot.currentQuality() == BmsCalculationSnapshot.CurrentQuality.MISSING
 				|| snapshot.currentQuality() == BmsCalculationSnapshot.CurrentQuality.COMMUNICATION_FAILED
@@ -232,7 +235,7 @@ public final class BmsMonitoringEvaluator {
 		unavailableUnless(evaluations, Alarm.HIGH_CELL_VOLTAGE, finite(averageVoltage));
 		unavailableUnless(evaluations, Alarm.BATTERY_VOLTAGE_LOW, finite(voltage));
 		unavailableUnless(evaluations, Alarm.BATTERY_VOLTAGE_HIGH, finite(voltage));
-		if (!resistanceReferences.isEmpty()) {
+		if (!resistanceReferences.isEmpty() || liveResistanceReference != null) {
 			unavailableUnless(evaluations, Alarm.CELL_RESISTANCE, resistanceAvailable);
 		} else {
 			evaluations.put(Alarm.CELL_RESISTANCE, AlarmEvaluation.INVALID);
@@ -256,19 +259,20 @@ public final class BmsMonitoringEvaluator {
 		alarms.removeIf(alarm -> evaluations.get(alarm) != AlarmEvaluation.AVAILABLE);
 		details.removeIf(detail -> evaluations.get(detail.alarm()) != AlarmEvaluation.AVAILABLE);
 		int alarmMask = alarms.stream().mapToInt(Alarm::mask).reduce(0, (left, right) -> left | right);
-		Double current = currentAvailable ? domainCurrent : null;
-		Double power = finite(voltage) && finite(current) ? voltage * current : null;
 		Double remainingDischargeHours = baseline != null && socAvailable && !stale && !currentStale
                 && snapshot.currentQuality() == BmsCalculationSnapshot.CurrentQuality.FRESH && snapshot.currentWarning()==null
-                && current != null && current > policy.currentDeadbandA() && finite(stringSoc)
-				? baseline.curve().stringSafeUsableCapacityAh() * stringSoc / 100.0 / current
+                && tcCurrentA != null && tcCurrentA < -policy.currentDeadbandA() && finite(stringSoc)
+				? baseline.curve().stringSafeUsableCapacityAh() * stringSoc / 100.0 / Math.abs(tcCurrentA)
 				: null;
+		// Legacy monitoring and history expose positive discharge.
+		Double exportedCurrentA = currentAvailable ? -tcCurrentA : null;
+		Double exportedPowerW = finite(voltage) && finite(exportedCurrentA) ? voltage * exportedCurrentA : null;
 		var thresholds = new BmsMonitoringSnapshot.AppliedThresholds(policy.cellVoltageDeviationFraction(),
 				policy.highCellDeviationFraction(), policy.batteryVoltageLowV(), policy.batteryVoltageHighV(),
 				policy.resistanceBaselineMultiplier(), policy.cellTemperatureAboveAverageC(),
 				policy.cellTemperatureAboveAmbientC(), policy.floatCurrentBaselineMultiplier(), floatThreshold, chargeThreshold,
 				policy.lowSocPct(), policy.highAmbientTemperatureC(), policy.midpointImbalanceV(),policy.alarmPolicyVersion());
-		var string = new BmsMonitoringSnapshot.StringMeasurements(voltage, midpointVoltage, current, power,
+		var string = new BmsMonitoringSnapshot.StringMeasurements(voltage, midpointVoltage, exportedCurrentA, exportedPowerW,
 				floatMode && currentAvailable ? chargeCurrent : null,
 				partialCells ? voltages.minimum() : snapshot.minVoltage(),
 				partialCells ? voltages.maximum() : snapshot.maxVoltage(), averageVoltage,
@@ -282,9 +286,33 @@ public final class BmsMonitoringEvaluator {
                 baseline.curve().calibrationProcessId(),baseline.curve().processAttemptNumber());
 		return new BmsMonitoringSnapshot(stringKey, snapshot.generation(), snapshot.sequence(),
 				Instant.ofEpochMilli(snapshot.capturedAt()), snapshot.currentMeasuredAt(), snapshot.currentQuality(), stale,
-				reference, string, cells, thresholds, context, mode, currentDirectionMapping, alarms, alarmMask, details,
+				reference, string, cells, thresholds, context, mode, BmsCurrentDirectionMapping.HUASU_TC, alarms, alarmMask, details,
 				snapshot.stringWarning(), snapshot, snapshot.generation(), snapshot.sequence(), evaluations,
-				snapshot.socEstimator(), snapshot.sohEstimator(), testReference == null ? null : testReference.identity());
+				snapshot.socEstimator(), snapshot.sohEstimator(), testReference == null ? null : testReference.identity(),
+				liveResistanceReference);
+	}
+
+	private static Long cellMeasuredAt(Cell cell, long capturedAt) {
+		return cell.measuredAt() == null && cell.quality() == BmsCalculationSnapshot.CellQuality.FRESH
+				? Long.valueOf(capturedAt) : cell.measuredAt();
+	}
+
+	private static Double liveResistanceAverage(BmsCalculationSnapshot snapshot, long nowMillis,
+			long freshnessMillis) {
+		long sum = 0;
+		int count = 0;
+		for (var entry : snapshot.cells().entrySet()) {
+			var cell = entry.getValue();
+			if (entry.getKey() < 1 || entry.getKey() > snapshot.configuredCellCount()
+					|| cell.quality() != BmsCalculationSnapshot.CellQuality.FRESH
+					|| nowMillis - cellMeasuredAt(cell, snapshot.capturedAt()) >= freshnessMillis
+					|| !BmsMonitoringSnapshot.isUsableResistance(cell.internalResistance())) {
+				continue;
+			}
+			sum += cell.internalResistance();
+			count++;
+		}
+		return count >= 2 ? (double) sum / count : null;
 	}
 
 	private static CellMeasurementQuality cellQuality(BmsCalculationSnapshot.CellQuality quality, Long ageMs,

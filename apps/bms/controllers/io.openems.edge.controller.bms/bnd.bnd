@@ -10,10 +10,12 @@ Bundle-Version: 1.0.0.${tstamp}
 	io.openems.edge.bridge.modbus,\
 	io.openems.edge.bms.bridge.modbus,\
 	io.openems.edge.controller.api,\
+	io.openems.edge.controller.modbus.server,\
 	io.openems.edge.bms.service,\
 	io.openems.edge.bms.huasu.tc,\
 	io.openems.edge.bms.huasu.ta,\
 	io.openems.j2mod,\
+	io.openems.edge.controller.iec104.server
 
 -testpath: \
 	${testpath}
@@ -26,4 +28,5 @@ Export-Package: \
 Private-Package: \
 	io.openems.edge.bms.controllers.calculation.legacy,\
 	io.openems.edge.bms.controllers.monitoring,\
-	io.openems.edge.bms.controllers.modbus
+	io.openems.edge.bms.controllers.modbus,\
+	io.openems.edge.bms.controllers.iec104

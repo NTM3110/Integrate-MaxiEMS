@@ -14,6 +14,7 @@ public enum DeploymentProfileMigration
 {
     None,
     DemoToReal,
+    RealToDemo,
 }
 
 public enum OpenEmsManagementPasswordMode
@@ -74,6 +75,7 @@ public sealed record DeploymentExecutionRequest(
     } = DeploymentKioskMode.Managed;
     public bool InstallSway { get; init; }
     public bool InstallChromium { get; init; }
+    public bool InstallBootLogos { get; init; }
     public bool EffectiveInstallSway => this.InstallSway || this.KioskMode == DeploymentKioskMode.Auto;
     public bool EffectiveInstallChromium => this.InstallChromium || this.KioskMode == DeploymentKioskMode.Auto;
     public DeploymentKioskMode EffectiveKioskMode => this.KioskMode == DeploymentKioskMode.Auto

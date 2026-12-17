@@ -26,27 +26,42 @@ import io.openems.edge.bms.service.alarms.implement.AlarmLifecycleStateMachine.O
 public class AlarmConditionResolverTest {
 
 	@Test
-	public void unknownModeSuspendsChargeAlarmAndValidModeAppliesHysteresis() {
-		var rule = AlarmLifecyclePolicy.defaults().rule(Alarm.CHARGE_OVERCURRENT);
+	public void unknownModeSuspendsChargeAlarmAndValidModeClearsWithoutHysteresis() {
+
 		assertEquals(Observation.SUSPENDED, AlarmConditionResolver.resolve(
 				frame(OperatingMode.UNKNOWN, ModeQuality.UNAVAILABLE, -39.0, false, List.of()),
-				Alarm.CHARGE_OVERCURRENT, null, 40.0, true, rule).observation());
-		assertEquals(Observation.ACTIVE, AlarmConditionResolver.resolve(
-				frame(OperatingMode.CHARGING, ModeQuality.VALID, -39.0, false, List.of()),
-				Alarm.CHARGE_OVERCURRENT, null, 40.0, true, rule).observation());
+				Alarm.CHARGE_OVERCURRENT, null).observation());
 		assertEquals(Observation.CLEAR, AlarmConditionResolver.resolve(
-				frame(OperatingMode.CHARGING, ModeQuality.VALID, -38.0, false, List.of()),
-				Alarm.CHARGE_OVERCURRENT, null, 40.0, true, rule).observation());
+				frame(OperatingMode.CHARGING, ModeQuality.VALID, -39.0, false, List.of()),
+				Alarm.CHARGE_OVERCURRENT, null).observation());
+		assertEquals(Observation.CLEAR, AlarmConditionResolver.resolve(
+				frame(OperatingMode.CHARGING, ModeQuality.VALID, -40.0, false, List.of()),
+				Alarm.CHARGE_OVERCURRENT, null).observation());
 	}
 
 	@Test
 	public void degradedFrameSuspendsNonSensorClearButRaisesSensorImmediately() {
 		var sensor = new AlarmDetail(Alarm.SENSOR_MODULE_FAILURE, null, null, null, "stale");
 		var frame = frame(OperatingMode.UNKNOWN, ModeQuality.STALE, null, true, List.of(sensor));
-		assertEquals(Observation.SUSPENDED, AlarmConditionResolver.resolve(frame, Alarm.LOW_SOC, null,
-				70.0, true, AlarmLifecyclePolicy.defaults().rule(Alarm.LOW_SOC)).observation());
+		assertEquals(Observation.SUSPENDED, AlarmConditionResolver.resolve(frame, Alarm.LOW_SOC, null).observation());
 		assertEquals(Observation.ACTIVE, AlarmConditionResolver.resolve(frame, Alarm.SENSOR_MODULE_FAILURE,
-				null, null, false, AlarmLifecyclePolicy.defaults().rule(Alarm.SENSOR_MODULE_FAILURE)).observation());
+				null).observation());
+	}
+
+	@Test
+	public void retainedCurrentDoesNotClearCurrentOrModuleAlarm() {
+		var fresh = frame(OperatingMode.CHARGING, ModeQuality.VALID, -10.0, false, List.of());
+		var retained = new BmsMonitoringSnapshot(fresh.stringKey(), fresh.snapshotGeneration(),
+				fresh.snapshotSequence(), fresh.capturedAt(), fresh.currentMeasuredAt(), CurrentQuality.RETAINED,
+				false, fresh.reference(), fresh.string(), fresh.cells(), fresh.thresholds(),
+				fresh.activeCalibration(), fresh.operatingMode(), fresh.currentDirectionMapping(),
+				fresh.activeAlarms(), fresh.alarmMask(), fresh.alarmDetails(), fresh.qualityWarning());
+		assertEquals(Observation.SUSPENDED,
+				AlarmConditionResolver.resolve(retained, Alarm.CHARGE_OVERCURRENT, null).observation());
+		assertEquals(Observation.SUSPENDED,
+				AlarmConditionResolver.resolve(retained, Alarm.FLOAT_CHARGE_OVERCURRENT, null).observation());
+		assertEquals(Observation.SUSPENDED,
+				AlarmConditionResolver.resolve(retained, Alarm.SENSOR_MODULE_FAILURE, null).observation());
 	}
 
 	@Test
@@ -55,21 +70,18 @@ public class AlarmConditionResolverTest {
 		var charge = new AlarmDetail(Alarm.CHARGE_OVERCURRENT, null, 45.0, 40.0,
 				"malformed current detail without mode");
 		var stale = frame(OperatingMode.UNKNOWN, ModeQuality.STALE, -45.0, true, List.of(lowSoc, charge));
-		assertEquals(Observation.SUSPENDED, AlarmConditionResolver.resolve(stale, Alarm.LOW_SOC, null,
-				70.0, false, AlarmLifecyclePolicy.defaults().rule(Alarm.LOW_SOC)).observation());
-		assertEquals(Observation.SUSPENDED, AlarmConditionResolver.resolve(stale, Alarm.CHARGE_OVERCURRENT, null,
-				40.0, false, AlarmLifecyclePolicy.defaults().rule(Alarm.CHARGE_OVERCURRENT)).observation());
+		assertEquals(Observation.SUSPENDED, AlarmConditionResolver.resolve(stale, Alarm.LOW_SOC, null).observation());
+		assertEquals(Observation.SUSPENDED, AlarmConditionResolver.resolve(stale, Alarm.CHARGE_OVERCURRENT, null).observation());
 
 		var unknown = frame(OperatingMode.UNKNOWN, ModeQuality.UNAVAILABLE, -45.0, false, List.of(charge));
 		assertEquals(Observation.SUSPENDED, AlarmConditionResolver.resolve(unknown, Alarm.CHARGE_OVERCURRENT,
-				null, 40.0, false, AlarmLifecyclePolicy.defaults().rule(Alarm.CHARGE_OVERCURRENT)).observation());
+				null).observation());
 	}
 
 	@Test
 	public void degradedQualityRaisesSensorEvenWhenProducerDetailIsMissing() {
 		var stale = frame(OperatingMode.UNKNOWN, ModeQuality.STALE, null, true, List.of());
-		assertEquals(Observation.ACTIVE, AlarmConditionResolver.resolve(stale, Alarm.SENSOR_MODULE_FAILURE, null,
-				null, false, AlarmLifecyclePolicy.defaults().rule(Alarm.SENSOR_MODULE_FAILURE)).observation());
+		assertEquals(Observation.ACTIVE, AlarmConditionResolver.resolve(stale, Alarm.SENSOR_MODULE_FAILURE, null).observation());
 	}
 
 	@Test
@@ -87,12 +99,12 @@ public class AlarmConditionResolverTest {
 				original.activeCalibration(), original.operatingMode(), original.currentDirectionMapping(),
 				original.activeAlarms(), original.alarmMask(), original.alarmDetails(), "TC unavailable");
 		var alarm = Alarm.SENSOR_MODULE_FAILURE;
-		var rule = AlarmLifecyclePolicy.defaults().rule(alarm);
 
-		assertEquals(Observation.ACTIVE, AlarmConditionResolver.resolve(frame, alarm, null, null, false, rule).observation());
-		assertEquals(Observation.CLEAR, AlarmConditionResolver.resolve(frame, alarm, 1, null, true, rule).observation());
-		assertEquals(Observation.ACTIVE, AlarmConditionResolver.resolve(frame, alarm, 2, null, true, rule).observation());
-		assertEquals(Observation.SUSPENDED, AlarmConditionResolver.resolve(frame, alarm, 3, null, true, rule).observation());
+
+		assertEquals(Observation.ACTIVE, AlarmConditionResolver.resolve(frame, alarm, null).observation());
+		assertEquals(Observation.CLEAR, AlarmConditionResolver.resolve(frame, alarm, 1).observation());
+		assertEquals(Observation.ACTIVE, AlarmConditionResolver.resolve(frame, alarm, 2).observation());
+		assertEquals(Observation.SUSPENDED, AlarmConditionResolver.resolve(frame, alarm, 3).observation());
 	}
 
 	@Test
@@ -107,25 +119,61 @@ public class AlarmConditionResolverTest {
 				original.thresholds(), original.activeCalibration(), original.operatingMode(),
 				original.currentDirectionMapping(), original.activeAlarms(), original.alarmMask(),
 				original.alarmDetails(), original.qualityWarning());
-		assertEquals(Observation.SUSPENDED, AlarmConditionResolver.resolve(frame, Alarm.LOW_CELL_VOLTAGE, 1,
-				2.0, true, AlarmLifecyclePolicy.defaults().rule(Alarm.LOW_CELL_VOLTAGE)).observation());
-		assertEquals(Observation.CLEAR, AlarmConditionResolver.resolve(frame, Alarm.BATTERY_VOLTAGE_LOW, null,
-				200.0, true, AlarmLifecyclePolicy.defaults().rule(Alarm.BATTERY_VOLTAGE_LOW)).observation());
+		assertEquals(Observation.SUSPENDED, AlarmConditionResolver.resolve(frame, Alarm.LOW_CELL_VOLTAGE, 1).observation());
+		assertEquals(Observation.CLEAR, AlarmConditionResolver.resolve(frame, Alarm.BATTERY_VOLTAGE_LOW, null).observation());
 	}
 
 	@Test
-	public void currentAppliedThresholdWinsOverPreviousReferenceThreshold() {
+	public void clearEvidenceRecordsCurrentAppliedThreshold() {
 		var value = frame(OperatingMode.FLOAT, ModeQuality.VALID, -0.25, false, List.of());
-		var result = AlarmConditionResolver.resolve(value, Alarm.FLOAT_CHARGE_OVERCURRENT, null, 0.10, true,
-				AlarmLifecyclePolicy.defaults().rule(Alarm.FLOAT_CHARGE_OVERCURRENT));
+		var result = AlarmConditionResolver.resolve(value, Alarm.FLOAT_CHARGE_OVERCURRENT, null);
 		assertEquals(0.3, result.threshold(), 0.000001);
 		assertEquals(Observation.CLEAR, result.observation());
 		var charge = AlarmConditionResolver.resolve(
 				frame(OperatingMode.CHARGING, ModeQuality.VALID, -35.0, false, List.of()),
-				Alarm.CHARGE_OVERCURRENT, null, 20.0, true,
-				AlarmLifecyclePolicy.defaults().rule(Alarm.CHARGE_OVERCURRENT));
+				Alarm.CHARGE_OVERCURRENT, null);
 		assertEquals(40.0, charge.threshold(), 0.000001);
 		assertEquals(Observation.CLEAR, charge.observation());
+	}
+
+	@Test
+	public void optionalRecoveryMarginsUseCurrentThresholdAndPreserveItInEvidence() {
+		var currentRule = new AlarmLifecyclePolicy.Rule(3, 1, 0.05,
+				AlarmLifecyclePolicy.HysteresisUnit.THRESHOLD_FRACTION, false);
+		var alarm = Alarm.CHARGE_OVERCURRENT;
+		var normal = frame(OperatingMode.CHARGING, ModeQuality.VALID, -39.0, false, List.of());
+		assertEquals(Observation.CLEAR, AlarmConditionResolver.resolve(normal, alarm, null).observation());
+		assertEquals(Observation.ACTIVE,
+				AlarmConditionResolver.resolve(normal, alarm, null, currentRule).observation());
+		var recovered = frame(OperatingMode.CHARGING, ModeQuality.VALID, -38.0, false, List.of());
+		var clear = AlarmConditionResolver.resolve(recovered, alarm, null, currentRule);
+		assertEquals(Observation.CLEAR, clear.observation());
+		assertEquals(40.0, clear.threshold(), 0.0);
+		assertEquals(38.0, clear.observed(), 0.0);
+
+		var outOfMode = frame(OperatingMode.IDLE, ModeQuality.VALID, -39.0, false, List.of());
+		assertEquals(Observation.CLEAR,
+				AlarmConditionResolver.resolve(outOfMode, alarm, null, currentRule).observation());
+
+		var lowRule = new AlarmLifecyclePolicy.Rule(3, 1, 3.0, AlarmLifecyclePolicy.HysteresisUnit.ABSOLUTE, false);
+		var voltageAlarm = Alarm.BATTERY_VOLTAGE_LOW;
+		var withinMargin = withLowVoltageThreshold(recovered, 251);
+		assertEquals(Observation.ACTIVE,
+				AlarmConditionResolver.resolve(withinMargin, voltageAlarm, null, lowRule).observation());
+		var atRecovery = withLowVoltageThreshold(recovered, 250);
+		var lowClear = AlarmConditionResolver.resolve(atRecovery, voltageAlarm, null, lowRule);
+		assertEquals(Observation.CLEAR, lowClear.observation());
+		assertEquals(250.0, lowClear.threshold(), 0.0);
+	}
+
+	private static BmsMonitoringSnapshot withLowVoltageThreshold(BmsMonitoringSnapshot original, double lowVoltage) {
+		var thresholds = new BmsMonitoringSnapshot.AppliedThresholds(0.15, 0.15, lowVoltage, 260, 1.25, 4, 6, 3,
+				0.3, 40, 70, 40, 2);
+		return new BmsMonitoringSnapshot(original.stringKey(), original.snapshotGeneration(),
+				original.snapshotSequence(), original.capturedAt(), original.currentMeasuredAt(), original.currentQuality(),
+				original.stale(), original.reference(), original.string(), original.cells(), thresholds,
+				original.activeCalibration(), original.operatingMode(), original.currentDirectionMapping(),
+				original.activeAlarms(), original.alarmMask(), original.alarmDetails(), original.qualityWarning());
 	}
 
 	private static BmsMonitoringSnapshot frame(OperatingMode mode, ModeQuality quality, Double current,

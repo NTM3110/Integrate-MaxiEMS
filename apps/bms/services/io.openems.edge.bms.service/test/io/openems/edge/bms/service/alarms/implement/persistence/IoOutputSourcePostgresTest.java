@@ -49,7 +49,7 @@ public class IoOutputSourcePostgresTest {
 			if (!rows.getString(1).startsWith("bms_test_io_")) {
 				throw new IllegalStateException("Refusing I/O fixture outside bms_test_io_* database");
 			}
-			assertEquals(15, rows.getInt(2));
+			assertEquals(17, rows.getInt(2));
 			assertEquals(29, rows.getInt(3));
 		}
 		try (var connection = this.source.getConnection(); var statement = connection.createStatement()) {

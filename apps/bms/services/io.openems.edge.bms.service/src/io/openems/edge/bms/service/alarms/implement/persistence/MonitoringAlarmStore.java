@@ -22,6 +22,7 @@ import io.openems.edge.bms.service.history.implement.persistence.R3FloatAlarmHis
 import io.openems.edge.bms.service.monitoring.model.ActiveCalibrationContext;
 import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot;
 import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot.Alarm;
+import io.openems.edge.bms.service.alarms.implement.AlarmLifecycleStateMachine.Observation;
 import io.openems.edge.bms.service.alarms.implement.AlarmLifecycleStateMachine.State;
 import io.openems.edge.bms.service.alarms.implement.AlarmLifecycleStateMachine.Status;
 import io.openems.edge.bms.service.alarms.implement.AlarmLifecycleStateMachine.Transition;
@@ -38,6 +39,39 @@ public final class MonitoringAlarmStore {
 
 	public enum ProcessResult {
 		PROCESSED, DUPLICATE, LATE, STRING_NOT_FOUND, WAITING_FOR_SOURCE
+	}
+
+	/** Bounded evidence for a sampled journal entry; never allocated with tracing off. */
+	public static final class EvaluationTrace {
+		private static final int MAX_CELL_DECISIONS = 6;
+		private final List<String> stringDecisions = new ArrayList<>();
+		private final List<String> cellDecisions = new ArrayList<>();
+		private int omittedCells;
+
+		private void capture(SubjectKey key, StoredState previous, AlarmConditionResolver.Result evaluation,
+				AlarmLifecycleStateMachine.Result next, AlarmLifecyclePolicy.Rule rule) {
+			if (key.cellIndex() != null && previous.occurrenceId() == null && next.transitions().isEmpty()
+					&& evaluation.observation() != Observation.ACTIVE) {
+				return;
+			}
+			var decisions = key.cellIndex() == null ? this.stringDecisions : this.cellDecisions;
+			if (key.cellIndex() != null && decisions.size() >= MAX_CELL_DECISIONS) {
+				this.omittedCells++;
+				return;
+			}
+			decisions.add(key.alarm() + "/" + key.subjectKey() + " " + evaluation.observation()
+					+ " observed=" + evaluation.observed() + " threshold=" + evaluation.threshold()
+					+ " margin=" + rule.hysteresis() + "/" + rule.hysteresisUnit()
+					+ " clearCount=" + next.state().clearCount() + "/" + rule.clearSamples()
+					+ " state=" + previous.state().status() + "->" + next.state().status()
+					+ " transitions=" + next.transitions() + " reason=" + evaluation.reason());
+		}
+
+		@Override
+		public String toString() {
+			return "stringDecisions=" + this.stringDecisions + " cellDecisions=" + this.cellDecisions
+					+ " omittedCells=" + this.omittedCells;
+		}
 	}
 
 	private final BmsDatabase database;
@@ -336,6 +370,11 @@ public final class MonitoringAlarmStore {
 
 	public ProcessResult process(BmsMonitoringSnapshot frame, AlarmLifecyclePolicy policy, Instant processedAt,
 			double deadband, int freshnessSeconds) throws SQLException {
+		return this.process(frame, policy, processedAt, deadband, freshnessSeconds, null);
+	}
+
+	public ProcessResult process(BmsMonitoringSnapshot frame, AlarmLifecyclePolicy policy, Instant processedAt,
+			double deadband, int freshnessSeconds, EvaluationTrace trace) throws SQLException {
 		if (frame.calculationSnapshot() == null
 				&& BmsMonitoringSnapshot.NO_SOURCE_GENERATION.equals(frame.snapshotGeneration())
 				&& frame.alarmEvaluations().get(Alarm.SENSOR_MODULE_FAILURE) == BmsMonitoringSnapshot.AlarmEvaluation.UNAVAILABLE) {
@@ -366,14 +405,22 @@ public final class MonitoringAlarmStore {
 					var stored = states.getOrDefault(key, StoredState.inactive(key));
 					var rule = policy.rule(key.alarm());
 					var observation = r3 && key.alarm() == Alarm.SENSOR_MODULE_FAILURE && key.cellIndex() == null
-							? SensorBatchEvidence.resolve(frame) : AlarmConditionResolver.resolve(frame, key.alarm(), key.cellIndex(),
-							stored.threshold(), stored.occurrenceId() != null, rule);
-					// Re-evaluation is not another physical debounce sample. A quality loss
-					// can still raise the sensor failure immediately on the stale publication.
-					var result = newMeasurement || key.alarm() == Alarm.SENSOR_MODULE_FAILURE
-							&& observation.observation() == AlarmLifecycleStateMachine.Observation.ACTIVE
+							? SensorBatchEvidence.resolve(frame)
+							: AlarmConditionResolver.resolve(frame, key.alarm(), key.cellIndex(),
+									stored.occurrenceId() == null ? null : rule);
+					// Re-evaluation can cancel a pending transition or apply an immediate
+					// clear, but must not add another physical debounce sample.
+					var observed = observation.observation();
+					boolean applyClear = observed == Observation.CLEAR
+							&& (rule.clearSamples() == 1 || stored.occurrenceId() == null);
+					boolean applyActive = observed == Observation.ACTIVE
+							&& (key.alarm() == Alarm.SENSOR_MODULE_FAILURE || stored.state().status() == Status.PENDING_CLEAR);
+					var result = newMeasurement || applyClear || applyActive
 							? AlarmLifecycleStateMachine.apply(stored.state(), observation.observation(), rule)
 							: new AlarmLifecycleStateMachine.Result(stored.state(), List.of());
+					if (trace != null) {
+						trace.capture(key, stored, observation, result, rule);
+					}
 					var applied = applyTransitions(connection, stringId, stored.occurrenceId(), key, result,
 							observation, frame, rule, processedAt, r3);
 					var evidenceId = applied.occurrenceId() > 0 ? Long.valueOf(applied.occurrenceId()) : stored.occurrenceId();
@@ -837,10 +884,17 @@ public final class MonitoringAlarmStore {
         if(frame.thresholds()!=null) switch(alarm) {
             case LOW_CELL_VOLTAGE,HIGH_CELL_VOLTAGE -> {kind="LIVE_AVERAGE";value=frame.string().averageCellVoltageV();}
             case CELL_RESISTANCE -> {
-                kind = frame.alarmTestReference() != null ? "APPROVED_RECOVERY_FLOAT"
-						: frame.referenceAvailable() ? "INITIAL_BASELINE" : "LIVE_AVERAGE";
-                double multiplier=frame.thresholds().resistanceBaselineMultiplier();
-                if(observation.threshold()!=null&&multiplier>0)value=observation.threshold()/multiplier;
+				if (frame.liveResistanceAlarmReferenceUohm() != null) {
+					kind = "LIVE_AVERAGE";
+					value = frame.liveResistanceAlarmReferenceUohm();
+				} else {
+					kind = frame.alarmTestReference() != null ? "APPROVED_RECOVERY_FLOAT"
+							: frame.referenceAvailable() ? "INITIAL_BASELINE" : null;
+					double multiplier = frame.thresholds().resistanceBaselineMultiplier();
+					if (kind != null && observation.threshold() != null && multiplier > 0) {
+						value = observation.threshold() / multiplier;
+					}
+				}
             }
             case FLOAT_CHARGE_OVERCURRENT -> {
                 kind = frame.alarmTestReference() != null ? "APPROVED_RECOVERY_FLOAT" : "INITIAL_BASELINE_FLOAT_CURRENT";
@@ -863,7 +917,8 @@ public final class MonitoringAlarmStore {
             case SENSOR_MODULE_FAILURE -> null;
         };
         var reference = frame.alarmTestReference();
-		var sampleId = reference != null && (alarm == Alarm.CELL_RESISTANCE || alarm == Alarm.FLOAT_CHARGE_OVERCURRENT)
+		var sampleId = reference != null
+				&& (alarm == Alarm.FLOAT_CHARGE_OVERCURRENT || "APPROVED_RECOVERY_FLOAT".equals(kind))
 				? reference.floatSampleId() : null;
 		return new MonitoringAlarmService.TriggerFacts(kind, value, unit, sampleId);
     }

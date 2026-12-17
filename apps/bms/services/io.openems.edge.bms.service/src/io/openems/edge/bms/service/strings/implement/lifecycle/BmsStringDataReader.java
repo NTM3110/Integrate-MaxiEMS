@@ -12,6 +12,7 @@ import org.osgi.service.component.annotations.ReferencePolicy;
 import io.openems.edge.bms.service.calculation.contracts.BmsStringCalculator;
 import io.openems.edge.bms.service.monitoring.contracts.BmsMonitoringSnapshotProvider;
 import io.openems.edge.bms.service.calculation.model.BmsCalculationSnapshot;
+import io.openems.edge.bms.service.calculation.model.BmsCalculationSnapshot.CurrentQuality;
 import io.openems.edge.bms.service.strings.model.BmsStringModels.CalculationStatus;
 import io.openems.edge.bms.service.strings.model.BmsStringModels.CellData;
 import io.openems.edge.bms.service.strings.model.BmsStringModels.Definition;
@@ -93,8 +94,10 @@ public class BmsStringDataReader {
 			}
 		}
 		var data = usableMonitoring == null || snapshotStale ? emptyStringData() : stringData(usableMonitoring);
-		var active = !snapshotStale && usableSnapshot != null
-				&& cells.stream().anyMatch(cell -> cell.voltage() != null);
+		var active = !snapshotStale && usableMonitoring != null
+				&& (cells.stream().anyMatch(cell -> cell.voltage() != null)
+						|| usableSnapshot.stringWarning() == null && (finite(data.ambientTemperature())
+								|| usableMonitoring.currentQuality() == CurrentQuality.FRESH && finite(data.stringCurrent())));
 		var error = calculator == null
 				? "Calculator component is not active"
 				: snapshot == null
@@ -128,6 +131,10 @@ public class BmsStringDataReader {
 	private static StringData stringData(io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot value) {
 		var string = value.string();
 		var cells = value.cells();
+		var source = value.calculationSnapshot();
+		var currentUsable = value.currentQuality() == CurrentQuality.FRESH || value.currentQuality() == CurrentQuality.RETAINED;
+		var tcCurrentA = currentUsable && source != null && finite(string.batteryCurrentA()) && finite(source.stringCurrent())
+				? source.stringCurrent() : null;
 		return new StringData(string.ambientTemperatureC(), string.batteryCurrentA(), string.batterySocPct(),
 				string.batterySohPct(), string.batteryVoltageV(), string.midpointVoltageV(), string.averageCellVoltageV(),
 				string.averageCellTemperatureC(), string.averageCellResistanceUohm(), string.maxCellVoltageV(),
@@ -136,7 +143,8 @@ public class BmsStringDataReader {
 				indexOf(cells, string.maxCellTemperatureC(), Metric.TEMPERATURE), minimum(cells, Metric.TEMPERATURE),
 				indexOf(cells, minimum(cells, Metric.TEMPERATURE), Metric.TEMPERATURE), string.maxCellResistanceUohm(),
 				indexOf(cells, string.maxCellResistanceUohm(), Metric.RESISTANCE), integerMinimum(cells),
-				indexOf(cells, integerMinimum(cells), Metric.RESISTANCE), value.socEstimator(), value.sohEstimator());
+				indexOf(cells, integerMinimum(cells), Metric.RESISTANCE), value.socEstimator(), value.sohEstimator(),
+				tcCurrentA);
 	}
 
 	private enum Metric { VOLTAGE, TEMPERATURE, RESISTANCE }
@@ -172,6 +180,10 @@ public class BmsStringDataReader {
 	private static StringData emptyStringData() {
 		return new StringData(null, null, null, null, null, null, null, null, null,
 				null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+	}
+
+	private static boolean finite(Double value) {
+		return value != null && Double.isFinite(value);
 	}
 
 	private static String firstNonBlank(String value, String fallback) {

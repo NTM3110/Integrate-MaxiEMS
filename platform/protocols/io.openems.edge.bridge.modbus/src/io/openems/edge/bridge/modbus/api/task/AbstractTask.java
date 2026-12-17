@@ -123,12 +123,11 @@ public abstract non-sealed class AbstractTask<//
 					() -> sendRequest(bridge, unitId, this.responseClazz, request));
 
 		} catch (Exception e) {
+			bridge.onRequestFailure(e);
 			if (!bridge.retryRequestImmediately()) {
-				bridge.closeModbusConnection();
 				throw e;
 			}
-			// Second try; with new connection
-			bridge.closeModbusConnection();
+			// Second try
 			return this.logRequest(TryExecute.SECOND_TRY, bridge, logVerbosity, request,
 					() -> sendRequest(bridge, unitId, this.responseClazz, request));
 		}

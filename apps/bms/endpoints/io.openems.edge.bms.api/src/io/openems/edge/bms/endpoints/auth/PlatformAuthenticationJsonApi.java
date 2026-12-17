@@ -63,6 +63,12 @@ public class PlatformAuthenticationJsonApi implements JsonApi {
 					.updateAccount(actor, UUID.fromString(required(params, "id")), enabled.getAsBoolean(),
 							accountRoles(params))));
 		});
+		builder.handleRequest("platformAccounts.delete", call -> {
+			var params = call.getRequest().getParams();
+			var actor = administrator(params);
+			this.accountAdmin.deleteAccount(actor, UUID.fromString(required(params, "id")));
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId());
+		});
 		builder.handleRequest(READY, call -> {
 			var response = new JsonObject();
 			response.addProperty("ready", this.authentication.isAvailable());

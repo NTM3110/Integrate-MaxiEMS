@@ -1,19 +1,28 @@
 package io.openems.edge.bms.service.modbus.implement;
 
+import static io.openems.edge.bms.service.modbus.model.BmsModbusServerModels.DEFAULT_BIND_ADDRESS;
+import static io.openems.edge.bms.service.modbus.model.BmsModbusServerModels.FACTORY_PID;
+import static io.openems.edge.bms.service.modbus.model.BmsModbusServerModels.LEGACY_FACTORY_PID;
 import static org.osgi.service.component.annotations.ReferenceCardinality.OPTIONAL;
 import static org.osgi.service.component.annotations.ReferencePolicy.DYNAMIC;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Dictionary;
 import java.util.Hashtable;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.concurrent.TimeUnit;
 
 import org.osgi.framework.Constants;
+import org.osgi.framework.InvalidSyntaxException;
 import org.osgi.service.cm.Configuration;
 import org.osgi.service.cm.ConfigurationAdmin;
+import org.osgi.service.component.annotations.Activate;
 import org.osgi.service.component.annotations.Component;
 import org.osgi.service.component.annotations.Reference;
 
@@ -23,23 +32,85 @@ import io.openems.edge.bms.service.modbus.model.BmsModbusServerModels.RuntimeSta
 import io.openems.edge.bms.service.modbus.model.BmsModbusServerModels.SerialPort;
 import io.openems.edge.bms.service.modbus.model.BmsModbusServerModels.ServerState;
 import io.openems.edge.bms.service.modbus.model.BmsModbusServerModels.Transport;
+import io.openems.edge.bms.service.monitoring.model.BmsMonitoringModbusMap;
 import io.openems.edge.bms.service.serial.implement.SerialResourceGate;
 
 /** ConfigAdmin-backed owner of the single BMS Modbus server and serial reservations. */
-@Component(name = "io.openems.edge.bms.service.modbus.BmsModbusServerService", service = BmsModbusServerService.class)
+@Component(name = "io.openems.edge.bms.service.modbus.BmsModbusServerService", service = BmsModbusServerService.class,
+		immediate = true)
 public class BmsModbusServerServiceImpl implements BmsModbusServerService {
 
-	public static final String SERVER_FACTORY = "Controller.Bms.ModbusTcp";
+	public static final String SERVER_FACTORY = FACTORY_PID;
 	public static final String SERVER_ID = "ctrlBmsModbusTcp0";
 	public static final String SERIAL_FACTORY = "Bridge.Modbus.Serial";
 	public static final String BMS_SERIAL_FACTORY = "Bridge.BmsModbus.Serial";
 	public static final String RESERVED_BY = "maxiems.modbusServerReservedBy";
 	public static final String PREVIOUS_ENABLED = "maxiems.modbusServerPreviousEnabled";
+	private static final String DATA_ALARM_MASK = "dataAlarmMask";
 	private static final List<String> PORT_IDS = List.of("modbus0", "modbus1", "modbus2");
+	// j2mod can wait five seconds for its serial listener thread to exit.
+	private static final long SERIAL_STOP_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(8);
 
 	@Reference
 	private ConfigurationAdmin configurationAdmin;
 	private volatile BmsModbusServerRuntime runtime;
+
+	@Activate
+	void activate() throws IOException, InvalidSyntaxException {
+		synchronized (SerialResourceGate.LOCK) {
+			var legacy = this.configurationsById(LEGACY_FACTORY_PID);
+			if (legacy.isEmpty()) {
+				return;
+			}
+			var current = this.configurationsById(SERVER_FACTORY);
+			for (var entry : legacy.entrySet()) {
+				var id = entry.getKey();
+				var source = entry.getValue();
+				if (!current.containsKey(id)) {
+					var properties = copy(source.properties());
+					properties.remove(ConfigurationAdmin.SERVICE_BUNDLELOCATION);
+					properties.put("id", id);
+					var destination = this.configurationAdmin.getFactoryConfiguration(SERVER_FACTORY, id, "?");
+					if (destination.getProperties() != null) {
+						throw new IllegalStateException("Modbus server migration destination already exists for " + id);
+					}
+					destination.update(properties);
+				}
+				// ConfigAdmin cannot rename a factory PID. Remove the source only after the
+				// replacement is persisted, so retrying after interruption keeps the latest settings.
+				source.configuration().delete();
+			}
+		}
+	}
+
+	private Map<String, Snapshot> configurationsById(String factoryPid) throws IOException, InvalidSyntaxException {
+		var entries = new TreeMap<String, Snapshot>();
+		var configurations = this.factoryConfigurations(factoryPid);
+		if (configurations != null) {
+			for (var configuration : configurations) {
+				var properties = configuration.getProperties();
+				if (properties == null) {
+					continue;
+				}
+				var id = componentId(properties);
+				if (entries.putIfAbsent(id, new Snapshot(configuration, properties)) != null) {
+					throw new IllegalStateException("Duplicate Modbus server configuration in " + factoryPid
+							+ " for " + id);
+				}
+			}
+		}
+		return entries;
+	}
+
+	private Configuration[] factoryConfigurations(String factoryPid) throws IOException, InvalidSyntaxException {
+		return this.configurationAdmin.listConfigurations("(" + ConfigurationAdmin.SERVICE_FACTORYPID + "=" + factoryPid
+				+ ")");
+	}
+
+	private static String componentId(Dictionary<String, Object> properties) {
+		var id = string(properties, "id");
+		return id.isBlank() ? SERVER_ID : id;
+	}
 
 	@Reference(cardinality = OPTIONAL, policy = DYNAMIC, target = "(id=" + SERVER_ID + ")")
 	protected void setRuntime(BmsModbusServerRuntime runtime) {
@@ -60,6 +131,33 @@ public class BmsModbusServerServiceImpl implements BmsModbusServerService {
 	}
 
 	@Override
+	public ServerState updateAlarmMapping(List<String> dataAlarmTypes) throws Exception {
+		if (dataAlarmTypes == null) throw new IllegalArgumentException("Data alarm selection is required");
+		var selection = new LinkedHashSet<>(dataAlarmTypes);
+		if (selection.size() != dataAlarmTypes.size()) throw new IllegalArgumentException("Duplicate data alarm type");
+		int mask = 0;
+		for (var bit : BmsMonitoringModbusMap.alarmBits()) {
+			if ((bit.mask() & BmsMonitoringModbusMap.ALL_DATA_ALARM_MASK) != 0 && selection.remove(bit.alarm().name())) {
+				mask |= bit.mask();
+			}
+		}
+		if (!selection.isEmpty()) throw new IllegalArgumentException("Invalid data alarm type");
+		synchronized (SerialResourceGate.LOCK) {
+			var server = this.server(false);
+			var properties = copy(server == null ? null : server.getProperties());
+			properties.put("id", SERVER_ID);
+			if (server == null) properties.put("enabled", false);
+			properties.put(DATA_ALARM_MASK, mask);
+			var updated = this.state(properties);
+			if (server == null) {
+				server = this.server(true);
+			}
+			server.update(properties);
+			return updated;
+		}
+	}
+
+	@Override
 	public ServerState update(boolean enabled, Transport transport, int unitId, String bindAddress, int tcpPort,
 			String serialPortId) throws Exception {
 		synchronized (SerialResourceGate.LOCK) {
@@ -71,6 +169,9 @@ public class BmsModbusServerServiceImpl implements BmsModbusServerService {
 			String serialPortId) throws Exception {
 		if (transport == null) throw new IllegalArgumentException("Transport is required");
 		if (unitId < 1 || unitId > 247) throw new IllegalArgumentException("Unit ID must be between 1 and 247");
+		var server = this.server(false);
+		var oldServer = copy(server == null ? null : server.getProperties());
+		if (bindAddress == null) bindAddress = configuredBindAddress(oldServer);
 		if (transport == Transport.TCP) {
 			if (tcpPort < 1 || tcpPort > 65535) {
 				throw new IllegalArgumentException("TCP port must be between 1 and 65535");
@@ -83,18 +184,17 @@ public class BmsModbusServerServiceImpl implements BmsModbusServerService {
 			try {
 				validateBindAddress(bindAddress);
 			} catch (IllegalArgumentException e) {
-				bindAddress = "0.0.0.0";
+				bindAddress = DEFAULT_BIND_ADDRESS;
 			}
 		}
-		if (transport == Transport.SERIAL_RTU && !PORT_IDS.contains(serialPortId)) {
+		var useSerialPort = enabled && transport == Transport.SERIAL_RTU;
+		if (useSerialPort && (serialPortId == null || !PORT_IDS.contains(serialPortId))) {
 			throw new IllegalArgumentException("Serial port must be Port 1, Port 2 or Port 3");
 		}
 
 		var bridges = this.managedBridges();
-		var server = this.server(false);
 		var createdServer = server == null;
 		if (server == null) server = this.configurationAdmin.createFactoryConfiguration(SERVER_FACTORY, "?");
-		var oldServer = copy(server.getProperties());
 		var snapshots = new ArrayList<Snapshot>();
 		for (var bridge : bridges) snapshots.add(new Snapshot(bridge, copy(bridge.getProperties())));
 		try {
@@ -115,7 +215,7 @@ public class BmsModbusServerServiceImpl implements BmsModbusServerService {
 					this.release(bridge, properties);
 				}
 			}
-			if (enabled && transport == Transport.SERIAL_RTU) {
+			if (useSerialPort) {
 				if(SerialResourceGate.ioAssigned(this.configurationAdmin,serialPortId))throw new IllegalStateException("Serial port is assigned to I/O mode");
 				var selected = exactBridge(bridges, serialPortId);
 				var selectedProperties = selected.getProperties();
@@ -140,8 +240,8 @@ public class BmsModbusServerServiceImpl implements BmsModbusServerService {
 			properties.put("unitId", unitId);
 			properties.put("bindAddress", bindAddress);
 			properties.put("port", tcpPort); // compatibility property; do not rename
-			properties.put("serialPortId", transport == Transport.SERIAL_RTU ? serialPortId : "");
-			if (transport == Transport.SERIAL_RTU) copySerialSettings(exactBridge(bridges, serialPortId).getProperties(), properties);
+			properties.put("serialPortId", useSerialPort ? serialPortId : "");
+			if (useSerialPort) copySerialSettings(exactBridge(bridges, serialPortId).getProperties(), properties);
 			server.update(properties);
 			return this.state(properties);
 		} catch (Exception e) {
@@ -158,7 +258,7 @@ public class BmsModbusServerServiceImpl implements BmsModbusServerService {
 	private void awaitStopped() throws InterruptedException {
 		var runtime = this.runtime;
 		if (runtime == null) return;
-		var deadline = System.nanoTime() + 3_000_000_000L;
+		var deadline = System.nanoTime() + SERIAL_STOP_TIMEOUT_NANOS;
 		while (runtime.runtimeState() != RuntimeState.DISABLED && System.nanoTime() < deadline) Thread.sleep(25L);
 		if (runtime.runtimeState() != RuntimeState.DISABLED) {
 			throw new IllegalStateException("Timed out stopping the previous Serial RTU listener");
@@ -193,8 +293,18 @@ public class BmsModbusServerServiceImpl implements BmsModbusServerService {
 		var runtime = this.runtime;
 		var runtimeState = runtime == null ? enabled ? RuntimeState.STARTING : RuntimeState.DISABLED : runtime.runtimeState();
 		var runtimeError = runtime == null ? null : runtime.runtimeError();
-		return new ServerState(enabled, transport, integer(properties, "unitId", 1), string(properties, "bindAddress").isBlank() ? "0.0.0.0" : string(properties, "bindAddress"), integer(properties, "port", 1502),
-				selected, runtimeState, runtimeError, List.copyOf(ports));
+		var mask = integer(properties, DATA_ALARM_MASK, BmsMonitoringModbusMap.ALL_DATA_ALARM_MASK);
+		var dataAlarmTypes = BmsMonitoringModbusMap.alarmBits().stream()
+				.filter(bit -> (bit.mask() & mask & BmsMonitoringModbusMap.ALL_DATA_ALARM_MASK) != 0)
+				.map(bit -> bit.alarm().name()).toList();
+		return new ServerState(enabled, transport, integer(properties, "unitId", 1), configuredBindAddress(properties),
+				integer(properties, "port", 1502),
+				selected, runtimeState, runtimeError, List.copyOf(ports), dataAlarmTypes);
+	}
+
+	private static String configuredBindAddress(Dictionary<String, Object> properties) {
+		var address = string(properties, "bindAddress");
+		return address.isBlank() ? DEFAULT_BIND_ADDRESS : address;
 	}
 
 	private static void validateBindAddress(String value) {
@@ -206,11 +316,11 @@ public class BmsModbusServerServiceImpl implements BmsModbusServerService {
 	}
 
 	private Configuration server(boolean create) throws Exception {
-		var configurations = this.configurationAdmin.listConfigurations("(" + ConfigurationAdmin.SERVICE_FACTORYPID + "=" + SERVER_FACTORY + ")");
+		var configurations = this.factoryConfigurations(SERVER_FACTORY);
 		Configuration result = null;
 		if (configurations != null) for (var configuration : configurations) {
 			var p = configuration.getProperties();
-			if (p != null && SERVER_ID.equals(string(p, "id"))) {
+			if (p != null && SERVER_ID.equals(componentId(p))) {
 				if (result != null) throw new IllegalStateException("Duplicate managed BMS Modbus server configuration");
 				result = configuration;
 			} else if (p != null && bool(p, "enabled", false)) {

@@ -2,6 +2,7 @@ package io.openems.edge.bms.service.maintenance.implement;
 
 import io.openems.edge.bms.service.maintenance.contracts.BmsMaintenanceService;
 import io.openems.edge.bms.service.maintenance.contracts.BmsMaintenanceService.IrScanLoop;
+import io.openems.edge.bms.service.maintenance.contracts.TcCurrentOffsetService;
 import io.openems.edge.bms.service.modbus.contracts.BmsModbusServerService;
 
 import java.io.IOException;
@@ -53,17 +54,15 @@ import io.openems.edge.common.startstop.StartStop;
 import io.openems.edge.bms.service.serial.implement.SerialResourceGate;
 
 /**
- * Runs the legacy diagnostic register operations only while the shared bridge
- * is stopped.  It never modifies TA, TC or calculator configurations.
+ * Runs diagnostic register operations while the shared bridge is stopped and
+ * manages the software TC current offset independently of serial access.
  */
 @Component(name = "io.openems.edge.bms.core.maintenance.BmsMaintenanceServiceImpl", service = BmsMaintenanceService.class)
 public class BmsMaintenanceServiceImpl implements BmsMaintenanceService {
 	private static final Logger LOG = LoggerFactory.getLogger(BmsMaintenanceServiceImpl.class);
-	private static final int TC_ID = 206;
-	private static final int TC_MODULE_CHECK_REGISTER = 0x0000;
+	private static final int TC_ID = TcCurrentOffsetService.TC_UNIT_ID;
 	private static final int TC_CURRENT_REGISTER = 0x0003;
 	private static final int TC_RANGE_REGISTER = 0x000e;
-	private static final int TC_CALIBRATION_REGISTER = 0x000f;
 	private static final int TC_WRITE_RETRIES = 3;
 	private static final int MAX_IR_SCAN_LOOPS = 10;
 	private static final long IR_SCAN_LOOP_PAUSE_MS = 10_000;
@@ -76,6 +75,7 @@ public class BmsMaintenanceServiceImpl implements BmsMaintenanceService {
 	@Reference private ComponentManager componentManager;
 	@Reference private BmsModbusServerService modbusServer;
 	@Reference private BmsDatabase database;
+	@Reference private TcCurrentOffsetService tcCurrentOffsets;
 	@Reference private ConfigurationAdmin configurationAdmin;
 
 	private static final String IDLE_RETURN_PID = "Bms.Maintenance.IdleReturn";
@@ -341,11 +341,8 @@ public class BmsMaintenanceServiceImpl implements BmsMaintenanceService {
 		return this.start("ir-activate", stringIndex, null, startId, endId);
 	}
 	@Override public TaskStatus tcTask(int stringIndex, String action, Integer value) throws OpenemsException {
-		if (!List.of("tc-read-range", "tc-write-range", "tc-read-current", "tc-calibrate").contains(action)) throw new OpenemsException("Unsupported TC action");
-		if ((action.equals("tc-write-range") || action.equals("tc-calibrate")) && value == null) throw new OpenemsException("A value is required");
-		if (action.equals("tc-write-range") && (value < 0 || value > 0xffff)) throw new OpenemsException("TC range must be between 0 and 65535");
-		if (action.equals("tc-calibrate") && (value < -32767 || value > 32767)) throw new OpenemsException("TC calibration must be between -32767 and 32767");
-		return this.start(action, stringIndex, value, null, null);
+		validateTcAction(action, value);
+		return this.runTcAction(this.stringBridgeId(stringIndex), stringIndex, action, value);
 	}
 	@Override public TaskStatus addressChange(int stringIndex, String moduleType, int oldId, int newId)
 			throws OpenemsException {
@@ -381,12 +378,53 @@ public class BmsMaintenanceServiceImpl implements BmsMaintenanceService {
 				null, 0, 1000);
 	}
 	@Override public TaskStatus tcTask(String bridgeId, String action, Integer value) throws OpenemsException {
+		validateTcAction(action, value);
+		return this.runTcAction(bridgeId, null, action, value);
+	}
+
+	private static void validateTcAction(String action, Integer value) throws OpenemsException {
 		if (!List.of("tc-read-range", "tc-write-range", "tc-read-current", "tc-calibrate").contains(action)) throw new OpenemsException("Unsupported TC action");
 		if ((action.equals("tc-write-range") || action.equals("tc-calibrate")) && value == null) throw new OpenemsException("A value is required");
 		if (action.equals("tc-write-range") && (value < 0 || value > 0xffff)) throw new OpenemsException("TC range must be between 0 and 65535");
-		if (action.equals("tc-calibrate") && (value < -32767 || value > 32767)) throw new OpenemsException("TC calibration must be between -32767 and 32767");
-		return this.start(action, bridgeId, value, null, null, null, null, null, null);
+		if (action.equals("tc-calibrate") && (value < -32767 || value > 32767)) throw new OpenemsException("TC offset must be between -32767 and 32767");
 	}
+
+	private TaskStatus runTcAction(String bridgeId, Integer stringIndex, String action, Integer value) throws OpenemsException {
+		if (!"tc-calibrate".equals(action)) {
+			return this.start(action, bridgeId, stringIndex, value, null, null, null, null, null, null);
+		}
+		validateBridgeId(bridgeId);
+		final int saved;
+		try {
+			saved = this.tcCurrentOffsets.saveOffsetRaw(bridgeId, value);
+		} catch (SQLException e) {
+			LOG.warn("Unable to save TC software current offset for {}", bridgeId, e);
+			throw new OpenemsException("Unable to save TC software current offset");
+		}
+		var result = new Mutable(action, stringIndex, bridgeId, null, null);
+		result.calibration = saved;
+		result.running = false;
+		result.state = "completed";
+		result.log("TC 206 software offset saved for " + bridgeId + ": " + saved + " raw counts");
+		return result.snapshot();
+	}
+
+	@Override
+	public int tcOffsetRaw(String bridgeId) throws OpenemsException {
+		validateBridgeId(bridgeId);
+		return this.tcCurrentOffsets.offsetRaw(bridgeId);
+	}
+
+	@Override
+	public void resetAllTcOffsets() throws OpenemsException {
+		try {
+			this.tcCurrentOffsets.resetAllOffsets();
+		} catch (SQLException e) {
+			LOG.warn("Unable to reset TC software current offsets", e);
+			throw new OpenemsException("Unable to reset TC software current offsets");
+		}
+	}
+
 	@Override public TaskStatus addressChange(String bridgeId, String moduleType, int oldId, int newId) throws OpenemsException {
 		try { ModuleAddressChange.validate(moduleType, oldId, newId); }
 		catch (IllegalArgumentException e) { throw new OpenemsException(e.getMessage()); }
@@ -536,10 +574,18 @@ public class BmsMaintenanceServiceImpl implements BmsMaintenanceService {
 
 	private TaskStatus start(String type, int stringIndex, Integer value, Integer startId, Integer endId,
 			String moduleType, Integer oldId, Integer newId, Integer scanLoops) throws OpenemsException {
-		io.openems.edge.bms.service.strings.model.BmsStringModels.Definition definition;
-		try { definition = this.strings.get(stringIndex); }
+		return this.start(type, this.stringBridgeId(stringIndex), stringIndex, value, startId, endId, moduleType, oldId, newId, scanLoops);
+	}
+
+	private String stringBridgeId(int stringIndex) throws OpenemsException {
+		try { return this.strings.get(stringIndex).bridgeId(); }
 		catch (Exception e) { throw new OpenemsException("Unable to resolve BMS string " + stringIndex + ": " + e.getMessage()); }
-		return this.start(type, definition.bridgeId(), stringIndex, value, startId, endId, moduleType, oldId, newId, scanLoops);
+	}
+
+	private static void validateBridgeId(String bridgeId) throws OpenemsException {
+		if (bridgeId == null || !List.of("modbus0", "modbus1", "modbus2").contains(bridgeId)) {
+			throw new OpenemsException("Select PORT1, PORT2 or PORT3");
+		}
 	}
 
 	private TaskStatus start(String type, String bridgeId, Integer value, Integer startId, Integer endId,
@@ -556,9 +602,7 @@ public class BmsMaintenanceServiceImpl implements BmsMaintenanceService {
 			Integer startId, Integer endId, String moduleType, Integer oldId, Integer newId, Integer scanLoops,
 			int moduleRestMs, int responseTimeoutMs) throws OpenemsException {
 		int index = sessionIndex(session);
-		if (!List.of("modbus0", "modbus1", "modbus2").contains(bridgeId)) {
-			throw new OpenemsException("Select PORT1, PORT2 or PORT3");
-		}
+		validateBridgeId(bridgeId);
 
 		synchronized(SerialResourceGate.LOCK) {
 		BridgeModbusSerial bridge;
@@ -843,34 +887,17 @@ public class BmsMaintenanceServiceImpl implements BmsMaintenanceService {
 				writeAndVerifyTcRange(value);
 				return;
 			}
-			if (type.equals("tc-calibrate")) {
-				int moduleValue = read(TC_ID, TC_MODULE_CHECK_REGISTER, 1)[0];
-				this.status.log("TC 206 module check 0x0000 = " + decimalAndHex(moduleValue));
-				try {
-					readTcRange();
-				} catch (Exception e) {
-					this.status.log("TC 206 range read before calibration failed: " + e.getMessage() + "; continuing");
-				}
-				int raw = value < 0 ? 0x8000 | Math.abs(value) : value;
-				this.status.calibration = value;
-				this.status.calibrationRaw = raw;
-				writeAndVerifyTcCalibration(raw);
-			}
 			readTcCurrentSamples();
 		}
 		private void readTcRange() throws Exception {
 			int range = read(TC_ID, TC_RANGE_REGISTER, 1)[0];
 			this.status.range = range;
-			this.status.log("TC 206 range 0x000E = " + decimalAndHex(range));
+			this.status.log("TC 206 range 0x000E = " + range / 10.0 + " A, raw " + decimalAndHex(range));
 		}
 		private void writeAndVerifyTcRange(int value) throws Exception {
-			this.status.log("TC 206 requested range " + decimalAndHex(value) + " to 0x000E");
+			this.status.log("TC 206 requested range " + value / 10.0 + " A, raw " + decimalAndHex(value) + " to 0x000E");
 			writeAndVerifyTcRegister(TC_RANGE_REGISTER, value, "range");
 			this.status.range = value;
-		}
-		private void writeAndVerifyTcCalibration(int raw) throws Exception {
-			this.status.log("TC 206 requested calibration " + this.status.calibration + ", raw " + decimalAndHex(raw) + " to 0x000F");
-			writeAndVerifyTcRegister(TC_CALIBRATION_REGISTER, raw, "calibration");
 		}
 		private void writeAndVerifyTcRegister(int register, int value, String label) throws Exception {
 			Exception lastFailure = null;
@@ -910,11 +937,11 @@ public class BmsMaintenanceServiceImpl implements BmsMaintenanceService {
 					else if (!this.status.firstCurrent.equals(signed)) this.status.changed = true;
 					this.status.latestCurrentRaw = raw;
 					this.status.latestCurrentSigned = signed;
-					this.status.latestCurrent = signed / 1000.0;
+					this.status.latestCurrent = signed / 10.0;
 					this.status.samples = sample;
 					this.status.successful++;
 					this.status.log("TC 206 current register 0x0003 sample " + sample + "/20: raw "
-							+ decimalAndHex(raw) + ", decoded " + signed + " = " + this.status.latestCurrent + " A");
+							+ decimalAndHex(raw) + ", decoded " + this.status.latestCurrent + " A");
 				} catch (Exception e) {
 					this.status.log("TC 206 current register 0x0003 sample " + sample + "/20 failed: " + e.getMessage());
 				}
@@ -950,5 +977,5 @@ public class BmsMaintenanceServiceImpl implements BmsMaintenanceService {
 		}
 	}
 
-	private static class Mutable { volatile String type="idle",state="idle",bridgeId,serialPort,error,moduleType,phase,verification; volatile Integer stringIndex,startId,endId,currentId,nextId,range,calibration,calibrationRaw,firstCurrent,latestCurrentRaw,latestCurrentSigned,samples=0,successful=0,oldId,newId,scanLoops,currentLoop; volatile Double latestCurrent; volatile boolean running,changed; List<Integer> active=new CopyOnWriteArrayList<>(),missing=new CopyOnWriteArrayList<>(),intermittent=new CopyOnWriteArrayList<>(),activated=new CopyOnWriteArrayList<>(),notActivated=new CopyOnWriteArrayList<>(); List<IrScanLoop> scanResults=new CopyOnWriteArrayList<>(); List<String> output=new CopyOnWriteArrayList<>(); Mutable(){} Mutable(String t,Integer i,String b,Integer start,Integer end){type=t;stringIndex=i;bridgeId=b;startId=start;endId=end;running=true;state="running";} void log(String s){output.add(Instant.now()+" "+s);if(output.size()>200)output.remove(0);} TaskStatus snapshot(){return new TaskStatus(type,state,stringIndex,bridgeId,serialPort,startId,endId,running,currentId,nextId,List.copyOf(active),List.copyOf(missing),List.copyOf(activated),List.copyOf(notActivated),range,calibration,calibrationRaw,firstCurrent,latestCurrentRaw,latestCurrentSigned,latestCurrent,samples,successful,changed,error,List.copyOf(output),moduleType,oldId,newId,phase,verification,scanLoops,currentLoop,List.copyOf(intermittent),List.copyOf(scanResults));} }
+	private static class Mutable { volatile String type="idle",state="idle",bridgeId,serialPort,error,moduleType,phase,verification; volatile Integer stringIndex,startId,endId,currentId,nextId,range,calibration,firstCurrent,latestCurrentRaw,latestCurrentSigned,samples=0,successful=0,oldId,newId,scanLoops,currentLoop; volatile Double latestCurrent; volatile boolean running,changed; List<Integer> active=new CopyOnWriteArrayList<>(),missing=new CopyOnWriteArrayList<>(),intermittent=new CopyOnWriteArrayList<>(),activated=new CopyOnWriteArrayList<>(),notActivated=new CopyOnWriteArrayList<>(); List<IrScanLoop> scanResults=new CopyOnWriteArrayList<>(); List<String> output=new CopyOnWriteArrayList<>(); Mutable(){} Mutable(String t,Integer i,String b,Integer start,Integer end){type=t;stringIndex=i;bridgeId=b;startId=start;endId=end;running=true;state="running";} void log(String s){output.add(Instant.now()+" "+s);if(output.size()>200)output.remove(0);} TaskStatus snapshot(){return new TaskStatus(type,state,stringIndex,bridgeId,serialPort,startId,endId,running,currentId,nextId,List.copyOf(active),List.copyOf(missing),List.copyOf(activated),List.copyOf(notActivated),range,calibration,null,firstCurrent,latestCurrentRaw,latestCurrentSigned,latestCurrent,samples,successful,changed,error,List.copyOf(output),moduleType,oldId,newId,phase,verification,scanLoops,currentLoop,List.copyOf(intermittent),List.copyOf(scanResults));} }
 }

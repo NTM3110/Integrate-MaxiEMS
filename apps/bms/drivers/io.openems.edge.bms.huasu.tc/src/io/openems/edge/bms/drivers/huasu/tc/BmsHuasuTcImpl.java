@@ -37,6 +37,7 @@ public class BmsHuasuTcImpl extends AbstractOpenemsModbusComponent
 
 	@Reference
 	private ConfigurationAdmin cm;
+	private volatile Integer tcCurrentOffsetRaw;
 
 	public BmsHuasuTcImpl() {
 		super(//
@@ -53,6 +54,7 @@ public class BmsHuasuTcImpl extends AbstractOpenemsModbusComponent
 
 	@Activate
 	private void activate(ComponentContext context, Config config) throws OpenemsException {
+		this.applyTcCurrentOffset(config);
 		if (super.activate(context, config.id(), config.alias(), config.enabled(), config.modbusUnitId(), this.cm,
 				"Modbus", config.modbusId())) {
 			return;
@@ -61,10 +63,24 @@ public class BmsHuasuTcImpl extends AbstractOpenemsModbusComponent
 
 	@Modified
 	private void modified(ComponentContext context, Config config) throws OpenemsException {
+		this.applyTcCurrentOffset(config);
 		if (super.modified(context, config.id(), config.alias(), config.enabled(), config.modbusUnitId(), this.cm,
 				"Modbus", config.modbusId())) {
 			return;
 		}
+	}
+
+	private void applyTcCurrentOffset(Config config) {
+		var offset = config.tcCurrentOffsetRaw();
+		if (offset < LEGACY_CURRENT_OFFSET || offset > 32767) {
+			throw new IllegalArgumentException("TC current offset out of range");
+		}
+		this.tcCurrentOffsetRaw = offset == LEGACY_CURRENT_OFFSET ? null : offset;
+	}
+
+	@Override
+	public Integer getTcCurrentOffsetRaw() {
+		return this.tcCurrentOffsetRaw;
 	}
 
 	@Deactivate

@@ -200,6 +200,9 @@ public class BmsMonitoringJsonApi implements JsonApi {
 		value.cells().forEach((index, cell) -> cellResistanceEvaluations.addProperty(index.toString(),
 				cell.resistanceAlarmEvaluation().name()));
 		json.add("cellResistanceEvaluations", cellResistanceEvaluations);
+		if (value.liveResistanceAlarmReferenceUohm() != null) {
+			json.addProperty("liveResistanceAlarmReferenceUohm", value.liveResistanceAlarmReferenceUohm());
+		}
 		json.add("socEstimator", estimator(value.socEstimator()));
 		json.add("sohEstimator", estimator(value.sohEstimator()));
 		json.addProperty("capturedAt", value.capturedAt().toString());

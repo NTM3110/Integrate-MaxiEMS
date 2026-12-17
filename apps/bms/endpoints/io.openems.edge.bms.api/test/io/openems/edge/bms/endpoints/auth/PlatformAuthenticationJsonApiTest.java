@@ -2,10 +2,15 @@ package io.openems.edge.bms.endpoints.auth;
 
 import io.openems.edge.bms.service.auth.model.AuthenticatedPrincipal;
 import io.openems.edge.bms.endpoints.auth.PlatformAuthenticationJsonApi;
+import io.openems.edge.bms.service.auth.contracts.PlatformAccountAdminService;
 import io.openems.edge.bms.service.auth.contracts.PlatformAuthenticationService;
 import io.openems.edge.bms.service.auth.model.PlatformRole;
 
 import static org.junit.Assert.assertEquals;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 
 import java.lang.reflect.Field;
 import java.util.Optional;
@@ -23,6 +28,42 @@ import io.openems.edge.common.jsonapi.Call;
 import io.openems.edge.common.jsonapi.JsonApiBuilder;
 
 public class PlatformAuthenticationJsonApiTest {
+
+	@Test
+	@org.junit.jupiter.api.Test
+	public void accountDeleteRequiresAnActiveAdminSession() throws Exception {
+		var admin = new AuthenticatedPrincipal(UUID.randomUUID(), "admin", "Administrator",
+				Set.of(PlatformRole.PLATFORM_ADMIN));
+		var viewer = new AuthenticatedPrincipal(UUID.randomUUID(), "viewer", "Viewer", Set.of(PlatformRole.BMS_VIEWER));
+		var accountAdmin = mock(PlatformAccountAdminService.class);
+		var api = new PlatformAuthenticationJsonApi();
+		var service = PlatformAuthenticationJsonApi.class.getDeclaredField("accountAdmin");
+		service.setAccessible(true);
+		service.set(api, accountAdmin);
+		var builder = new JsonApiBuilder();
+		api.buildJsonApiRoutes(builder);
+		var id = UUID.randomUUID();
+
+		setAuthentication(api, new AvailableAuthenticationService(true, viewer));
+		assertEquals("Administrator permission is required", deleteAccount(builder, "valid", id)
+				.getAsJsonObject("error").get("message").getAsString());
+		setAuthentication(api, new AvailableAuthenticationService(true, admin));
+		assertEquals("Session is invalid or expired", deleteAccount(builder, "expired", id)
+				.getAsJsonObject("error").get("message").getAsString());
+		verify(accountAdmin, never()).deleteAccount(any(), any());
+		assertEquals(0, deleteAccount(builder, "valid", id).getAsJsonObject("result").size());
+		verify(accountAdmin).deleteAccount(admin, id);
+	}
+
+	private static JsonObject deleteAccount(JsonApiBuilder builder, String token, UUID id) throws Exception {
+		var params = new JsonObject();
+		params.addProperty("token", token);
+		params.addProperty("id", id.toString());
+		var call = new Call<JsonrpcRequest, JsonrpcResponse>(
+				new GenericJsonrpcRequest("platformAccounts.delete", params));
+		builder.handle(call);
+		return call.getResponse().toJsonObject();
+	}
 
 	@Test
 	public void readyRouteReturnsOnlyAvailabilityWithoutParameters() throws Exception {

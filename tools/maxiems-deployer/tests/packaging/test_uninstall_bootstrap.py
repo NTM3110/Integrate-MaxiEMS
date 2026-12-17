@@ -1,4 +1,5 @@
 """Run the real uninstaller in a rewritten disposable filesystem, never on host paths."""
+import fcntl
 import os
 from pathlib import Path
 import shutil
@@ -21,12 +22,22 @@ class UninstallBootstrapTest(unittest.TestCase):
         self.bin.mkdir()
         self.ps = self.root / 'processes'
         self.ps.write_text('')
+        self.keyboard_processes = self.root / 'keyboard-processes'
+        self.keyboard_processes.write_text('')
         self.actions = self.root / 'actions'
         for name, content in {
             'systemctl': 'printf "%s\\n" "$*" >> "$ACTIONS"\n',
             'nginx': 'exit 0\n',
             'ps': 'cat "$PROCESSES"\n',
             'stat': 'if [[ "$*" == "-c %u -- "* ]]; then echo "${FIXTURE_OWNER:-0}"; else /usr/bin/stat "$@"; fi\n',
+            'id': '[[ "$*" == "-u admin" ]] && echo 1000\n',
+            'pgrep': '''[[ "$1 $2 $3 $4" == "-u 1000 -f --" ]] || exit 2
+awk '$1 == 1000 { sub(/^[^ ]+ /, ""); print }' "$KEYBOARD_PROCESSES" | grep -E -- "$5"
+''',
+            'pkill': '''[[ "$1 $2 $3 $4 $5" == "-TERM -u 1000 -f --" ]] || exit 2
+awk -v pattern="$6" '$1 != 1000 {print; next} {cmd=$0; sub(/^[^ ]+ /, "", cmd); if (cmd !~ pattern) print}' "$KEYBOARD_PROCESSES" > "$KEYBOARD_PROCESSES.next"
+mv "$KEYBOARD_PROCESSES.next" "$KEYBOARD_PROCESSES"
+''',
         }.items():
             target = self.bin / name
             target.write_text('#!/usr/bin/env bash\n' + content)
@@ -41,6 +52,9 @@ class UninstallBootstrapTest(unittest.TestCase):
             p.write_text('operator data\n')
         script = UNINSTALLER.read_text()
         script = script.replace('[[ ${EUID:-$(id -u)} == 0 ]]', '[[ 0 == 0 ]]')
+        script = script.replace("pwd.getpwnam('admin').pw_uid", 'os.getuid()')
+        script = script.replace("grp.getgrnam('openems').gr_gid", 'os.getgid()')
+        script = script.replace('(0, openems, 0o770)', '(os.getuid(), openems, 0o770)')
         # Rootless fixture boundary: rewrite all managed absolute paths and the
         # one absolute systemctl call; production script gets no test override.
         script = script.replace('/usr/bin/systemctl', str(self.bin / 'systemctl'))
@@ -49,7 +63,8 @@ class UninstallBootstrapTest(unittest.TestCase):
         self.script = self.root / 'uninstall.sh'
         self.script.write_text(script)
         self.env = dict(os.environ, PATH=f'{self.bin}:' + os.environ['PATH'],
-                        PROCESSES=str(self.ps), ACTIONS=str(self.actions))
+                        PROCESSES=str(self.ps), ACTIONS=str(self.actions),
+                        KEYBOARD_PROCESSES=str(self.keyboard_processes))
 
     def path(self, p):
         return self.fs / p.lstrip('/')
@@ -134,6 +149,78 @@ class UninstallBootstrapTest(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertFalse(self.helper.exists())
         self.assert_retained()
+
+    def keyboard_state(self):
+        directory = self.path('/var/lib/maxiems/kbd')
+        directory.mkdir()
+        directory.chmod(0o770)
+        fifo = directory / 'kbd-command'
+        os.mkfifo(fifo)
+        fifo.chmod(0o620)
+        lock = directory / 'kbd-command.lock'
+        lock.touch()
+        return directory, fifo, lock
+
+    def test_stops_only_managed_keyboard_processes_and_removes_owned_runtime(self):
+        directory, _, _ = self.keyboard_state()
+        helper_dir = self.path('/opt/maxiems/current/helpers')
+        controller = helper_dir / 'maxiems-keyboard-controller'
+        gesture = helper_dir / 'maxiems-keyboard-gesture'
+        retained = f'0 {gesture}\n1000 bash /tmp/maxiems-keyboard-controller\n1000 {gesture} --other\n'
+        self.keyboard_processes.write_text(
+            f'1000 /usr/bin/bash {controller}\n1000 {gesture} --debug\n' + retained)
+        result = self.run_uninstall()
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(retained, self.keyboard_processes.read_text())
+        self.assertFalse(directory.exists())
+        self.assert_retained()
+
+    def test_keeps_runtime_when_lock_is_held(self):
+        directory, fifo, lock = self.keyboard_state()
+        with lock.open() as fd:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            result = self.run_uninstall()
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn('Keeping unrecognized or busy keyboard state', result.stderr)
+        self.assertTrue(directory.is_dir())
+        self.assertTrue(fifo.is_fifo())
+        self.assertTrue(lock.is_file())
+
+    def test_keeps_unrecognized_keyboard_files(self):
+        directory, fifo, lock = self.keyboard_state()
+        operator = directory / 'operator-notes'
+        operator.write_text('keep me')
+        result = self.run_uninstall()
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual('keep me', operator.read_text())
+        self.assertFalse(fifo.exists())
+        self.assertFalse(lock.exists())
+
+    def test_keeps_symlink_without_opening_target_as_keyboard_lock(self):
+        directory, fifo, lock = self.keyboard_state()
+        target = self.root / 'operator-file'
+        target.write_text('keep me')
+        lock.unlink()
+        lock.symlink_to(target)
+        result = self.run_uninstall()
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertTrue(lock.is_symlink())
+        self.assertTrue(fifo.is_fifo())
+        self.assertEqual('keep me', target.read_text())
+
+    def test_removes_managed_direct_sway_includes_and_keeps_operator_directives(self):
+        config = self.path('/home/admin/.config/sway/config')
+        config.parent.mkdir(parents=True)
+        retained = b'include /etc/sway/config.d/*\ninclude ~/.config/sway/config.d/*.conf\r\nset $mod Mod4\n'
+        config.write_bytes(retained + (
+            f'include {config.parent}/config.d/maxiems-kiosk.conf # Managed\n'
+            '  include ./config.d/maxiems-kiosk.conf\n'
+            'include config.d/maxiems-kiosk.conf\n'
+            'include ~/.config/sway/config.d/maxiems-kiosk.conf\n'
+        ).encode())
+        result = self.run_uninstall()
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(retained, config.read_bytes())
 
 
 if __name__ == '__main__':

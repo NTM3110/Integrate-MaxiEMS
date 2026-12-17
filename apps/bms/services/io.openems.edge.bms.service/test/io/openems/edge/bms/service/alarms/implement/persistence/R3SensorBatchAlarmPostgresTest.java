@@ -2,6 +2,7 @@ package io.openems.edge.bms.service.alarms.implement.persistence;
 
 import static org.junit.Assert.*;
 import java.sql.*;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
 import org.junit.*;
@@ -13,7 +14,11 @@ import io.openems.edge.bms.service.calculation.model.BmsCalculationSnapshot.Curr
 import io.openems.edge.bms.service.monitoring.model.*;
 import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot.*;
 import io.openems.edge.bms.service.alarms.implement.AlarmLifecyclePolicy;
+import io.openems.edge.bms.service.alarms.implement.AlarmProcessorTestRuntime;
+import io.openems.edge.bms.service.monitoring.contracts.MonitoringAlarmService.AlarmListResult;
 import io.openems.edge.bms.service.monitoring.contracts.MonitoringAlarmService.AlarmFilter;
+import io.openems.edge.bms.service.monitoring.model.AlarmProcessorSettings.Margin;
+import io.openems.edge.bms.service.reference.model.ApprovedTestReference;
 
 /** Dedicated externally migrated fixture; never uses the operational database. */
 public class R3SensorBatchAlarmPostgresTest {
@@ -62,11 +67,9 @@ public class R3SensorBatchAlarmPostgresTest {
    q.execute("INSERT INTO bms.alarm_occurrence SELECT (jsonb_populate_record(NULL::bms.alarm_occurrence,to_jsonb(o)||jsonb_build_object('id',99001,'subject_key','CELL:7','cell_index',7))).* FROM bms.alarm_occurrence o WHERE id="+id);
    q.execute("INSERT INTO bms.alarm_condition SELECT (jsonb_populate_record(NULL::bms.alarm_condition,to_jsonb(o)||jsonb_build_object('subject_key','CELL:7','cell_index',7,'occurrence_id',99001))).* FROM bms.alarm_condition o WHERE alarm_type='SENSOR_MODULE_FAILURE' AND subject_key='STRING'");
   }
-  for(int sample=4;sample<=5;sample++) store.process(failed(sample),policy,start.plusSeconds(sample));
-  assertEquals(2,store.listR3("str1",false,0,100,AlarmFilter.none()).alarms().size());
-  store.process(failed(5),policy,start.plusSeconds(5)); // replay cannot count as a third healthy acquisition
-  assertEquals(2,store.listR3("str1",false,0,100,AlarmFilter.none()).alarms().size());
-  store.process(failed(6),policy,start.plusSeconds(6));
+  store.process(failed(4),policy,start.plusSeconds(4));
+  assertTrue(store.listR3("str1",false,0,100,AlarmFilter.none()).alarms().isEmpty());
+  assertEquals(MonitoringAlarmStore.ProcessResult.DUPLICATE,store.process(failed(4),policy,start.plusSeconds(5)));
   assertTrue(store.listR3("str1",false,0,100,AlarmFilter.none()).alarms().isEmpty());
   var closed=store.listR3("str1",true,0,100,AlarmFilter.none()).alarms().stream().filter(v->v.id()==id).findFirst().orElseThrow();
   assertEquals(List.of(1,2),closed.triggerAffectedCellIndices());
@@ -89,6 +92,166 @@ public class R3SensorBatchAlarmPostgresTest {
 
   try(var c=source.getConnection();var q=c.createStatement();var r=q.executeQuery("SELECT count(*) FROM pg_tables WHERE schemaname='bms'")) {assertTrue(r.next());assertEquals(29,r.getInt(1));}
 
+  assertVoltageThresholdChange(store,policy);
+  assertLiveResistanceAlarm(store,policy);
+  assertSavedZeroMarginClearsVoltageAlarm(db);
+ }
+
+	private void assertLiveResistanceAlarm(MonitoringAlarmStore store, AlarmLifecyclePolicy policy)
+			throws SQLException {
+		var alarm = Alarm.CELL_RESISTANCE;
+		var filter = new AlarmFilter(alarm.name(), null, null, null, null);
+		// An approved Float sample can exist for current while having no usable cell resistance.
+		var floatReference = new ApprovedTestReference.Identity(99, "INITIAL_BASELINE", this.start, 100L);
+		for (int sequence = 14; sequence <= 17; sequence++) {
+			boolean aboveThreshold = sequence < 17;
+			double resistance = aboveThreshold ? 3600.0 : 1800.0;
+			double average = aboveThreshold ? 2400.0 : 1800.0;
+			double threshold = average * 1.25;
+			var details = aboveThreshold
+					? List.of(new AlarmDetail(alarm, 7, resistance, threshold, "Live-average limit"))
+					: List.<AlarmDetail>of();
+			var base = frame(sequence, false, OperatingMode.IDLE, 0.0, 90.0, details);
+			var cells = Map.of(7, new CellMeasurements(7, 2.3, resistance, 25.0, 90.0, 85.0, null, threshold));
+			var snapshot = new BmsMonitoringSnapshot(base.stringKey(), base.snapshotGeneration(),
+					base.snapshotSequence(), base.capturedAt(), base.currentMeasuredAt(), base.currentQuality(),
+					base.stale(), base.reference(), base.string(), cells, base.thresholds(),
+					base.activeCalibration(), base.operatingMode(), base.currentDirectionMapping(),
+					base.activeAlarms(), base.alarmMask(), details, base.qualityWarning(), null,
+					base.publicationGeneration(), base.publicationRevision(), base.alarmEvaluations(),
+					null, null, floatReference, average);
+			assertEquals(MonitoringAlarmStore.ProcessResult.PROCESSED,
+					store.process(snapshot, policy, base.capturedAt()));
+		}
+		assertTrue(store.listR3("str1", false, 0, 100, filter).alarms().isEmpty());
+		var closed = store.listR3("str1", true, 0, 100, filter).alarms().getFirst();
+		assertEquals(Integer.valueOf(7), closed.cellIndex());
+		assertEquals("CLEARED", closed.status());
+		assertEquals(3600.0, closed.triggerObservedValue(), 0.001);
+		assertEquals(3000.0, closed.triggerThresholdValue(), 0.001);
+		assertEquals("LIVE_AVERAGE", closed.triggerFacts().referenceKind());
+		assertEquals(2400.0, closed.triggerFacts().referenceValue(), 0.001);
+		assertEquals("uohm", closed.triggerFacts().unit());
+		assertNull(closed.triggerFacts().sampleId());
+		assertEquals(List.of(3000.0, 2250.0, 2250.0),
+				closed.transitions().stream().map(transition -> transition.thresholdValue()).toList());
+	}
+
+	private void assertSavedZeroMarginClearsVoltageAlarm(BmsDatabase database) throws Exception {
+		// str1/str2 already exist. Use str3 so the real processor never drives a GPIO helper.
+		var key = "str3";
+		new R3StringRepository(database).synchronize(new Definition(3, "Margin fixture", 24, "Brand", "Model",
+				100, 1.8, 2.25, 2.35, 500, 0, 0, 0, 0, "bridge3", 1).withNominalVoltages(2.0, 110));
+		var filter = new AlarmFilter(Alarm.BATTERY_VOLTAGE_HIGH.name(), null, null, null, null);
+		var store = new MonitoringAlarmStore(database);
+		this.start = Instant.now().minusSeconds(5);
+		try (var runtime = new AlarmProcessorTestRuntime(database, key)) {
+			var settings = runtime.settings();
+			var withMargin = new AlarmProcessorSettings(true, 1, 1, Map.of(Margin.BATTERY_VOLTAGE_HIGH, 2.0));
+			assertFalse(settings.update(withMargin).applied());
+			runtime.applySavedConfiguration();
+			assertTrue(settings.get().applied());
+			assertTrue(settings.get().running());
+			assertEquals(withMargin, settings.get().settings());
+
+			for (int sequence = 1; sequence <= 3; sequence++) {
+				runtime.publish(voltageFrame(key, sequence, 210, 1).withPublication(this.generation, sequence));
+				awaitAlarmPublication(store, key, filter, sequence);
+			}
+			var raised = store.listR3(key, false, 0, 100, filter).alarms().getFirst();
+			assertEquals(210.0, raised.triggerThresholdValue(), 0.001);
+
+			runtime.publish(voltageFrame(key, 4, 242, 2).withPublication(this.generation, 4));
+			awaitAlarmPublication(store, key, filter, 4);
+			var held = store.listR3(key, false, 0, 100, filter).alarms().getFirst();
+			assertEquals(raised.id(), held.id());
+			assertTrue(held.conditionActive());
+			assertEquals(List.of("RAISED"), held.transitions().stream().map(t -> t.type()).toList());
+
+			var zeroMargin = new AlarmProcessorSettings(true, 1, 1, Map.of(Margin.BATTERY_VOLTAGE_HIGH, 0.0));
+			var pending = settings.update(zeroMargin);
+			assertEquals(0.0, pending.settings().recoveryMargins().get(Margin.BATTERY_VOLTAGE_HIGH), 0.001);
+			assertFalse(pending.applied());
+			runtime.applySavedConfiguration();
+			assertTrue(settings.get().applied());
+			assertEquals(zeroMargin, settings.get().settings());
+
+			// The unchanged earlier publication cannot create another transition; the next sample must clear.
+			runtime.awaitCompletedPoll();
+			var afterReplay = store.listR3(key, false, 0, 100, filter).alarms().getFirst();
+			assertEquals(raised.id(), afterReplay.id());
+			assertEquals(1, afterReplay.transitions().size());
+			runtime.publish(voltageFrame(key, 5, 242, 2).withPublication(this.generation, 5));
+			var history = awaitAlarmPublication(store, key, filter, 5).alarms();
+			assertEquals(1, history.size());
+			var cleared = history.getFirst();
+			assertEquals(raised.id(), cleared.id());
+			assertEquals("CLEARED", cleared.status());
+			assertTrue(store.listR3(key, false, 0, 100, filter).alarms().isEmpty());
+			assertEquals(210.0, cleared.triggerThresholdValue(), 0.001);
+			assertEquals(List.of("RAISED", "CONDITION_CLEARED", "CLEARED"),
+					cleared.transitions().stream().map(t -> t.type()).toList());
+			assertEquals(List.of(210.0, 242.0, 242.0),
+					cleared.transitions().stream().map(t -> t.thresholdValue()).toList());
+			var clearTransition = cleared.transitions().getLast();
+			assertEquals(5L, clearTransition.sourceSequence());
+			assertEquals(240.8, clearTransition.observedValue(), 0.001);
+		}
+	}
+
+	private static AlarmListResult awaitAlarmPublication(MonitoringAlarmStore store, String key, AlarmFilter filter,
+			long revision) throws Exception {
+		long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+		do {
+			var result = store.listR3(key, true, 0, 100, filter);
+			if (Long.valueOf(revision).equals(result.processorCheckpoint().publicationRevision())) {
+				return result;
+			}
+			Thread.sleep(50);
+		} while (System.nanoTime() < deadline);
+		throw new AssertionError("Alarm processor did not persist publication " + revision);
+	}
+
+ private void assertVoltageThresholdChange(MonitoringAlarmStore store,AlarmLifecyclePolicy policy) throws SQLException {
+  var alarm=Alarm.BATTERY_VOLTAGE_HIGH;
+  var filter=new AlarmFilter(alarm.name(),null,null,null,null);
+  store.process(voltageFrame(9,242,0),policy,start.plusSeconds(9));
+  assertTrue(store.listR3("str1",false,0,100,filter).alarms().isEmpty());
+  for(int sequence=10;sequence<=12;sequence++) {
+   store.process(voltageFrame(sequence,210,1),policy,start.plusSeconds(sequence));
+  }
+  var raised=store.listR3("str1",false,0,100,filter).alarms().getFirst();
+  assertEquals(210.0,raised.triggerThresholdValue(),0.001);
+  var recovered=voltageFrame(12,242,2).withPublication(generation,13);
+  assertEquals(MonitoringAlarmStore.ProcessResult.PROCESSED,store.process(recovered,policy,start.plusSeconds(13)));
+  assertTrue(store.listR3("str1",false,0,100,filter).alarms().isEmpty());
+  var closed=store.listR3("str1",true,0,100,filter).alarms().getFirst();
+  assertEquals(raised.id(),closed.id());
+  assertEquals(start.plusSeconds(13),closed.clearedAt());
+  assertEquals(210.0,closed.triggerThresholdValue(),0.001);
+  assertEquals(List.of("RAISED","CONDITION_CLEARED","CLEARED"),
+    closed.transitions().stream().map(transition->transition.type()).toList());
+  assertEquals(List.of(210.0,242.0,242.0),closed.transitions().stream().map(transition->transition.thresholdValue()).toList());
+  assertEquals(240.8,closed.transitions().getLast().observedValue(),0.001);
+ }
+
+ private BmsMonitoringSnapshot voltageFrame(long sequence,double threshold,long policyVersion) {
+  return voltageFrame("str1",sequence,threshold,policyVersion);
+ }
+
+ private BmsMonitoringSnapshot voltageFrame(String stringKey,long sequence,double threshold,long policyVersion) {
+  double voltage=240.8;
+  var alarm=Alarm.BATTERY_VOLTAGE_HIGH;
+  var details=voltage>threshold ? List.of(new AlarmDetail(alarm,null,voltage,threshold,"Battery voltage is high"))
+    : List.<AlarmDetail>of();
+  var base=frame(sequence,false,OperatingMode.IDLE,0.0,90.0,details);
+  var measurements=new StringMeasurements(voltage,voltage/2,0.0,0.0,null,2.2,2.4,2.3,2600,1800.0,
+    25.0,27.0,25.5,90.0,null,88.0,85.0);
+  var thresholds=new AppliedThresholds(0.15,0.15,200,threshold,1.25,4,6,3,0.3,40.0,70,40,2,policyVersion);
+  return new BmsMonitoringSnapshot(stringKey,base.snapshotGeneration(),base.snapshotSequence(),
+    base.capturedAt(),base.currentMeasuredAt(),base.currentQuality(),base.stale(),base.reference(),
+    measurements,base.cells(),thresholds,base.activeCalibration(),base.operatingMode(),base.currentDirectionMapping(),
+    base.activeAlarms(),base.alarmMask(),details,base.qualityWarning());
  }
  private BmsMonitoringSnapshot failed(long sequence,int... indices) {
   return frame(sequence,false,OperatingMode.FLOAT,0.0,90,java.util.Arrays.stream(indices).mapToObj(index->new AlarmDetail(Alarm.SENSOR_MODULE_FAILURE,index,null,null,"MODBUS_COMMUNICATION_FAILED")).toList());

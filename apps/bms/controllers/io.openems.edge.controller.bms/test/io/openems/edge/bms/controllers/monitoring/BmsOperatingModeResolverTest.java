@@ -21,14 +21,14 @@ public class BmsOperatingModeResolverTest {
 		var resolver = new BmsOperatingModeResolver();
 		var generation = UUID.randomUUID();
 		var policy = policy(60);
-		var first = snapshot(generation, 1, 1_000_000L, 253.0, -0.1);
-		var candidate = resolver.resolve(first, -0.1, ActiveCalibrationContext.none(), 253.0, policy,
+		var first = snapshot(generation, 1, 1_000_000L, 253.0, 0.1);
+		var candidate = resolver.resolve(first, ActiveCalibrationContext.none(), 253.0, policy,
 				first.capturedAt());
 		assertEquals(OperatingMode.UNKNOWN, candidate.mode());
 		assertEquals(ModeQuality.CANDIDATE, candidate.quality());
 
-		var stable = snapshot(generation, 2, 1_060_000L, 253.0, -0.1);
-		var resolved = resolver.resolve(stable, -0.1, ActiveCalibrationContext.none(), 253.0, policy,
+		var stable = snapshot(generation, 2, 1_060_000L, 253.0, 0.1);
+		var resolved = resolver.resolve(stable, ActiveCalibrationContext.none(), 253.0, policy,
 				stable.capturedAt());
 		assertEquals(OperatingMode.FLOAT, resolved.mode());
 		assertEquals(ModeQuality.VALID, resolved.quality());
@@ -37,9 +37,9 @@ public class BmsOperatingModeResolverTest {
 	@Test
 	public void repeatedPhysicalSnapshotDoesNotAdvanceStableWindow() {
 		var resolver = new BmsOperatingModeResolver();
-		var snapshot = snapshot(UUID.randomUUID(), 1, 1_000_000L, 253.0, -0.1);
-		resolver.resolve(snapshot, -0.1, ActiveCalibrationContext.none(), 253.0, policy(60), 1_000_000L);
-		var repeated = resolver.resolve(snapshot, -0.1, ActiveCalibrationContext.none(), 253.0, policy(60),
+		var snapshot = snapshot(UUID.randomUUID(), 1, 1_000_000L, 253.0, 0.1);
+		resolver.resolve(snapshot, ActiveCalibrationContext.none(), 253.0, policy(60), 1_000_000L);
+		var repeated = resolver.resolve(snapshot, ActiveCalibrationContext.none(), 253.0, policy(60),
 				1_030_000L);
 		assertEquals(OperatingMode.UNKNOWN, repeated.mode());
 		assertEquals(ModeQuality.CANDIDATE, repeated.quality());
@@ -48,10 +48,10 @@ public class BmsOperatingModeResolverTest {
 	@Test
 	public void activeDischargeResolvesImmediatelyWhenDirectionMatches() {
 		var resolver = new BmsOperatingModeResolver();
-		var snapshot = snapshot(UUID.randomUUID(), 1, 1_000_000L, 240.0, 20.0);
+		var snapshot = snapshot(UUID.randomUUID(), 1, 1_000_000L, 240.0, -20.0);
 		var context = new ActiveCalibrationContext(1L, 2L, 3L, "INITIAL_BASELINE", "DISCHARGE",
 				"CONTROLLED_DISCHARGE", null);
-		var mode = resolver.resolve(snapshot, 20.0, context, 253.0, policy(60), snapshot.capturedAt());
+		var mode = resolver.resolve(snapshot, context, 253.0, policy(60), snapshot.capturedAt());
 		assertEquals(OperatingMode.DISCHARGING, mode.mode());
 		assertEquals(ModeSource.ACTIVE_CALIBRATION, mode.source());
 		assertEquals(ModeQuality.VALID, mode.quality());
@@ -60,10 +60,10 @@ public class BmsOperatingModeResolverTest {
 	@Test
 	public void activeProcessWithContradictingDirectionFailsSafeToUnknown() {
 		var resolver = new BmsOperatingModeResolver();
-		var snapshot = snapshot(UUID.randomUUID(), 1, 1_000_000L, 240.0, -20.0);
+		var snapshot = snapshot(UUID.randomUUID(), 1, 1_000_000L, 240.0, 20.0);
 		var context = new ActiveCalibrationContext(1L, 2L, 3L, "INITIAL_BASELINE", "DISCHARGE",
 				"CONTROLLED_DISCHARGE", null);
-		var mode = resolver.resolve(snapshot, -20.0, context, 253.0, policy(60), snapshot.capturedAt());
+		var mode = resolver.resolve(snapshot, context, 253.0, policy(60), snapshot.capturedAt());
 		assertEquals(OperatingMode.UNKNOWN, mode.mode());
 		assertEquals(ModeQuality.CANDIDATE, mode.quality());
 	}
@@ -74,12 +74,12 @@ public class BmsOperatingModeResolverTest {
 		var generation = UUID.randomUUID();
 		var context = new ActiveCalibrationContext(1L, 2L, 3L, "INITIAL_BASELINE", "INITIAL_CHARGE",
 				"FLOAT_SETTLEMENT_TO_VFLOAT", 40.0);
-		var first = snapshot(generation, 1, 1_000_000L, 253.0, -0.1);
-		var candidate = resolver.resolve(first, -0.1, context, 253.0, policy(60), first.capturedAt());
+		var first = snapshot(generation, 1, 1_000_000L, 253.0, 0.1);
+		var candidate = resolver.resolve(first, context, 253.0, policy(60), first.capturedAt());
 		assertEquals(OperatingMode.UNKNOWN, candidate.mode());
 		assertEquals(ModeSource.ACTIVE_CALIBRATION, candidate.source());
-		var stable = snapshot(generation, 2, 1_060_000L, 253.0, -0.1);
-		var resolved = resolver.resolve(stable, -0.1, context, 253.0, policy(60), stable.capturedAt());
+		var stable = snapshot(generation, 2, 1_060_000L, 253.0, 0.1);
+		var resolved = resolver.resolve(stable, context, 253.0, policy(60), stable.capturedAt());
 		assertEquals(OperatingMode.FLOAT, resolved.mode());
 		assertEquals(ModeQuality.VALID, resolved.quality());
 	}
@@ -87,11 +87,24 @@ public class BmsOperatingModeResolverTest {
 	@Test
 	public void staleEvidenceForcesUnknownAndResetsState() {
 		var resolver = new BmsOperatingModeResolver();
-		var snapshot = snapshot(UUID.randomUUID(), 1, 1_000_000L, 240.0, 20.0);
-		var mode = resolver.resolve(snapshot, 20.0, ActiveCalibrationContext.none(), 253.0, policy(0),
+		var snapshot = snapshot(UUID.randomUUID(), 1, 1_000_000L, 240.0, -20.0);
+		var mode = resolver.resolve(snapshot, ActiveCalibrationContext.none(), 253.0, policy(0),
 				1_061_000L);
 		assertEquals(OperatingMode.UNKNOWN, mode.mode());
 		assertEquals(ModeQuality.STALE, mode.quality());
+	}
+
+	@Test
+	public void infersBothDirectionsDirectlyFromSignedTcCurrent() {
+		var context = ActiveCalibrationContext.none();
+		var policy = policy(0);
+		long now = 1_000_000L;
+		var charge = snapshot(UUID.randomUUID(), 1, now, 245.0, 0.4);
+		var discharge = snapshot(UUID.randomUUID(), 1, now, 245.0, -0.4);
+		assertEquals(OperatingMode.CHARGING,
+				new BmsOperatingModeResolver().resolve(charge, context, 253.0, policy, now).mode());
+		assertEquals(OperatingMode.DISCHARGING,
+				new BmsOperatingModeResolver().resolve(discharge, context, 253.0, policy, now).mode());
 	}
 
 	private static BmsMonitoringPolicy policy(int stableSeconds) {

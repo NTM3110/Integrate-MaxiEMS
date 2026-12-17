@@ -62,7 +62,8 @@ class BmsPayloadTest(unittest.TestCase):
             root = Path(temporary)
             jar = root / 'BMSApp.jar'
             with zipfile.ZipFile(jar, 'w') as archive:
-                for bundle in ('bms.bridge.modbus', 'bms.service', 'bms.api', 'shared.postgresql', 'controller.api.rest'):
+                for bundle in ('bms.bridge.modbus', 'bms.service', 'bms.api', 'shared.postgresql', 'controller.api.rest',
+                               'controller.modbus.server', 'controller.iec104.server'):
                     inner = io.BytesIO()
                     with zipfile.ZipFile(inner, 'w') as content:
                         content.writestr('io/openems/edge/bms/endpoints/time/BmsTimeJsonApi.class', b'fixture')
@@ -122,9 +123,12 @@ class BmsPayloadTest(unittest.TestCase):
                     content = archive.read(item['path'])
                     self.assertEqual(item['length'], len(content))
                     self.assertEqual(item['sha256'], hashlib.sha256(content).hexdigest())
+                for name in ('logo.bmp', 'logo_kernel.bmp'):
+                    self.assertEqual((ROOT / 'payload/boot-logos' / name).read_bytes(),
+                                     archive.read(f'boot-logos/{name}'))
                 self.assertIn('remote/usr/local/libexec/maxiems-bms-setup', archive.namelist())
                 migrations = sorted(name for name in archive.namelist() if name.startswith('database/bms-schema/'))
-                self.assertEqual([f'{number:03}' for number in range(1, 16)],
+                self.assertEqual([f'{number:03}' for number in range(1, 18)],
                                  [Path(name).name[:3] for name in migrations])
                 for name in migrations:
                     self.assertEqual((payload.REPO / 'tools/bms-schema' / Path(name).name).read_bytes(),
@@ -193,6 +197,8 @@ class BmsPayloadTest(unittest.TestCase):
                 self.assertNotIn('maxiems-deploy-helper bms-setup *', sudoers)
                 self.assertIn('maxiems-deploy-helper bms-migrate-demo-to-real,', sudoers)
                 self.assertNotIn('maxiems-deploy-helper bms-migrate-demo-to-real *', sudoers)
+                self.assertIn('maxiems-deploy-helper bms-migrate-real-to-demo,', sudoers)
+                self.assertNotIn('maxiems-deploy-helper bms-migrate-real-to-demo *', sudoers)
                 self.assertIn('/usr/local/sbin/maxiems-keyboard normal', sudoers)
                 self.assertIn('/usr/local/sbin/maxiems-keyboard dialer', sudoers)
                 self.assertIn('/usr/local/sbin/maxiems-keyboard hide', sudoers)
@@ -249,7 +255,8 @@ class BmsPayloadTest(unittest.TestCase):
             with zipfile.ZipFile(inner, 'w') as content:
                 content.writestr('old-api.class', b'fixture')
             with zipfile.ZipFile(jar, 'w') as archive:
-                for bundle in ('bms.bridge.modbus', 'bms.service', 'bms.api', 'shared.postgresql', 'controller.api.rest'):
+                for bundle in ('bms.bridge.modbus', 'bms.service', 'bms.api', 'shared.postgresql', 'controller.api.rest',
+                               'controller.modbus.server', 'controller.iec104.server'):
                     archive.writestr(f'jar/io.openems.edge.{bundle}.jar', inner.getvalue())
                 archive.writestr('jar/io.openems.core.logger.jar', inner.getvalue())
             with self.assertRaisesRegex(ValueError, 'Stale BMS API'):
@@ -276,7 +283,8 @@ class BmsPayloadTest(unittest.TestCase):
                     content.writestr('io/openems/edge/bms/bridge/modbus/BmsModbusBatchWorker.class', b'fixture')
                 archive.writestr('jar/io.openems.edge.bms.service.jar', service.getvalue())
                 archive.writestr('jar/io.openems.edge.bms.bridge.modbus.jar', bridge.getvalue())
-                for bundle in ('shared.postgresql', 'controller.api.rest'):
+                for bundle in ('shared.postgresql', 'controller.api.rest', 'controller.modbus.server',
+                               'controller.iec104.server'):
                     archive.writestr(f'jar/io.openems.edge.{bundle}.jar', b'fixture')
                 archive.writestr('jar/io.openems.edge.bms.api.jar', api.getvalue())
                 logger = io.BytesIO()
@@ -312,7 +320,8 @@ class BmsPayloadTest(unittest.TestCase):
                 archive.writestr('jar/io.openems.edge.bms.service.jar', service.getvalue())
                 archive.writestr('jar/io.openems.edge.bms.bridge.modbus.jar', bridge.getvalue())
                 archive.writestr('jar/io.openems.core.logger.jar', logger.getvalue())
-                for bundle in ('shared.postgresql', 'controller.api.rest'):
+                for bundle in ('shared.postgresql', 'controller.api.rest', 'controller.modbus.server',
+                               'controller.iec104.server'):
                     archive.writestr(f'jar/io.openems.edge.{bundle}.jar', b'fixture')
             with self.assertRaisesRegex(ValueError, 'Stale BMS batch bridge'):
                 payload.build(jar, root / 'ui', root / 'packages', ['arm64'], root / 'out.zip',

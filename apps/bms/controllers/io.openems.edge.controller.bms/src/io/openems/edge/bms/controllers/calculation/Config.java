@@ -48,8 +48,9 @@ import org.osgi.service.metatype.annotations.ObjectClassDefinition;
     @AttributeDefinition(name = "Estimator mode", description = "AUTO consumes available calibration references; LEGACY is the emergency rollback; BASELINE_V1 is a compatibility alias")
     String estimatorMode() default "AUTO";
 
-    @AttributeDefinition(name = "Discharge current direction", description = "Must match the per-string Monitoring policy")
-    String dischargeCurrentDirection() default "POSITIVE";
+    @AttributeDefinition(name = "Discharge current direction (legacy)",
+            description = "Live HUASU calculation always treats negative TC current as discharge.")
+    String dischargeCurrentDirection() default "NEGATIVE";
 
 	@AttributeDefinition(name = "Estimator maximum current gap (seconds)")
 	int estimatorMaximumGapSeconds() default 60;

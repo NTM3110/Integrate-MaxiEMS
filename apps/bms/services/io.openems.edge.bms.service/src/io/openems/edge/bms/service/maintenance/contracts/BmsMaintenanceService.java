@@ -60,7 +60,11 @@ public interface BmsMaintenanceService {
 			Integer latestCurrentSignedRaw, Double latestCurrentAmps, Integer currentSampleIndex,
 			Integer successfulCurrentSamples, Boolean currentChanged, String error, List<String> output,
 			String moduleType, Integer oldId, Integer newId, String phase, String verification,
-			Integer scanLoops, Integer currentLoop, List<Integer> intermittentIds, List<IrScanLoop> scanResults) {}
+			Integer scanLoops, Integer currentLoop, List<Integer> intermittentIds, List<IrScanLoop> scanResults) {
+		public Double transformerRangeAmps() {
+			return this.transformerRange == null ? null : this.transformerRange / 10.0;
+		}
+	}
 
 	/** Address operations change only the physical module; BMS polling configuration is untouched. */
 	TaskStatus addressChange(int stringIndex, String moduleType, int oldId, int newId) throws OpenemsException;
@@ -77,6 +81,8 @@ public interface BmsMaintenanceService {
 			int responseTimeoutMs) throws OpenemsException;
 	TaskStatus activateIr(int session, String bridgeId, int startId, int endId) throws OpenemsException;
 	TaskStatus tcTask(String bridgeId, String action, Integer value) throws OpenemsException;
+	int tcOffsetRaw(String bridgeId) throws OpenemsException;
+	void resetAllTcOffsets() throws OpenemsException;
 	TaskStatus addressChange(String bridgeId, String moduleType, int oldId, int newId) throws OpenemsException;
 
 	TaskStatus stop() throws OpenemsException;

@@ -5,6 +5,10 @@ import java.util.List;
 /** Authoritative configuration and runtime models for the BMS Modbus server. */
 public final class BmsModbusServerModels {
 
+	public static final String FACTORY_PID = "Controller.Bms.ModbusServer";
+	public static final String LEGACY_FACTORY_PID = "Controller.Bms.ModbusTcp";
+	public static final String DEFAULT_BIND_ADDRESS = "0.0.0.0";
+
 	private BmsModbusServerModels() {
 	}
 
@@ -21,6 +25,6 @@ public final class BmsModbusServerModels {
 	}
 
 	public record ServerState(boolean enabled, Transport transport, int unitId, String bindAddress, int tcpPort, String serialPortId,
-			RuntimeState runtimeState, String runtimeError, List<SerialPort> ports) {
+			RuntimeState runtimeState, String runtimeError, List<SerialPort> ports, List<String> dataAlarmTypes) {
 	}
 }

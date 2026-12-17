@@ -1,5 +1,8 @@
 package io.openems.edge.bms.service.modbus.implement;
 
+import static io.openems.edge.bms.service.modbus.implement.BmsModbusServerServiceImpl.SERVER_FACTORY;
+import static io.openems.edge.bms.service.modbus.implement.BmsModbusServerServiceImpl.SERVER_ID;
+import static io.openems.edge.bms.service.modbus.model.BmsModbusServerModels.LEGACY_FACTORY_PID;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
@@ -7,23 +10,136 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.io.IOException;
+import java.nio.file.Files;
 import java.util.Dictionary;
 import java.util.Hashtable;
-import java.nio.file.Files;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.Test;
 import org.osgi.service.cm.Configuration;
 import org.osgi.service.cm.ConfigurationAdmin;
 
+import io.openems.edge.bms.service.modbus.contracts.BmsModbusServerRuntime;
+import io.openems.edge.bms.service.modbus.model.BmsModbusServerModels.RuntimeState;
 import io.openems.edge.bms.service.modbus.model.BmsModbusServerModels.Transport;
 import io.openems.edge.bms.service.modbus.model.IpLiteral;
 import io.openems.edge.bms.service.serial.implement.SerialResourceGate;
 
 public class BmsModbusServerServiceImplTest {
+	@Test
+	public void startupMovesTypedSettingsForDefaultAndCustomComponentIds() throws Exception {
+		var legacySettings = values("enabled", true, "transport", "SERIAL_RTU", "unitId", 17,
+				"serialPortId", "modbus2", "portName", "/dev/ttyS9", "baudRate", 19200, "databits", 8,
+				"parity", "EVEN", "stopbits", "ONE", "port", 2502, "dataAlarmMask", 64,
+				"service.pid", LEGACY_FACTORY_PID + ".example", "service.factoryPid", LEGACY_FACTORY_PID,
+				"service.bundleLocation", "old-location");
+		var legacy = configuration(LEGACY_FACTORY_PID, legacySettings);
+		var customLegacy = configuration(LEGACY_FACTORY_PID, values("id", "externalModbus", "enabled", false));
+		var migrated = configuration(SERVER_FACTORY, null);
+		var custom = configuration(SERVER_FACTORY, null);
+		var fixture = fixture();
+		when(fixture.admin.listConfigurations(factoryFilter(LEGACY_FACTORY_PID)))
+				.thenReturn(new Configuration[] { legacy.configuration(), customLegacy.configuration() }, (Configuration[]) null);
+		when(fixture.admin.listConfigurations(factoryFilter(SERVER_FACTORY)))
+				.thenReturn(null);
+		when(fixture.admin.getFactoryConfiguration(SERVER_FACTORY, SERVER_ID, "?")).thenReturn(migrated.configuration());
+		when(fixture.admin.getFactoryConfiguration(SERVER_FACTORY, "externalModbus", "?")).thenReturn(custom.configuration());
+
+		fixture.service.activate();
+
+		var expected = copy(legacySettings);
+		expected.remove("service.pid");
+		expected.remove("service.factoryPid");
+		expected.remove("service.bundleLocation");
+		expected.put("id", SERVER_ID);
+		assertEquals(expected, migrated.properties().get());
+		assertEquals(customLegacy.properties().get(), custom.properties().get());
+		var order = inOrder(migrated.configuration(), legacy.configuration(), custom.configuration(),
+				customLegacy.configuration());
+		order.verify(migrated.configuration()).update(any());
+		order.verify(legacy.configuration()).delete();
+		order.verify(custom.configuration()).update(any());
+		order.verify(customLegacy.configuration()).delete();
+
+		var newSettings = migrated.properties().get();
+		newSettings.put("unitId", 27);
+		fixture.service.activate();
+		assertEquals(27, migrated.properties().get().get("unitId"));
+	}
+
+	@Test
+	public void startupKeepsCurrentSettingsAndDeletesTheStaleLegacyCopy() throws Exception {
+		var legacy = configuration(LEGACY_FACTORY_PID, values("id", SERVER_ID, "unitId", 17));
+		var current = configuration(SERVER_FACTORY, values("id", SERVER_ID, "unitId", 27));
+		var fixture = fixture();
+		when(fixture.admin.listConfigurations(factoryFilter(LEGACY_FACTORY_PID)))
+				.thenReturn(new Configuration[] { legacy.configuration() });
+		when(fixture.admin.listConfigurations(factoryFilter(SERVER_FACTORY)))
+				.thenReturn(new Configuration[] { current.configuration() });
+
+		fixture.service.activate();
+
+		verify(legacy.configuration()).delete();
+		verify(current.configuration(), never()).update(any());
+		assertEquals(27, current.properties().get().get("unitId"));
+	}
+
+	@Test
+	public void failedTargetWriteLeavesTheLegacySettingsAvailableForRetry() throws Exception {
+		var legacy = configuration(LEGACY_FACTORY_PID, values("id", SERVER_ID, "enabled", true));
+		var migrated = configuration(SERVER_FACTORY, null);
+		var fixture = fixture();
+		when(fixture.admin.listConfigurations(factoryFilter(LEGACY_FACTORY_PID)))
+				.thenReturn(new Configuration[] { legacy.configuration() });
+		when(fixture.admin.listConfigurations(factoryFilter(SERVER_FACTORY))).thenReturn(null);
+		when(fixture.admin.getFactoryConfiguration(SERVER_FACTORY, SERVER_ID, "?")).thenReturn(migrated.configuration());
+		doThrow(new IOException("Cannot persist target config")).when(migrated.configuration()).update(any());
+
+		assertThrows(IOException.class, fixture.service::activate);
+		verify(legacy.configuration(), never()).delete();
+	}
+
+	@Test
+	public void startupRejectsDuplicateLegacyComponentIdsBeforeCreatingAnything() throws Exception {
+		var legacy = configuration(LEGACY_FACTORY_PID, values("id", SERVER_ID, "enabled", true));
+		var duplicate = configuration(LEGACY_FACTORY_PID, values("enabled", false));
+		var fixture = fixture();
+		when(fixture.admin.listConfigurations(factoryFilter(LEGACY_FACTORY_PID)))
+				.thenReturn(new Configuration[] { legacy.configuration(), duplicate.configuration() });
+
+		assertThrows(IllegalStateException.class, fixture.service::activate);
+		verify(fixture.admin, never()).getFactoryConfiguration(SERVER_FACTORY, SERVER_ID, "?");
+	}
+
+	@Test
+	public void startupDoesNotOverwriteANamedConfigurationWithADifferentComponentId() throws Exception {
+		var legacy = configuration(LEGACY_FACTORY_PID, values("id", SERVER_ID));
+		var current = configuration(SERVER_FACTORY, values("id", "externalModbus"));
+		var fixture = fixture();
+		when(fixture.admin.listConfigurations(factoryFilter(LEGACY_FACTORY_PID)))
+				.thenReturn(new Configuration[] { legacy.configuration() });
+		when(fixture.admin.listConfigurations(factoryFilter(SERVER_FACTORY)))
+				.thenReturn(new Configuration[] { current.configuration() });
+		when(fixture.admin.getFactoryConfiguration(SERVER_FACTORY, SERVER_ID, "?")).thenReturn(current.configuration());
+
+		assertThrows(IllegalStateException.class, fixture.service::activate);
+		verify(current.configuration(), never()).update(any());
+		verify(legacy.configuration(), never()).delete();
+	}
+
+	private static String factoryFilter(String factory) {
+		return "(" + ConfigurationAdmin.SERVICE_FACTORYPID + "=" + factory + ")";
+	}
+
 	@Test
 	public void persistedIoReservationIsUnavailableEvenBeforeIoDriverActivates() throws Exception {
 		var server = configuration(BmsModbusServerServiceImpl.SERVER_FACTORY, values(
@@ -191,12 +307,74 @@ public class BmsModbusServerServiceImplTest {
 	}
 
 	@Test
+	public void disablesSerialWithoutPortSelectionAfterListenerStops() throws Exception {
+		var service = fixture().service;
+		service.update(true, Transport.SERIAL_RTU, 1, "", 0, "modbus2");
+		var runtime = mock(BmsModbusServerRuntime.class);
+		var closeStarted = new AtomicReference<Long>();
+		when(runtime.runtimeState()).thenAnswer(ignored -> {
+			var now = System.nanoTime();
+			closeStarted.compareAndSet(null, now);
+			return now - closeStarted.get() < TimeUnit.MILLISECONDS.toNanos(3250)
+					? RuntimeState.ACTIVE : RuntimeState.DISABLED;
+		});
+		service.setRuntime(runtime);
+
+		var disabled = service.update(false, Transport.SERIAL_RTU, 1, "", 0, null);
+		assertFalse(disabled.enabled());
+		assertEquals("", disabled.serialPortId());
+		assertEquals(RuntimeState.DISABLED, disabled.runtimeState());
+		assertEquals("NONE", disabled.ports().get(2).owner());
+	}
+
+	@Test
+	public void alarmMappingSavePreservesSerialOwnershipAndSurvivesConnectionSave() throws Exception {
+		var service = fixture().service;
+		var initial = service.update(true, Transport.SERIAL_RTU, 7, "", 0, "modbus2");
+		assertEquals(11, initial.dataAlarmTypes().size());
+
+		var selection = java.util.List.of("LOW_SOC");
+		var updated = service.updateAlarmMapping(selection);
+		assertEquals(initial.ports(), updated.ports());
+		assertEquals(initial.serialPortId(), updated.serialPortId());
+		assertEquals(initial.unitId(), updated.unitId());
+		assertEquals(selection, service.get().dataAlarmTypes());
+		assertEquals(selection, service.update(true, Transport.TCP, 7, "0.0.0.0", 1502, "").dataAlarmTypes());
+		assertThrows(IllegalArgumentException.class, () -> service.updateAlarmMapping(java.util.List.of("SENSOR_MODULE_FAILURE")));
+		assertThrows(IllegalArgumentException.class, () -> service.updateAlarmMapping(java.util.List.of("LOW_SOC", "LOW_SOC")));
+		assertEquals(selection, service.get().dataAlarmTypes());
+		assertTrue(service.updateAlarmMapping(java.util.List.of()).dataAlarmTypes().isEmpty());
+		assertTrue(service.get().dataAlarmTypes().isEmpty());
+	}
+
+	@Test
+	public void enabledSerialStillRequiresPortSelection() throws Exception {
+		var service = fixture().service;
+		assertThrows(IllegalArgumentException.class,
+				() -> service.update(true, Transport.SERIAL_RTU, 1, "", 0, null));
+	}
+
+	@Test
 	public void serialRtuDoesNotRequireHiddenTcpFields() throws Exception {
 		var fixture = fixture();
 		var serial = fixture.service.update(true, Transport.SERIAL_RTU, 1, "", 0, "modbus0");
 		assertEquals("0.0.0.0", serial.bindAddress());
 		assertEquals(1502, serial.tcpPort());
 		assertEquals(Transport.SERIAL_RTU, serial.transport());
+	}
+
+	@Test
+	public void omittedBindAddressUsesWildcardAndPreservesExplicitAddressAcrossTransportChanges() throws Exception {
+		var service = fixture().service;
+		assertEquals("0.0.0.0", service.get().bindAddress());
+		assertEquals("0.0.0.0", service.update(true, Transport.TCP, 1, null, 1502, "").bindAddress());
+
+		service.update(true, Transport.TCP, 1, "127.0.0.1", 1502, "");
+		assertEquals("127.0.0.1", service.update(true, Transport.SERIAL_RTU, 1, null, 1502, "modbus0").bindAddress());
+		assertEquals("127.0.0.1", service.update(true, Transport.TCP, 1, null, 2502, "").bindAddress());
+		assertThrows(IllegalArgumentException.class,
+				() -> service.update(true, Transport.TCP, 1, "localhost", 1502, ""));
+		assertEquals("127.0.0.1", service.get().bindAddress());
 	}
 
 	@Test
@@ -253,6 +431,7 @@ public class BmsModbusServerServiceImplTest {
 	}
 
 	private static Dictionary<String, Object> copy(Dictionary<String, Object> source) {
+		if (source == null) return null;
 		Dictionary<String, Object> result = new Hashtable<>();
 		for (var keys = source.keys(); keys.hasMoreElements();) { var key = keys.nextElement(); result.put(key, source.get(key)); }
 		return result;

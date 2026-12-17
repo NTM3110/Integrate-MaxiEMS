@@ -132,8 +132,11 @@ PY
 # live Sway IPC sockets owned by the fixed kiosk user are eligible; stale or
 # symbolic sockets are ignored. This also applies restored settings on rollback.
 reload_managed_sway() {
-    [[ -x /usr/bin/swaymsg ]] || return 0
-    local user_id socket pid
+    [[ -x /usr/bin/swaymsg ]] || {
+        echo 'swaymsg is unavailable; Sway will read the configuration on session start'
+        return 0
+    }
+    local user_id socket pid reloaded=false
     user_id=$(/usr/bin/id -u admin) || return 0
     for socket in /run/user/"$user_id"/sway-ipc."$user_id".*.sock; do
         [[ -S "$socket" && ! -L "$socket" && \
@@ -147,5 +150,11 @@ reload_managed_sway() {
             echo 'Could not reload the managed Sway session' >&2
             return 66
         }
+        reloaded=true
     done
+    if [[ "$reloaded" == true ]]; then
+        echo 'Reloaded the managed Sway configuration'
+    else
+        echo 'No active admin Sway session; configuration will apply on session start'
+    fi
 }

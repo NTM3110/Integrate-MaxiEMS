@@ -11,7 +11,8 @@ Bundle-Version: 1.0.0.${tstamp}
 	io.openems.j2mod,\
 
 -testpath: \
-	${testpath}
+	${testpath},\
+	com.fazecast.jSerialComm
 
 Export-Package: \
 	io.openems.edge.bms.bridge.modbus.api

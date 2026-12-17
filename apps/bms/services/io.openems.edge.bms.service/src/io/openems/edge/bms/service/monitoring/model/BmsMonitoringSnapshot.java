@@ -24,7 +24,8 @@ public record BmsMonitoringSnapshot(String stringKey, UUID snapshotGeneration, l
 		Set<Alarm> activeAlarms, int alarmMask, List<AlarmDetail> alarmDetails, String qualityWarning,
 		BmsCalculationSnapshot calculationSnapshot, UUID publicationGeneration, long publicationRevision,
 		Map<Alarm, AlarmEvaluation> alarmEvaluations, EstimatorProvenance socEstimator,
-		EstimatorProvenance sohEstimator, ApprovedTestReference.Identity alarmTestReference) {
+		EstimatorProvenance sohEstimator, ApprovedTestReference.Identity alarmTestReference,
+		Double liveResistanceAlarmReferenceUohm) {
 	/** Reserved source identity for an alarm frame published before any measurement. */
 	public static final UUID NO_SOURCE_GENERATION = new UUID(0L, 0L);
 
@@ -33,6 +34,21 @@ public record BmsMonitoringSnapshot(String stringKey, UUID snapshotGeneration, l
 		activeAlarms = Set.copyOf(activeAlarms);
 		alarmDetails = List.copyOf(alarmDetails);
 		alarmEvaluations = Map.copyOf(alarmEvaluations);
+	}
+
+	public BmsMonitoringSnapshot(String stringKey, UUID snapshotGeneration, long snapshotSequence,
+			Instant capturedAt, Long currentMeasuredAt, CurrentQuality currentQuality, boolean stale,
+			ReferenceIdentity reference, StringMeasurements string, Map<Integer, CellMeasurements> cells,
+			AppliedThresholds thresholds, ActiveCalibrationContext activeCalibration, ModeEvidence operatingMode,
+			BmsCurrentDirectionMapping currentDirectionMapping, Set<Alarm> activeAlarms, int alarmMask,
+			List<AlarmDetail> alarmDetails, String qualityWarning, BmsCalculationSnapshot calculationSnapshot,
+			UUID publicationGeneration, long publicationRevision, Map<Alarm, AlarmEvaluation> alarmEvaluations,
+			EstimatorProvenance socEstimator, EstimatorProvenance sohEstimator,
+			ApprovedTestReference.Identity alarmTestReference) {
+		this(stringKey, snapshotGeneration, snapshotSequence, capturedAt, currentMeasuredAt, currentQuality, stale,
+				reference, string, cells, thresholds, activeCalibration, operatingMode, currentDirectionMapping,
+				activeAlarms, alarmMask, alarmDetails, qualityWarning, calculationSnapshot, publicationGeneration,
+				publicationRevision, alarmEvaluations, socEstimator, sohEstimator, alarmTestReference, null);
 	}
 
 	public BmsMonitoringSnapshot(String stringKey, UUID snapshotGeneration, long snapshotSequence,
@@ -94,7 +110,8 @@ public record BmsMonitoringSnapshot(String stringKey, UUID snapshotGeneration, l
 				this.capturedAt, this.currentMeasuredAt, this.currentQuality, this.stale, this.reference, this.string,
 				this.cells, this.thresholds, this.activeCalibration, this.operatingMode, this.currentDirectionMapping,
 				this.activeAlarms, this.alarmMask, this.alarmDetails, this.qualityWarning, this.calculationSnapshot,
-				generation, revision, this.alarmEvaluations, this.socEstimator, this.sohEstimator, this.alarmTestReference);
+				generation, revision, this.alarmEvaluations, this.socEstimator, this.sohEstimator, this.alarmTestReference,
+				this.liveResistanceAlarmReferenceUohm);
 	}
 
 	private static Map<Alarm, AlarmEvaluation> availableEvaluations() {
@@ -154,14 +171,11 @@ public record BmsMonitoringSnapshot(String stringKey, UUID snapshotGeneration, l
 
 		/** Availability of the inputs needed to evaluate this cell's resistance condition. */
 		public AlarmEvaluation resistanceAlarmEvaluation() {
-			if (this.quality != CellMeasurementQuality.FRESH) {
+			if (this.quality != CellMeasurementQuality.FRESH || !isUsableResistance(this.resistanceUohm)) {
 				return AlarmEvaluation.UNAVAILABLE;
 			}
-			if (this.resistanceAlarmThresholdUohm == null || !Double.isFinite(this.resistanceAlarmThresholdUohm)) {
-				return AlarmEvaluation.INVALID;
-			}
-			return this.resistanceUohm != null && Double.isFinite(this.resistanceUohm)
-					? AlarmEvaluation.AVAILABLE : AlarmEvaluation.UNAVAILABLE;
+			return isUsableResistance(this.resistanceAlarmThresholdUohm)
+					? AlarmEvaluation.AVAILABLE : AlarmEvaluation.INVALID;
 		}
 
 		public CellMeasurements(int cellIndex, Double voltageV, Double resistanceUohm,
@@ -184,6 +198,10 @@ public record BmsMonitoringSnapshot(String stringKey, UUID snapshotGeneration, l
 			this(cellIndex, voltageV, resistanceUohm, temperatureC, socPct, sohPct, availabilityWarning, null,
 					null, null, null, null, CellMeasurementQuality.FRESH);
 		}
+	}
+
+	public static boolean isUsableResistance(Number value) {
+		return value != null && Double.isFinite(value.doubleValue()) && value.doubleValue() > 0;
 	}
 
 	public enum CellMeasurementQuality {
