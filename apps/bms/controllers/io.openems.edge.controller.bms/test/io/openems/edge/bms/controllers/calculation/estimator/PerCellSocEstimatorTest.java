@@ -13,9 +13,9 @@ public class PerCellSocEstimatorTest {
 	public void appliesConfiguredTimeScaleOnlyToCoulombCounting() {
 		var state = new PerCellEstimatorState(100d, 1_000L, REFERENCE);
 
-		var production = PerCellSocEstimator.update(state, REFERENCE, 200d, 20d,
+		var production = PerCellSocEstimator.update(state, REFERENCE, 200d, -20d,
 				2_000L, true, 90d, false, 1d, 10_000L);
-		var demoX60 = PerCellSocEstimator.update(state, REFERENCE, 200d, 20d,
+		var demoX60 = PerCellSocEstimator.update(state, REFERENCE, 200d, -20d,
 				2_000L, true, 90d, false, 60d, 10_000L);
 
 		assertEquals(99.997222d, production.valuePct(), 0.000001d);
@@ -24,9 +24,9 @@ public class PerCellSocEstimatorTest {
 	}
 
 	@Test
-	public void integratesDomainCurrentUsingActualElapsedTimeAndPreciseCapacity() {
-		var bootstrap = PerCellSocEstimator.update(null, REFERENCE, 200d, 20d, 1_000L, true, 80d, 10_000_000L);
-		var result = PerCellSocEstimator.update(bootstrap.state(), REFERENCE, 200d, 20d,
+	public void integratesNegativeTcDischargeUsingActualElapsedTimeAndPreciseCapacity() {
+		var bootstrap = PerCellSocEstimator.update(null, REFERENCE, 200d, -20d, 1_000L, true, 80d, 10_000_000L);
+		var result = PerCellSocEstimator.update(bootstrap.state(), REFERENCE, 200d, -20d,
 				3_601_000L, true, 79d, 10_000_000L);
 
 		assertEquals(Double.valueOf(70d), result.valuePct());
@@ -37,22 +37,33 @@ public class PerCellSocEstimatorTest {
 	@Test
 	public void signedChargeRaisesSocAndAllValidResultsClampToBounds() {
 		var state = new PerCellEstimatorState(95d, 1_000L, REFERENCE);
-		var overcharge = PerCellSocEstimator.update(state, REFERENCE, 100d, -100d,
+		var overcharge = PerCellSocEstimator.update(state, REFERENCE, 100d, 100d,
 				3_601_000L, true, 90d, 10_000_000L);
 		assertEquals(Double.valueOf(100d), overcharge.valuePct());
 
-		var stayAtHundred = PerCellSocEstimator.update(overcharge.state(), REFERENCE, 100d, -100d,
+		var stayAtHundred = PerCellSocEstimator.update(overcharge.state(), REFERENCE, 100d, 100d,
 				7_201_000L, true, 90d, 10_000_000L);
 		assertEquals(Double.valueOf(100d), stayAtHundred.valuePct());
 
 		var empty = new PerCellEstimatorState(5d, 1_000L, REFERENCE);
-		var overdischarge = PerCellSocEstimator.update(empty, REFERENCE, 100d, 100d,
+		var overdischarge = PerCellSocEstimator.update(empty, REFERENCE, 100d, -100d,
 				3_601_000L, true, 10d, 10_000_000L);
 		assertEquals(Double.valueOf(0d), overdischarge.valuePct());
 
-		var stayAtZero = PerCellSocEstimator.update(overdischarge.state(), REFERENCE, 100d, 100d,
+		var stayAtZero = PerCellSocEstimator.update(overdischarge.state(), REFERENCE, 100d, -100d,
 				7_201_000L, true, 10d, 10_000_000L);
 		assertEquals(Double.valueOf(0d), stayAtZero.valuePct());
+	}
+
+	@Test
+	public void equalSignedTcMagnitudesRaiseAndLowerSocByTheSameAmount() {
+		var state = new PerCellEstimatorState(70d, 1_000L, REFERENCE);
+		var charge = PerCellSocEstimator.update(state, REFERENCE, 200d, 20d,
+				3_601_000L, true, null, 10_000_000L);
+		var discharge = PerCellSocEstimator.update(state, REFERENCE, 200d, -20d,
+				3_601_000L, true, null, 10_000_000L);
+		assertEquals(80d, charge.valuePct(), 0d);
+		assertEquals(60d, discharge.valuePct(), 0d);
 	}
 
 	@Test
@@ -90,7 +101,7 @@ public class PerCellSocEstimatorTest {
 	public void resumesWithoutVoltageAfterCurrentReturnsFollowingBootstrap() {
 		var bootstrap = PerCellSocEstimator.update(null, REFERENCE, 200d, null,
 				null, false, 80d, 10_000L);
-		var armed = PerCellSocEstimator.update(bootstrap.state(), REFERENCE, 200d, 20d,
+		var armed = PerCellSocEstimator.update(bootstrap.state(), REFERENCE, 200d, -20d,
 				1_000L, true, null, 10_000L);
 		assertEquals(Double.valueOf(80d), armed.valuePct());
 		assertEquals(SocResult.Method.RETAINED, armed.method());
@@ -99,7 +110,7 @@ public class PerCellSocEstimatorTest {
 				1_000L, false, null, 10_000L);
 		assertNull(unavailable.valuePct());
 
-		var integrated = PerCellSocEstimator.update(unavailable.state(), REFERENCE, 200d, 20d,
+		var integrated = PerCellSocEstimator.update(unavailable.state(), REFERENCE, 200d, -20d,
 				2_000L, true, null, 10_000L);
 		assertEquals(79.997222d, integrated.valuePct(), 0.000001d);
 		assertEquals(SocResult.Method.BASELINE_COULOMB_COUNTING, integrated.method());

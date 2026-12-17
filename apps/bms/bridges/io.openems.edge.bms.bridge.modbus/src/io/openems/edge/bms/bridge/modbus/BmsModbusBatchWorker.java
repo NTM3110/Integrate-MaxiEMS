@@ -8,6 +8,7 @@ import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.IntSupplier;
@@ -57,12 +58,15 @@ final class BmsModbusBatchWorker {
 		private long nextEligibleCycle = 1;
 	}
 
-	private final Object executionGate = new Object();
+	// Let a queued configuration change enter between consecutive Modbus requests.
+	private final ReentrantLock executionGate = new ReentrantLock(true);
 	private final Object wakeSignal = new Object();
 	private final Runnable routingChanged;
 	private volatile WorkerMode mode = WorkerMode.BATTERY;
 	private volatile long trafficEpoch;
+	private volatile long batteryTopologyRevision;
 	private long completedTrafficEpoch;
+	private long completedBatteryTopologyRevision;
 	private final Map<String, Registration> registrations = new TreeMap<>();
 	private final TreeMap<String, AuxiliaryRegistration> auxiliaryRegistrations = new TreeMap<>();
 	private final Map<String, RetryState> retryStates = new TreeMap<>();
@@ -138,7 +142,8 @@ final class BmsModbusBatchWorker {
 			throw new IllegalArgumentException("BMS batch bridge accepts read-only protocols: " + sourceId);
 		}
 		// A registration acknowledgement cannot race an old-role transaction.
-		synchronized (this.executionGate) {
+		this.executionGate.lock();
+		try {
 			synchronized (this) {
 				if (auxiliary) {
 					if (!this.registrations.isEmpty()) {
@@ -157,8 +162,11 @@ final class BmsModbusBatchWorker {
 					this.firstFullBatchSaved = false;
 					this.registrations.put(sourceId, new Registration(protocol, tasks));
 					this.retryStates.remove(sourceId);
+					this.batteryTopologyRevision++;
 				}
 			}
+		} finally {
+			this.executionGate.unlock();
 		}
 		this.wake();
 	}
@@ -174,7 +182,8 @@ final class BmsModbusBatchWorker {
 
 	private void removeProtocol(String sourceId, ModbusProtocol expectedProtocol) {
 		List<Task> retired = List.of();
-		synchronized (this.executionGate) {
+		this.executionGate.lock();
+		try {
 			synchronized (this) {
 				if (expectedProtocol != null) {
 					var current = this.auxiliaryRegistrations.get(sourceId);
@@ -193,11 +202,14 @@ final class BmsModbusBatchWorker {
 					retired = battery.tasks;
 					this.firstFullBatchSaved = false;
 					this.retryStates.remove(sourceId);
+					this.batteryTopologyRevision++;
 					if (this.registrations.isEmpty()) {
 						this.changeRouting();
 					}
 				}
 			}
+		} finally {
+			this.executionGate.unlock();
 		}
 		for (var task : retired) {
 			this.invalidate.accept(task.getElements());
@@ -219,6 +231,10 @@ final class BmsModbusBatchWorker {
 		return this.mode == WorkerMode.BATTERY && this.trafficEpoch == epoch;
 	}
 
+	private boolean isCurrentBatteryBatch(long epoch, long topologyRevision) {
+		return this.isBatteryEpoch(epoch) && this.batteryTopologyRevision == topologyRevision;
+	}
+
 	synchronized void retry(String sourceId) {
 		this.retryStates.remove(sourceId);
 		if (this.auxiliaryRegistrations.containsKey(sourceId)) {
@@ -230,10 +246,6 @@ final class BmsModbusBatchWorker {
 		return new LinkedHashMap<>(this.registrations);
 	}
 
-	private synchronized RetryState retryState(String sourceId) {
-		return this.retryStates.computeIfAbsent(sourceId, ignore -> new RetryState());
-	}
-
 	CompletedBatch executeBatch() {
 		if (this.mode == WorkerMode.IO) {
 			this.executeAuxiliarySlice();
@@ -242,9 +254,11 @@ final class BmsModbusBatchWorker {
 		var startedAt = this.clock.getAsLong();
 		Map<String, Registration> snapshot;
 		long epoch;
+		long topologyRevision;
 		synchronized (this) {
 			snapshot = this.snapshot();
 			epoch = this.trafficEpoch;
+			topologyRevision = this.batteryTopologyRevision;
 		}
 		if (snapshot.isEmpty()) {
 			return null;
@@ -260,7 +274,13 @@ final class BmsModbusBatchWorker {
 				return null;
 			}
 			var sourceId = entry.getKey();
-			var retry = this.retryState(sourceId);
+			RetryState retry;
+			synchronized (this) {
+				if (!this.isCurrentBatteryBatch(epoch, topologyRevision)) {
+					return null;
+				}
+				retry = this.retryStates.computeIfAbsent(sourceId, ignore -> new RetryState());
+			}
 			if (this.canSkip() && cycle < retry.nextEligibleCycle) {
 				outcomes.put(sourceId, Outcome.SKIPPED);
 				LOG.info("BMS batch cell result: bridge={} generation={} batchId={} source={} outcome=SKIPPED durationMs=0 durationUs=0 error=backoff",
@@ -274,16 +294,17 @@ final class BmsModbusBatchWorker {
 				int minimumSlotMs = this.responseTimeoutMs;
 				int extraRestMs = this.moduleRestMs;
 				ExecuteState result;
+				this.executionGate.lock();
 				var taskStartedAt = System.nanoTime();
 				try {
-					synchronized (this.executionGate) {
-						if (!this.isBatteryEpoch(epoch) || this.cancellationRequested) {
-							return null;
-						}
-						result = this.execute.apply(task);
+					if (!this.isCurrentBatteryBatch(epoch, topologyRevision) || this.cancellationRequested) {
+						return null;
 					}
+					result = this.execute.apply(task);
 				} catch (Exception e) {
 					result = new ExecuteState.Error(e);
+				} finally {
+					this.executionGate.unlock();
 				}
 				var durationUs = TimeUnit.NANOSECONDS.toMicros(System.nanoTime() - taskStartedAt);
 				if (this.shouldLogCellResult(result)) {
@@ -333,19 +354,23 @@ final class BmsModbusBatchWorker {
 		var completedAt = this.clock.getAsLong();
 		var failedIds = outcomes.entrySet().stream()
 				.filter(entry -> entry.getValue() == Outcome.FAILED).map(Map.Entry::getKey).toList();
-		LOG.info("BMS batch read completed: bridge={} generation={} batchId={} durationMs={} success={} failed={} skipped={} failedIds={}",
-				this.bridgeId, this.generation, cycle, completedAt - startedAt,
-				outcomes.values().stream().filter(outcome -> outcome == Outcome.SUCCESS).count(),
-				failedIds.size(), outcomes.values().stream().filter(outcome -> outcome == Outcome.SKIPPED).count(),
-				failedIds);
 		var batch = new CompletedBatch(this.generation, cycle, startedAt, completedAt, outcomes);
-		synchronized (this.executionGate) {
-			if (!this.isBatteryEpoch(epoch) || this.cancellationRequested) {
+		this.executionGate.lock();
+		try {
+			if (!this.isCurrentBatteryBatch(epoch, topologyRevision) || this.cancellationRequested) {
 				return null;
 			}
+			LOG.info("BMS batch read completed: bridge={} generation={} batchId={} durationMs={} success={} failed={} skipped={} failedIds={}",
+					this.bridgeId, this.generation, cycle, completedAt - startedAt,
+					outcomes.values().stream().filter(outcome -> outcome == Outcome.SUCCESS).count(),
+					failedIds.size(), outcomes.values().stream().filter(outcome -> outcome == Outcome.SKIPPED).count(),
+					failedIds);
 			this.saveFullBatch(snapshot, batch);
 			this.completedTrafficEpoch = epoch;
+			this.completedBatteryTopologyRevision = topologyRevision;
 			return batch;
+		} finally {
+			this.executionGate.unlock();
 		}
 	}
 
@@ -370,7 +395,8 @@ final class BmsModbusBatchWorker {
 			this.lastAuxiliaryAt = now;
 			this.nextAuxiliaryAt = now + AUXILIARY_INTERVAL_MS;
 		}
-		synchronized (this.executionGate) {
+		this.executionGate.lock();
+		try {
 			boolean failed = false;
 			boolean executed = false;
 			for (int n = 0; n < Math.min(AUXILIARY_TASKS_PER_SLICE, registration.tasks.size()); n++) {
@@ -410,6 +436,8 @@ final class BmsModbusBatchWorker {
 				LOG.warn("Unable to update auxiliary Modbus component state: bridge={} source={}",
 						this.bridgeId, sourceId, e);
 			}
+		} finally {
+			this.executionGate.unlock();
 		}
 	}
 
@@ -523,12 +551,15 @@ final class BmsModbusBatchWorker {
 					continue;
 				}
 				var epoch = this.completedTrafficEpoch;
-				synchronized (this.executionGate) {
-					if (!this.isBatteryEpoch(epoch)) continue;
+				this.executionGate.lock();
+				try {
+					if (!this.isCurrentBatteryBatch(epoch, this.completedBatteryTopologyRevision)) continue;
 					this.completed.accept(batch);
+				} finally {
+					this.executionGate.unlock();
 				}
 				// No request from the next batch may overwrite a channel until the
-				// calculator has consumed this batch, even if Core.Cycle is delayed.
+				// calculator has consumed this batch, even if its topology has changed.
 				while (this.running && this.isBatteryEpoch(epoch) && !this.acknowledged.test(batch)) {
 					this.waitingForAck = !this.acknowledged.test(batch);
 					if (!this.pause(100)) return;

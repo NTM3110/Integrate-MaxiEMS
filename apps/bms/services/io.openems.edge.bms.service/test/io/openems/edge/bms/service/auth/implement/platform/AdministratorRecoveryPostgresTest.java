@@ -3,8 +3,10 @@ package io.openems.edge.bms.service.auth.implement.platform;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -20,6 +22,7 @@ import org.junit.Assume;
 import org.junit.Test;
 import org.postgresql.ds.PGSimpleDataSource;
 
+import io.openems.edge.bms.service.auth.model.AuthenticatedPrincipal;
 import io.openems.edge.bms.service.auth.model.PlatformRole;
 import io.openems.edge.bms.service.persistence.implement.BmsDatabase;
 import jakarta.servlet.ServletRequest;
@@ -29,13 +32,33 @@ import jakarta.servlet.http.HttpServletResponse;
 public class AdministratorRecoveryPostgresTest {
 
 	@Test
+	@org.junit.jupiter.api.Test
+	public void rejectsBlankPasswordsBeforeAccessingAccountStorage() throws Exception {
+		var database = mock(BmsDatabase.class);
+		when(database.isAvailable()).thenReturn(true);
+		when(database.usesR3Schema()).thenReturn(true);
+		var auth = authentication(database);
+		var admin = new AuthenticatedPrincipal(UUID.randomUUID(), "fixture-admin", "Fixture Administrator",
+				Set.of(PlatformRole.PLATFORM_ADMIN));
+
+		for (var blank : new String[] { "", " \t\u00a0" }) {
+			assertThrows(IllegalArgumentException.class, () -> auth.createAccount(admin, "viewer", "Viewer",
+					blank.toCharArray(), Set.of(PlatformRole.BMS_VIEWER)));
+			assertFalse(auth.changePassword(admin, "old".toCharArray(), blank.toCharArray()));
+			assertThrows(IllegalArgumentException.class,
+					() -> auth.recoverAdministrator("console-admin", admin.username(), blank.toCharArray()));
+		}
+		verify(database, never()).getConnection();
+	}
+
+	@Test
 	public void localConsoleAdministratorRequiresTargetToRotateTemporaryPassword() throws Exception {
 		var source = disposableR3Database();
 		var auth = authentication(source);
 		var console = new AdministratorRecoveryServlet(auth);
 		var original = UUID.randomUUID().toString();
-		var recovered = UUID.randomUUID().toString();
-		var operator = UUID.randomUUID().toString();
+		var recovered = "r" + UUID.randomUUID().toString().substring(0, 7);
+		var operator = "v" + UUID.randomUUID().toString().substring(0, 7);
 		var config = mock(Config.class);
 		when(config.bootstrapAdminPassword()).thenReturn(original);
 		when(config.bootstrapAdminUsername()).thenReturn("r3-test-admin");
@@ -82,7 +105,7 @@ public class AdministratorRecoveryPostgresTest {
 			assertFalse(audit.next());
 		}
 
-		var rotated = UUID.randomUUID().toString();
+		var rotated = "n" + UUID.randomUUID().toString().substring(0, 7);
 		assertFalse(auth.changePassword(newLogin.principal(), original.toCharArray(), rotated.toCharArray()));
 		assertFalse(auth.changePassword(newLogin.principal(), recovered.toCharArray(), recovered.toCharArray()));
 		assertTrue(auth.authenticatePasswordChangeToken(newLogin.token()).orElseThrow().passwordChangeRequired());
@@ -137,10 +160,7 @@ public class AdministratorRecoveryPostgresTest {
 	}
 
 	private static PlatformAuthenticationServiceImpl authentication(PGSimpleDataSource source) throws Exception {
-		var auth = new PlatformAuthenticationServiceImpl();
-		var reference = PlatformAuthenticationServiceImpl.class.getDeclaredField("database");
-		reference.setAccessible(true);
-		reference.set(auth, new BmsDatabase() {
+		return authentication(new BmsDatabase() {
 			@Override
 			public Connection getConnection() throws SQLException {
 				return source.getConnection();
@@ -156,6 +176,13 @@ public class AdministratorRecoveryPostgresTest {
 				return true;
 			}
 		});
+	}
+
+	private static PlatformAuthenticationServiceImpl authentication(BmsDatabase database) throws Exception {
+		var auth = new PlatformAuthenticationServiceImpl();
+		var reference = PlatformAuthenticationServiceImpl.class.getDeclaredField("database");
+		reference.setAccessible(true);
+		reference.set(auth, database);
 		return auth;
 	}
 }

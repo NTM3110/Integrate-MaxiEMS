@@ -42,9 +42,9 @@ public class BmsModbusProcessImageTest {
 			var voltage = image.getInputRegisterRange(firstOffset, 2);
 			assertEquals(25_325, (voltage[0].getValue() << 16) | voltage[1].getValue());
 			var current = image.getInputRegisterRange(firstOffset + 4, 2);
-			assertEquals(-157, (current[0].getValue() << 16) | current[1].getValue());
-			assertEquals(1, image.getInputRegister(firstOffset + 34).getValue());
-			assertEquals(0x0fff, image.getInputRegister(firstOffset + 35).getValue());
+			assertEquals(4, (current[0].getValue() << 16) | current[1].getValue());
+			assertEquals(0x2001, image.getInputRegister(firstOffset + 34).getValue());
+			assertEquals(0x3fff, image.getInputRegister(firstOffset + 35).getValue());
 		}
 	}
 
@@ -105,10 +105,15 @@ public class BmsModbusProcessImageTest {
 			reads.incrementAndGet();
 			return Map.of(1, monitoringData(frame));
 		});
-		var registers = image.getInputRegisterRange(1000, 36);
+		var registers = image.getInputRegisterRange(1000, 41);
 		assertEquals(25_325, (registers[0].getValue() << 16) | registers[1].getValue());
-		assertEquals(1, registers[34].getValue());
-		assertEquals(0x0fff, registers[35].getValue());
+		assertEquals(0x2001, registers[34].getValue());
+		assertEquals(0x3fff, registers[35].getValue());
+		assertEquals(0, registers[36].getValue());
+		assertEquals(0, registers[37].getValue());
+		assertEquals(110, registers[38].getValue());
+		assertEquals(0x8000, registers[39].getValue());
+		assertEquals(0, registers[40].getValue());
 		assertEquals(1, reads.get());
 	}
 
@@ -130,7 +135,7 @@ public class BmsModbusProcessImageTest {
 
 	@Test
 	public void shouldRejectAmbiguousOrCrossStringMonitoringProviders() {
-		var controller = new ControllerBmsModbusTcpImpl();
+		var controller = new ModbusServerImpl();
 		var first = monitoringProvider("str1", monitoringFrame());
 		var second = monitoringProvider("str1", monitoringFrame());
 		controller.addMonitoringProvider(first);
@@ -154,9 +159,9 @@ public class BmsModbusProcessImageTest {
 	private static BmsCalculationSnapshot snapshot() {
 		var cells = new LinkedHashMap<Integer, BmsCalculationSnapshot.Cell>();
 		cells.put(1, new BmsCalculationSnapshot.Cell(1, 2.801, 25.3, 1450, 55.0, 91.0, null, null));
-		return new BmsCalculationSnapshot(UUID.randomUUID(), 1, 1, 110, 22.1, -3.0, 1L,
-				BmsCalculationSnapshot.CurrentQuality.FRESH, null, 73.1, 92.5, 11.234, 2.801, 25.3, 1450.0,
-				2.801, 1, 2.7, 2, 25.3, 1, 20.0, 2, 1450, 1, 1200, 2, cells, null);
+		return new BmsCalculationSnapshot(UUID.randomUUID(), 1, 1, 110, 22.1, -0.1, 1L,
+				BmsCalculationSnapshot.CurrentQuality.FRESH, null, 73.1, 92.5, 11.234, null, 2.801, 25.3, 1450.0,
+				2.801, 1, 2.7, 2, 25.3, 1, 20.0, 2, 1450, 1, 1200, 2, cells, null, null, null, null, 0.4);
 	}
 
 	private static BmsMonitoringSnapshot monitoringFrame() {
@@ -166,7 +171,7 @@ public class BmsModbusProcessImageTest {
 	private static BmsMonitoringSnapshot monitoringFrame(BmsCalculationSnapshot calculation) {
 		var generation = UUID.fromString("10203040-5060-7080-90a0-b0c0d0e0f000");
 		var at = java.time.Instant.ofEpochMilli(1_789_000_000_123L);
-		var values = new BmsMonitoringSnapshot.StringMeasurements(253.25, 126.6, -15.7, -3989.0, 0.15,
+		var values = new BmsMonitoringSnapshot.StringMeasurements(253.25, 126.6, 0.1, -3989.0, 0.15,
 				2.291, 2.309, 2.302, 1901, 1800.4, 25.1, 26.0, 25.4, 99.95, 10.25, 87.56, 80.01);
 		var alarmEvaluations = new EnumMap<Alarm, AlarmEvaluation>(Alarm.class);
 		for (var alarm : Alarm.values()) alarmEvaluations.put(alarm, AlarmEvaluation.AVAILABLE);

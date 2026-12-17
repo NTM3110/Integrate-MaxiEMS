@@ -72,7 +72,7 @@ public sealed class OpenEmsBootstrapConfigurationTests
 
     [TestMethod]
     [DataRow("x")]
-    [DataRow("fixture-deploy-27")]
+    [DataRow("admin123")]
     public void ShortNonEmptyAdministratorPasswordIsAccepted(string password)
     {
         var configuration = OpenEmsBootstrapConfiguration.Create(password, new IncrementingEntropy());
@@ -123,7 +123,7 @@ public sealed class OpenEmsBootstrapConfigurationTests
 
     [TestMethod]
     [DataRow(AdministratorPassword)]
-    [DataRow("fixture-deploy-27")]
+    [DataRow("admin123")]
     public async Task ExplicitResetUpdatesAdministratorOnExistingTargetWithoutFreshInstall(string password)
     {
         var store = new RecordingStore(exists: true);

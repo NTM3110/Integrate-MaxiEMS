@@ -12,6 +12,14 @@ public sealed class CliTests
     private static string[] Valid => ["deploy", "--host", "192.168.1.10", "--user", "operator", "--payload", "payload.zip", "--identity", "id_ed25519"];
 
     [TestMethod]
+    public void BootLogoInstallationIsExplicit()
+    {
+        Assert.IsFalse(CliOptions.Parse(Valid).InstallBootLogos);
+        Assert.IsTrue(CliOptions.Parse([.. Valid, "--install-boot-logos", "--kiosk", "preserve"]).InstallBootLogos);
+        Assert.Throws<ArgumentException>(() => CliOptions.Parse([.. Valid, "--install-boot-logos", "--install-boot-logos"]));
+    }
+
+    [TestMethod]
     public void AutoKioskModeIsExplicitAndKeepsRawInstallFlagsIndependent()
     {
         Assert.AreEqual(DeploymentKioskMode.Managed, CliOptions.Parse(Valid).KioskMode);
@@ -55,13 +63,17 @@ public sealed class CliTests
     }
 
     [TestMethod]
-    public void ProfileMigrationIsExplicitAndOnlyDemoToReal()
+    public void ProfileMigrationRequiresMatchingTargetProfile()
     {
         Assert.AreEqual(DeploymentProfileMigration.None, CliOptions.Parse(Valid).ProfileMigration);
         Assert.AreEqual(DeploymentProfileMigration.DemoToReal,
             CliOptions.Parse([.. Valid, "--migrate-profile", "demo-to-real"]).ProfileMigration);
+        Assert.AreEqual(DeploymentProfileMigration.RealToDemo,
+            CliOptions.Parse([.. Valid, "--deploy-option", "demo", "--migrate-profile", "real-to-demo"]).ProfileMigration);
         Assert.ThrowsExactly<ArgumentException>(() =>
             CliOptions.Parse([.. Valid, "--migrate-profile", "real-to-demo"]));
+        Assert.ThrowsExactly<ArgumentException>(() =>
+            CliOptions.Parse([.. Valid, "--deploy-option", "demo", "--migrate-profile", "real-to-real"]));
         Assert.ThrowsExactly<ArgumentException>(() =>
             CliOptions.Parse([.. Valid, "--deploy-option", "demo", "--migrate-profile", "demo-to-real"]));
     }

@@ -1,5 +1,7 @@
 package io.openems.edge.bms.endpoints.modbus;
 
+import java.util.ArrayList;
+
 import org.osgi.service.component.annotations.Component;
 import org.osgi.service.component.annotations.Reference;
 
@@ -22,6 +24,7 @@ public class BmsModbusServerJsonApi implements JsonApi {
 
 	public static final String GET = "bms.tools.modbusServer.get";
 	public static final String UPDATE = "bms.tools.modbusServer.update";
+	public static final String UPDATE_ALARM_MAPPING = "bms.tools.modbusServer.updateAlarmMapping";
 
 	@Reference
 	private PlatformAuthenticationService authentication;
@@ -39,10 +42,27 @@ public class BmsModbusServerJsonApi implements JsonApi {
 			this.authorize(params, true); // authentication intentionally precedes command parsing
 			var transport = Transport.valueOf(requiredString(params, "transport"));
 			var state = this.service.update(requiredBoolean(params, "enabled"), transport, requiredInt(params, "unitId"),
-					transport == Transport.TCP ? requiredString(params, "bindAddress")
-							: optionalString(params, "bindAddress", "0.0.0.0"),
+					transport == Transport.TCP && params.has("bindAddress") ? requiredString(params, "bindAddress")
+							: optionalString(params, "bindAddress", null),
 					transport == Transport.TCP ? requiredInt(params, "tcpPort") : optionalInt(params, "tcpPort", 1502),
 					optionalString(params, "serialPortId"));
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), json(state));
+		});
+		builder.handleRequest(UPDATE_ALARM_MAPPING, call -> {
+			var params = call.getRequest().getParams();
+			this.authorize(params, true);
+			var types = params.get("dataAlarmTypes");
+			if (types == null || !types.isJsonArray()) {
+				throw new IllegalArgumentException("Data alarm selection is required");
+			}
+			var selected = new ArrayList<String>();
+			for (var type : types.getAsJsonArray()) {
+				if (!type.isJsonPrimitive() || !type.getAsJsonPrimitive().isString()) {
+					throw new IllegalArgumentException("Invalid data alarm type");
+				}
+				selected.add(type.getAsString());
+			}
+			var state = this.service.updateAlarmMapping(selected);
 			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), json(state));
 		});
 	}
@@ -86,6 +106,9 @@ public class BmsModbusServerJsonApi implements JsonApi {
 			ports.add(json);
 		}
 		result.add("ports", ports);
+		var dataAlarmTypes = new JsonArray();
+		value.dataAlarmTypes().forEach(dataAlarmTypes::add);
+		result.add("dataAlarmTypes", dataAlarmTypes);
 		result.add("registerMap", registerMapJson());
 		return result;
 	}
@@ -98,8 +121,6 @@ public class BmsModbusServerJsonApi implements JsonApi {
 		map.addProperty("maxStringId", BmsMonitoringModbusMap.MAX_STRING_INDEX);
 		map.addProperty("registersPerString", BmsMonitoringModbusMap.LAST_RELATIVE_ADDRESS);
 		map.addProperty("unavailableS32", "0x80000000");
-		map.addProperty("stringSiStateRelativeAddress", BmsMonitoringModbusMap.STRING_SI_STATE_ADDRESS);
-		map.addProperty("stringSiValidityRelativeAddress", BmsMonitoringModbusMap.STRING_SI_VALIDITY_ADDRESS);
 		map.addProperty("configuredCellCountRelativeAddress", BmsMonitoringModbusMap.CONFIGURED_CELL_COUNT_ADDRESS);
 		map.addProperty("firstCellRelativeAddress", BmsMonitoringModbusMap.FIRST_CELL_ADDRESS);
 		map.addProperty("registersPerCell", BmsMonitoringModbusMap.REGISTERS_PER_CELL);
@@ -124,8 +145,19 @@ public class BmsModbusServerJsonApi implements JsonApi {
 			var item = new JsonObject();
 			item.addProperty("bit", bit.bit());
 			item.addProperty("label", bit.label());
+			if ((bit.mask() & BmsMonitoringModbusMap.ALL_DATA_ALARM_MASK) != 0) {
+				item.addProperty("alarmType", bit.alarm().name());
+			}
 			alarmBits.add(item);
 		}
+		var collectorFault = new JsonObject();
+		collectorFault.addProperty("bit", BmsMonitoringModbusMap.COLLECTOR_FAULT_ALARM_BIT);
+		collectorFault.addProperty("label", "Collector Communication Loss");
+		alarmBits.add(collectorFault);
+		var selected = new JsonObject();
+		selected.addProperty("bit", BmsMonitoringModbusMap.SELECTED_DATA_ALARM_BIT);
+		selected.addProperty("label", "Selected Data Alarms");
+		alarmBits.add(selected);
 		map.add("alarmBits", alarmBits);
 		return map;
 	}

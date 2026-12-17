@@ -16,11 +16,13 @@ import org.junit.Test;
 
 import io.openems.edge.bms.service.calculation.contracts.BmsStringCalculator;
 import io.openems.edge.bms.service.monitoring.contracts.BmsMonitoringSnapshotProvider;
+import io.openems.edge.bms.service.monitoring.model.BmsCurrentDirectionMapping;
 import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot;
 import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot.CellMeasurementQuality;
 import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot.CellMeasurements;
 import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot.StringMeasurements;
 import io.openems.edge.bms.service.calculation.model.BmsCalculationSnapshot;
+import io.openems.edge.bms.service.calculation.model.BmsCalculationSnapshot.CurrentQuality;
 import io.openems.edge.bms.service.calculation.model.BmsCalculationSnapshot.EstimatorProvenance;
 import io.openems.edge.bms.service.calculation.model.BmsCalculationSnapshot.EstimatorQuality;
 import io.openems.edge.bms.drivers.huasu.ta.BmsHuasuTa;
@@ -267,7 +269,73 @@ public class BmsStringDataReaderTest {
 		assertFalse(reader.read(definition(1)).active()); // Ambiguous owner fails closed.
 	}
 
+	@Test
+	@org.junit.jupiter.api.Test
+	public void freshTcReadingsKeepTelemetryActiveWithoutCellVoltage() throws Exception {
+		var snapshot = new BmsCalculationSnapshot[] { tcOnlySnapshot(System.currentTimeMillis(),
+				CurrentQuality.FRESH, 0d, null) };
+		var reader = new BmsStringDataReader();
+		setField(reader, "componentManager", proxy(ComponentManager.class, (method, arguments) -> null));
+		setField(reader, "readinessDiagnostics", new BmsStringReadinessDiagnostics());
+		reader.addMonitoringProvider(provider(() -> snapshot[0]));
+
+		var currentOnly = reader.read(definition(1));
+		assertTrue(currentOnly.active());
+		assertEquals(Double.valueOf(0d), currentOnly.stringData().stringCurrent());
+		assertNull(currentOnly.cellsData().get(0).voltage());
+		assertNull(currentOnly.stringData().stringVoltage());
+
+		snapshot[0] = tcOnlySnapshot(System.currentTimeMillis(), CurrentQuality.MISSING, null, 25d);
+		var ambientOnly = reader.read(definition(1));
+		assertTrue(ambientOnly.active());
+		assertEquals(Double.valueOf(25d), ambientOnly.stringData().ambientTemperature());
+
+		snapshot[0] = tcOnlySnapshot(System.currentTimeMillis(), CurrentQuality.RETAINED, 1d, null);
+		assertFalse(reader.read(definition(1)).active());
+
+		snapshot[0] = tcOnlySnapshot(System.currentTimeMillis() - 60_001, CurrentQuality.FRESH, 1d, 25d);
+		var stale = reader.read(definition(1));
+		assertFalse(stale.active());
+		assertNull(stale.stringData().stringCurrent());
+		assertNull(stale.stringData().ambientTemperature());
+	}
+
+	@Test
+	public void displaysOffsetCorrectedTcAmperesWithoutDirectionFlipOnlyForUsableReads() throws Exception {
+		var source = new BmsCalculationSnapshot[] {
+				tcOnlySnapshot(System.currentTimeMillis(), CurrentQuality.FRESH, -0.1, null) };
+		var reader = new BmsStringDataReader();
+		setField(reader, "componentManager", proxy(ComponentManager.class, (method, arguments) -> null));
+		setField(reader, "readinessDiagnostics", new BmsStringReadinessDiagnostics());
+		reader.addMonitoringProvider(provider(() -> source[0], BmsCurrentDirectionMapping.HUASU_TC));
+
+		var fresh = reader.read(definition(1)).stringData();
+		assertEquals(Double.valueOf(0.1), fresh.stringCurrent());
+		assertEquals(Double.valueOf(-0.1), fresh.tcCurrentA());
+
+		source[0] = tcOnlySnapshot(System.currentTimeMillis(), CurrentQuality.RETAINED, -0.1, null);
+		assertEquals(Double.valueOf(-0.1), reader.read(definition(1)).stringData().tcCurrentA());
+		source[0] = tcOnlySnapshot(System.currentTimeMillis(), CurrentQuality.COMMUNICATION_FAILED, -0.1, null);
+		assertNull(reader.read(definition(1)).stringData().tcCurrentA());
+		source[0] = tcOnlySnapshot(System.currentTimeMillis() - 60_001, CurrentQuality.FRESH, -0.1, null);
+		assertNull(reader.read(definition(1)).stringData().tcCurrentA());
+	}
+
+	private static BmsCalculationSnapshot tcOnlySnapshot(long capturedAt, CurrentQuality quality, Double current,
+			Double ambient) {
+		return new BmsCalculationSnapshot(UUID.randomUUID(), 1, capturedAt, 1,
+				ambient, current, current == null ? null : capturedAt, quality, null,
+				null, null, null, null, null, null, null,
+				null, null, null, null, null, null, null, null, null, null, null, null,
+				Map.of(), null);
+	}
+
 	private static BmsMonitoringSnapshotProvider provider(java.util.function.Supplier<BmsCalculationSnapshot> source) {
+		return provider(source, BmsCurrentDirectionMapping.POSITIVE);
+	}
+
+	private static BmsMonitoringSnapshotProvider provider(java.util.function.Supplier<BmsCalculationSnapshot> source,
+			BmsCurrentDirectionMapping direction) {
 		return proxy(BmsMonitoringSnapshotProvider.class, (method, arguments) -> switch (method) {
 		case "stringKey" -> "str1";
 		case "latestFrame" -> {
@@ -282,8 +350,9 @@ public class BmsStringDataReaderTest {
 								cell.measuredAt() == null ? snapshot.capturedAt() : cell.measuredAt(), 0L,
 								CellMeasurementQuality.FRESH);
 					}));
+			var current = snapshot.stringCurrent() == null ? null : direction.toDomainCurrent(snapshot.stringCurrent());
 			var string = new StringMeasurements(snapshot.stringVoltage(), snapshot.midpointVoltage(),
-					snapshot.stringCurrent(), null, null, snapshot.minVoltage(), snapshot.maxVoltage(),
+					current, null, null, snapshot.minVoltage(), snapshot.maxVoltage(),
 					snapshot.averageVoltage(), snapshot.maxResistance(), snapshot.averageResistance(),
 					snapshot.ambientTemperature(), snapshot.maxTemperature(), snapshot.averageTemperature(),
 					snapshot.stringSoc(), null, snapshot.stringSoh(), snapshot.cells().values().stream()

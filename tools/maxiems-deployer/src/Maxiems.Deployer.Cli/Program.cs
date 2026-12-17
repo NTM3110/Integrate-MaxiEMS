@@ -53,7 +53,8 @@ internal static class Program
             CliInputFiles.Validate(options);
             // Payload bootstrap assets define the privileged protocol used by this CLI.
             // Reject an old CLI-only/full-release mismatch before host probing or trust changes.
-            BootstrapPayloadAssets.ValidateCompatibility(options.Payload);
+            BootstrapPayloadAssets.ValidateCompatibility(options.Payload, profileMigration: options.ProfileMigration,
+                installBootLogos: options.InstallBootLogos);
             _ = PayloadComponentManifestResolver.Resolve(options.Payload, options.Manifest);
             if (Console.IsInputRedirected)
             {
@@ -117,6 +118,7 @@ internal static class Program
                 KioskMode = options.KioskMode,
                 InstallSway = options.InstallSway,
                 InstallChromium = options.InstallChromium,
+                InstallBootLogos = options.InstallBootLogos,
                 LocalBootstrap = options.LocalBootstrap,
                 KeepFailedReleaseForInspection = options.KeepFailedReleaseForInspection
             };

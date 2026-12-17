@@ -1,27 +1,27 @@
 package io.openems.edge.bms.controllers.calculation.estimator;
 
-/** Pure actual-time coulomb-counting transition for one cell. */
+/** Pure actual-time coulomb counting with HUASU TC signs (positive charge, negative discharge). */
 public final class PerCellSocEstimator {
 
 	private PerCellSocEstimator() {
 	}
 
 	public static SocResult update(PerCellEstimatorState previous, String referenceIdentity,
-			Double measuredCellCapacityAh, Double domainCurrentA, Long currentMeasuredAt, boolean currentFresh,
+			Double measuredCellCapacityAh, Double tcCurrentA, Long currentMeasuredAt, boolean currentFresh,
 			Double voltageFallbackPct, long maximumGapMillis) {
-		return update(previous, referenceIdentity, measuredCellCapacityAh, domainCurrentA, currentMeasuredAt,
+		return update(previous, referenceIdentity, measuredCellCapacityAh, tcCurrentA, currentMeasuredAt,
 				currentFresh, voltageFallbackPct, false, maximumGapMillis);
 	}
 
 	public static SocResult update(PerCellEstimatorState previous, String referenceIdentity,
-			Double measuredCellCapacityAh, Double domainCurrentA, Long currentMeasuredAt, boolean currentFresh,
+			Double measuredCellCapacityAh, Double tcCurrentA, Long currentMeasuredAt, boolean currentFresh,
 			Double voltageFallbackPct, boolean stableFloat, long maximumGapMillis) {
-		return update(previous, referenceIdentity, measuredCellCapacityAh, domainCurrentA, currentMeasuredAt,
+		return update(previous, referenceIdentity, measuredCellCapacityAh, tcCurrentA, currentMeasuredAt,
 				currentFresh, voltageFallbackPct, stableFloat, 1d, maximumGapMillis);
 	}
 
 	public static SocResult update(PerCellEstimatorState previous, String referenceIdentity,
-			Double measuredCellCapacityAh, Double domainCurrentA, Long currentMeasuredAt, boolean currentFresh,
+			Double measuredCellCapacityAh, Double tcCurrentA, Long currentMeasuredAt, boolean currentFresh,
 			Double voltageFallbackPct, boolean stableFloat, double timeScale, long maximumGapMillis) {
 		var fallback = finitePercent(voltageFallbackPct);
 		var capacityValid = measuredCellCapacityAh != null && Double.isFinite(measuredCellCapacityAh)
@@ -33,7 +33,7 @@ public final class PerCellSocEstimator {
 		if (!capacityValid || !hasReferenceIdentity) {
 			return unavailable("Initial Baseline reference or cell capacity is invalid");
 		}
-		var currentUsable = currentFresh && domainCurrentA != null && Double.isFinite(domainCurrentA)
+		var currentUsable = currentFresh && tcCurrentA != null && Double.isFinite(tcCurrentA)
 				&& currentMeasuredAt != null;
 		if (stableFloat && currentUsable
 				&& (previous == null || previous.currentMeasuredAt() == null
@@ -71,10 +71,10 @@ public final class PerCellSocEstimator {
 					: fallback(fallback, currentMeasuredAt, referenceIdentity, "Invalid current interval; voltage fallback applied");
 		}
 		double elapsedSeconds = elapsedMillis / 1_000d * timeScale;
-		double dischargedDeltaPct = domainCurrentA * elapsedSeconds / measuredCellCapacityAh / 3_600d * 100d;
-		double soc = clamp(previous.socPct() - dischargedDeltaPct);
+		double deltaSocPct = tcCurrentA * elapsedSeconds / measuredCellCapacityAh / 3_600d * 100d;
+		double soc = clamp(previous.socPct() + deltaSocPct);
 		return new SocResult(soc, SocResult.Method.BASELINE_COULOMB_COUNTING, SocResult.Quality.VALID,
-				"Integrated domain current using measured cell capacity",
+				"Integrated signed TC current using measured cell capacity",
 				new PerCellEstimatorState(soc, currentMeasuredAt, referenceIdentity));
 	}
 

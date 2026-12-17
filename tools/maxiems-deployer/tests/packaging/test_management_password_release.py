@@ -76,21 +76,20 @@ output.with_name('payload.zip.manifest.json').write_text('{}')
                                   cwd=self.output, text=True, capture_output=True, check=False)
         self.assertEqual(0, verified.returncode, verified.stderr)
 
-    def test_no_operator_password_file_keeps_release_free_of_credentials(self):
-        result = self.build()
-        self.assertEqual(0, result.returncode, result.stderr)
-        self.assertFalse((self.output / 'openems-management-password.txt').exists())
+    def test_default_password_is_admin123_private_and_outside_immutable_assets(self):
+        self.assert_private_editable_input(b'admin123\n', self.build())
 
-    def test_explicit_operator_file_is_private_without_logging_secret(self):
+    def test_explicit_operator_file_overrides_default_without_logging_secret(self):
         source = self.root / 'operator-secret'
         source.write_bytes(b'operator-private-override\n')
         source.chmod(0o600)
         self.assert_private_editable_input(source.read_bytes(), self.build(source))
 
-    def test_missing_explicit_operator_file_is_rejected(self):
+    def test_missing_explicit_file_is_rejected_without_falling_back_to_default(self):
         result = self.build(self.root / 'missing-secret')
         self.assertNotEqual(0, result.returncode)
         self.assertFalse((self.output / 'openems-management-password.txt').exists())
+        self.assertNotIn('admin123', result.stdout + result.stderr)
 
 
 if __name__ == '__main__':

@@ -152,6 +152,113 @@ public sealed class OpenEmsJsonRpcContractTests
     }
 
     [TestMethod]
+    public async Task Rrd4jDeletedAfterCheckpointStaysDeletedDuringRollback()
+    {
+        const string empty = """{"components":{}}""";
+        var handler = new ScriptedHandler(
+            Request(result: Rrd4jEdgeConfig(enabled: true)),
+            Request(result: empty),
+            Request(result: empty));
+        var reconciler = CreateReconciler(handler);
+
+        var checkpoint = await reconciler.CaptureAsync(Rrd4jManifest(), CancellationToken.None);
+        await reconciler.RestoreAsync(checkpoint, CancellationToken.None);
+        await reconciler.VerifyAsync(checkpoint, CancellationToken.None);
+
+        Assert.AreEqual(1, checkpoint.Entries.Length);
+        Assert.AreEqual(3, handler.Methods.Count);
+        Assert.IsTrue(handler.Methods.All(method => method == "getEdgeConfig"));
+    }
+
+    [TestMethod]
+    public async Task Rrd4jRollbackRestoresOnlyEnabledAndWaitsForReadback()
+    {
+        var handler = new ScriptedHandler(
+            Request(result: Rrd4jEdgeConfig(enabled: true)),
+            Request(result: Rrd4jEdgeConfig(enabled: false, alias: "operator alias")),
+            Request(result: "{}"),
+            Request(result: Rrd4jEdgeConfig(enabled: false, alias: "operator alias")),
+            Request(result: Rrd4jEdgeConfig(enabled: true, alias: "operator alias")));
+        var reconciler = new OpenEmsComponentReconciler(
+            new OpenEmsJsonRpcClient(Client(handler), new("https://localhost/jsonrpc"), TimeSpan.FromSeconds(5)),
+            readBackAttempts: 2,
+            readBackDelay: TimeSpan.Zero);
+
+        var checkpoint = await reconciler.CaptureAsync(Rrd4jManifest(), CancellationToken.None);
+        await reconciler.RestoreAsync(checkpoint, CancellationToken.None);
+        await reconciler.VerifyAsync(checkpoint, CancellationToken.None);
+
+        Assert.AreEqual(1, handler.Methods.Count(method => method == "updateComponentConfig"));
+        var properties = handler.Requests[2].RootElement.GetProperty("params").GetProperty("properties");
+        Assert.AreEqual(1, properties.GetArrayLength());
+        Assert.AreEqual("enabled", properties[0].GetProperty("name").GetString());
+        Assert.IsTrue(properties[0].GetProperty("value").GetBoolean());
+    }
+
+    [TestMethod]
+    public async Task Rrd4jDeletedBeforeUpdateReadbackIsSkipped()
+    {
+        var handler = new ScriptedHandler(
+            Request(result: Rrd4jEdgeConfig(enabled: true)),
+            Request(result: "{}"),
+            Request(result: """{"components":{}}"""));
+
+        var result = await CreateReconciler(handler).ReconcileAsync(Rrd4jManifest(), CancellationToken.None);
+
+        Assert.AreEqual(ComponentUpsertAction.SkippedMissing, result.Components.Single().Action);
+        CollectionAssert.AreEqual(UpdateSequence, handler.Methods.ToArray());
+    }
+
+    [TestMethod]
+    public async Task Rrd4jUpdateOfConcurrentlyDeletedComponentIsSkippedAfterReadback()
+    {
+        var handler = new ScriptedHandler(
+            Request(result: Rrd4jEdgeConfig(enabled: true)),
+            Request(error: """{"code":-32602,"message":"component no longer exists"}"""),
+            Request(result: """{"components":{}}"""));
+
+        var result = await CreateReconciler(handler).ReconcileAsync(Rrd4jManifest(), CancellationToken.None);
+
+        Assert.AreEqual(ComponentUpsertAction.SkippedMissing, result.Components.Single().Action);
+        CollectionAssert.AreEqual(UpdateSequence, handler.Methods.ToArray());
+    }
+
+    [TestMethod]
+    public async Task Rrd4jRollbackRejectsReplacementFactoryAndLeavesItUntouched()
+    {
+        var handler = new ScriptedHandler(
+            Request(result: Rrd4jEdgeConfig(enabled: true)),
+            Request(result: """{"components":{"rrd4j0":{"factoryId":"Factory.Custom","properties":{}}}}"""));
+        var reconciler = CreateReconciler(handler);
+        var checkpoint = await reconciler.CaptureAsync(Rrd4jManifest(), CancellationToken.None);
+
+        var exception = await Assert.ThrowsExactlyAsync<OpenEmsReconciliationException>(
+            () => reconciler.RestoreAsync(checkpoint, CancellationToken.None));
+
+        CollectionAssert.Contains(exception.DifferingProperties.ToArray(), "factoryPid");
+        Assert.AreEqual(2, handler.Methods.Count);
+        Assert.IsTrue(handler.Methods.All(method => method == "getEdgeConfig"));
+    }
+
+    [TestMethod]
+    public async Task Rrd4jJsonRpcMutationErrorStillFailsWhenComponentRemains()
+    {
+        var handler = new ScriptedHandler(
+            Request(result: Rrd4jEdgeConfig(enabled: true)),
+            Request(error: """{"code":-32602,"message":"bad config"}"""),
+            Request(result: Rrd4jEdgeConfig(enabled: true)),
+            Request(result: Rrd4jEdgeConfig(enabled: true)),
+            Request(result: Rrd4jEdgeConfig(enabled: true)));
+
+        var exception = await Assert.ThrowsExactlyAsync<OpenEmsReconciliationException>(
+            () => CreateReconciler(handler).ReconcileAsync(Rrd4jManifest(), CancellationToken.None));
+
+        Assert.IsInstanceOfType<OpenEmsJsonRpcException>(exception.InnerException);
+        Assert.IsNull(exception.RollbackException);
+        Assert.AreEqual(1, handler.Methods.Count(method => method == "updateComponentConfig"));
+    }
+
+    [TestMethod]
     public async Task MutationReadbackWaitsForEdgeConfigToConvergeWithoutRepeatingMutation()
     {
         var handler = new ScriptedHandler(
@@ -393,6 +500,14 @@ public sealed class OpenEmsJsonRpcContractTests
             new("Controller.Api.ModbusTcp.ReadOnly", "ctrlApiModbusTcp0",
                 [new("port", new ComponentNumberValue(port)), .. extra]),
         ]);
+
+    private static ComponentManifest Rrd4jManifest() => new(1,
+        [new("Timedata.Rrd4j", "rrd4j0", [new("enabled", new ComponentBooleanValue(false))], UpdateOnly: true)]);
+
+    private static string Rrd4jEdgeConfig(bool enabled, string alias = "") => JsonSerializer.Serialize(new
+    {
+        components = new { rrd4j0 = new { factoryId = "Timedata.Rrd4j", properties = new { enabled, alias } } },
+    });
 
     private static string EdgeConfig(int port, bool reverseProperties = false)
     {

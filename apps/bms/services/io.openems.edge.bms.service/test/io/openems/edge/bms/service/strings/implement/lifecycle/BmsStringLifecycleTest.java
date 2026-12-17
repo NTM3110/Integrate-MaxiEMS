@@ -7,6 +7,8 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
@@ -21,19 +23,21 @@ import org.osgi.service.cm.Configuration;
 import org.osgi.service.cm.ConfigurationAdmin;
 
 import io.openems.common.utils.ConfigUtils;
+import io.openems.edge.bms.drivers.huasu.tc.BmsHuasuTc;
 import io.openems.edge.common.component.ComponentManager;
+import io.openems.edge.bms.service.maintenance.contracts.TcCurrentOffsetService;
 import io.openems.edge.bms.service.strings.model.SocCheckpointPolicy;
 
 public class BmsStringLifecycleTest {
 
 	@Test
-	public void directionRoundTripsAndLegacyUpdatesKeepExplicitNegative() throws Exception {
+	public void huasuDirectionIsNegativeEvenWhenLegacyClientRequestsPositive() throws Exception {
 		var fixture = new Fixture();
 		var positive = io.openems.edge.bms.service.discharge.model.DischargeCurrentDirection.POSITIVE;
 		var negative = io.openems.edge.bms.service.discharge.model.DischargeCurrentDirection.NEGATIVE;
-		assertEquals(positive, fixture.lifecycle.create(definition(1)).dischargeCurrentDirection());
-		assertEquals(positive, fixture.lifecycle.get(1).dischargeCurrentDirection());
-		fixture.lifecycle.update(definition(1).withCurrentDirection(negative));
+		assertEquals(negative, fixture.lifecycle.create(definition(1).withCurrentDirection(positive)).dischargeCurrentDirection());
+		assertEquals(negative, fixture.lifecycle.get(1).dischargeCurrentDirection());
+		fixture.lifecycle.update(definition(1).withCurrentDirection(positive));
 		assertEquals(negative, fixture.lifecycle.get(1).dischargeCurrentDirection());
 		fixture.lifecycle.update(definition(1));
 		assertEquals(negative, fixture.lifecycle.get(1).dischargeCurrentDirection());
@@ -46,6 +50,8 @@ public class BmsStringLifecycleTest {
 	@Test
 	public void failedUpdateRestoresDirectionOnBothComponents() throws Exception {
 		var fixture = seeded(2);
+		fixture.admin.byId("ctrlBmsHuasuCalc-str1").properties.put("dischargeCurrentDirection", "POSITIVE");
+		fixture.admin.byId("ctrlBmsMonitoring-str1").properties.put("dischargeCurrentDirection", "POSITIVE");
 		fixture.admin.byId(taId(2)).failDelete = true;
 		assertThrows(Exception.class, () -> fixture.lifecycle.update(definition(1).withCurrentDirection(
 				io.openems.edge.bms.service.discharge.model.DischargeCurrentDirection.NEGATIVE)));
@@ -72,6 +78,48 @@ public class BmsStringLifecycleTest {
 		}
 		assertEquals("str1", fixture.admin.byId("ctrlBmsHuasuCalc-str1").properties.get("stringKey"));
 		assertEquals("AUTO", fixture.admin.byId("ctrlBmsHuasuCalc-str1").properties.get("estimatorMode"));
+	}
+
+	@Test
+	public void createsAndResizesStringWith168CellsAt1Point2Volts() throws Exception {
+		var fixture = new Fixture();
+		var request = new BmsStringModels.Definition(1, "String 1", 168, "brand", "model", 100d, 1.0d, 1.4d,
+				1.5d, 100d, 200d, 50d, 1.0d, 1.6d, "modbus0", 1).withNominalVoltages(1.2, 220);
+		fixture.lifecycle.create(request);
+
+		assertEquals(1.2, fixture.lifecycle.get(1).nominalCellVoltageV(), 0);
+		assertEquals(168, fixture.lifecycle.get(1).cellQty());
+		assertEquals(171, fixture.admin.configurations.size());
+		for (var cell = 1; cell <= 168; cell++) {
+			assertEquals(cell, fixture.admin.byId(taId(cell)).properties.get("modbusUnitId"));
+		}
+		assertEquals(206, fixture.admin.byId("bmsHuasuTc-str1").properties.get("modbusUnitId"));
+		assertEquals(168, fixture.admin.byId("ctrlBmsHuasuCalc-str1").properties.get("numberOfCells"));
+		assertEquals(168, fixture.admin.byId("ctrlBmsMonitoring-str1").properties.get("configuredCellCount"));
+
+		fixture.lifecycle.update(definition(205));
+		assertEquals(205, fixture.admin.activeById(taId(205)).properties.get("modbusUnitId"));
+		fixture.lifecycle.update(request);
+		assertEquals(168, fixture.lifecycle.get(1).cellQty());
+		assertEquals(null, fixture.admin.activeById(taId(169)));
+		assertEquals(168, fixture.admin.byId("ctrlBmsHuasuCalc-str1").properties.get("numberOfCells"));
+		assertEquals(168, fixture.admin.byId("ctrlBmsMonitoring-str1").properties.get("configuredCellCount"));
+	}
+
+	@Test
+	public void validatesTheCellQuantityLimitAndModbusAddressSpaceSeparately() throws Exception {
+		var fixture = new Fixture();
+
+		var tooManyCells = assertThrows(IllegalArgumentException.class, () -> fixture.lifecycle.create(definition(301)));
+		assertEquals("Cell quantity must be between 1 and 300", tooManyCells.getMessage());
+		var tooManyAddresses = assertThrows(IllegalArgumentException.class, () -> fixture.lifecycle.create(definition(300)));
+		assertEquals("TA Modbus unit range 1–300 must fit within 1–247 on one bridge", tooManyAddresses.getMessage());
+		assertEquals(0, fixture.admin.createdCount);
+
+		fixture.lifecycle.create(definition(168));
+		var collision = assertThrows(IllegalArgumentException.class, () -> fixture.lifecycle.update(definition(206)));
+		assertEquals("TA Modbus unit range 1–206 includes fixed TC unit 206", collision.getMessage());
+		assertEquals(168, fixture.lifecycle.get(1).cellQty());
 	}
 
 	@Test
@@ -196,7 +244,7 @@ public class BmsStringLifecycleTest {
 	}
 
 	@Test
-	public void startupReconciliationPreservesValidEstimatorModeAndMonitoringDirection() throws Exception {
+	public void startupReconciliationPreservesEstimatorModeAndMigratesLegacyMonitoringDirection() throws Exception {
 		var fixture = seeded(1);
 		var calculator = fixture.admin.byId("ctrlBmsHuasuCalc-str1");
 		var monitoring = fixture.admin.byId("ctrlBmsMonitoring-str1");
@@ -209,11 +257,11 @@ public class BmsStringLifecycleTest {
 		fixture.lifecycle.reconcileCalculator(definition(1));
 
 		assertEquals("LEGACY", calculator.properties.get("estimatorMode"));
-		assertEquals("POSITIVE", calculator.properties.get("dischargeCurrentDirection"));
-		assertEquals("POSITIVE", monitoring.properties.get("dischargeCurrentDirection"));
+		assertEquals("NEGATIVE", calculator.properties.get("dischargeCurrentDirection"));
+		assertEquals("NEGATIVE", monitoring.properties.get("dischargeCurrentDirection"));
 		assertEquals("str1", calculator.properties.get("stringKey"));
 		assertEquals(1, calculator.updateCount);
-		assertEquals(0, monitoring.updateCount);
+		assertEquals(1, monitoring.updateCount);
 	}
 
 	@Test
@@ -229,8 +277,8 @@ public class BmsStringLifecycleTest {
 		fixture.lifecycle.reconcileCalculator(definition(1));
 
 		assertEquals("AUTO", calculator.properties.get("estimatorMode"));
-		assertEquals("POSITIVE", calculator.properties.get("dischargeCurrentDirection"));
-		assertEquals("POSITIVE", monitoring.properties.get("dischargeCurrentDirection"));
+		assertEquals("NEGATIVE", calculator.properties.get("dischargeCurrentDirection"));
+		assertEquals("NEGATIVE", monitoring.properties.get("dischargeCurrentDirection"));
 		assertEquals(1, calculator.updateCount);
 		assertEquals(1, monitoring.updateCount);
 	}
@@ -251,18 +299,18 @@ public class BmsStringLifecycleTest {
 	public void monitoringDirectionIsPersistedAndSharedWithCalculatorDuringReconciliation() throws Exception {
 		var fixture = seeded(1);
 		var monitoring = fixture.admin.byId("ctrlBmsMonitoring-str1");
-		assertEquals("POSITIVE", monitoring.properties.get("dischargeCurrentDirection"));
+		assertEquals("NEGATIVE", monitoring.properties.get("dischargeCurrentDirection"));
 		monitoring.properties.put("dischargeCurrentDirection", "POSITIVE");
 		fixture.admin.byId("ctrlBmsHuasuCalc-str1").properties.put("dischargeCurrentDirection", "NEGATIVE");
 		fixture.admin.resetEvents();
 
 		fixture.lifecycle.update(definition(1));
 
-		assertEquals("POSITIVE", monitoring.properties.get("dischargeCurrentDirection"));
-		assertEquals(0, monitoring.updateCount);
+		assertEquals("NEGATIVE", monitoring.properties.get("dischargeCurrentDirection"));
+		assertEquals(1, monitoring.updateCount);
 		var calculator = fixture.admin.byId("ctrlBmsHuasuCalc-str1");
-		assertEquals("POSITIVE", calculator.properties.get("dischargeCurrentDirection"));
-		assertEquals(1, calculator.updateCount);
+		assertEquals("NEGATIVE", calculator.properties.get("dischargeCurrentDirection"));
+		assertEquals(0, calculator.updateCount);
 	}
 
 	@Test
@@ -375,6 +423,40 @@ public class BmsStringLifecycleTest {
 				ta.properties.get("Modbus.target"));
 		assertEquals(0, fixture.admin.createdCount);
 		assertEquals(0, fixture.admin.totalDeletes());
+	}
+
+	@Test
+	public void existingPortOffsetFollowsTheStringWhenItsBridgeChanges() throws Exception {
+		var fixture = new Fixture();
+		var offsets = mock(TcCurrentOffsetService.class);
+		when(offsets.offsetRaw("modbus0")).thenReturn(-13);
+		when(offsets.offsetRaw("modbus1")).thenReturn(22);
+		setField(fixture.lifecycle, "legacyTcOffsets", offsets);
+
+		var source = definition(2);
+		assertEquals(Integer.valueOf(0), fixture.lifecycle.create(source).tcCurrentOffsetRaw());
+		var tc = fixture.admin.byId("bmsHuasuTc-str1");
+		assertEquals(0, tc.properties.get("tcCurrentOffsetRaw"));
+		assertEquals(Integer.valueOf(0), fixture.lifecycle.get(1).tcCurrentOffsetRaw());
+
+		// Drop only the new property to mimic a string produced by the older release.
+		tc.properties.remove("tcCurrentOffsetRaw");
+		assertEquals(Integer.valueOf(-13), fixture.lifecycle.get(1).tcCurrentOffsetRaw());
+
+		// Felix may explicitly save the default shown in the metatype form.
+		tc.properties.put("tcCurrentOffsetRaw", BmsHuasuTc.LEGACY_CURRENT_OFFSET);
+		assertEquals(Integer.valueOf(-13), fixture.lifecycle.get(1).tcCurrentOffsetRaw());
+		var moved = new BmsStringModels.Definition(1, source.stringName(), source.cellQty(), source.cellBrand(),
+				source.cellModel(), source.ratedCapacity(), source.cutoffVoltage(), source.floatVoltage(),
+				source.boostVoltage(), source.rNew(), source.highResistanceThreshold(),
+				source.highTemperatureThreshold(), source.lowVoltageThreshold(), source.highVoltageThreshold(),
+				"modbus1", source.startTaUnitId());
+
+		assertEquals(Integer.valueOf(-13), fixture.lifecycle.update(moved).tcCurrentOffsetRaw());
+		assertEquals(Integer.valueOf(-13), fixture.lifecycle.get(1).tcCurrentOffsetRaw());
+		assertEquals(-13, tc.properties.get("tcCurrentOffsetRaw"));
+		fixture.lifecycle.update(moved.withTcCurrentOffsetRaw(0));
+		assertEquals(Integer.valueOf(0), fixture.lifecycle.get(1).tcCurrentOffsetRaw());
 	}
 
 	@Test

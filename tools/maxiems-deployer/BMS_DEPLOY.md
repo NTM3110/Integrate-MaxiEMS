@@ -93,8 +93,10 @@ sudo ./uninstall.sh local
 ```
 
 Script gỡ các system service do MaxiEMS quản lý, tích hợp kiosk/Sway/bàn phím,
-Nginx site và helper. Nó giữ PostgreSQL, ConfigAdmin, dữ liệu đo, tài khoản,
-UI, log và `/opt/maxiems/releases` để có thể cài lại. Script từ chối asset
+Nginx site và helper. Khi dọn bàn phím, script dừng controller và gesture
+helper của kiosk rồi xóa FIFO và lock được nhận diện. Nội dung khác trong
+thư mục trạng thái được giữ lại. Script giữ PostgreSQL, ConfigAdmin, dữ liệu đo,
+tài khoản, UI, log và `/opt/maxiems/releases` để có thể cài lại. Script từ chối asset
 không nhận diện được, như kiosk unit hoặc Nginx site đã bị thay bằng nội dung
 khác. Không chạy script để gỡ ứng dụng khác trên cùng thiết bị.
 
@@ -208,12 +210,15 @@ Layout legacy có config trong `/etc/maxiems/config` nhưng chưa có config man
 được báo rõ tại `Preflight`; không được hiểu là target trắng. Release này không
 có luồng tự nhận hoặc migrate database/config legacy. Nếu muốn bỏ dữ liệu cũ,
 hãy thực hiện quy trình gỡ và cài mới riêng trước khi chạy installer; không dùng
-`--migrate-profile demo-to-real` để thay thế migration layout legacy.
+`--migrate-profile` để thay thế migration layout legacy.
 
 ### Mật khẩu OpenEMS do thư mục deploy quản lý (từ v0.0.24)
 
-Nếu được chỉ định lúc build, file `openems-management-password.txt` nằm cạnh `payload.zip`. Đây là mật
+Gói có file `openems-management-password.txt` cạnh `payload.zip`. Đây là mật
 khẩu OpenEMS mong muốn, độc lập với mật khẩu Ubuntu/SSH/sudo và BMS `admin/admin`.
+Từ v0.0.43, builder mặc định tạo file với giá trị `admin123`; nhập giá trị này
+tại prompt OpenEMS management password để deploy. File riêng được chỉ định lúc
+build vẫn có ưu tiên cao hơn mặc định.
 File là cấu hình operator có thể sửa, chứa đúng một dòng, quyền `0600`; nó được
 cố ý loại khỏi `SHA256SUMS` và payload immutable. Không đưa file này vào Git,
 log hoặc report. Các executable/payload còn lại vẫn được kiểm tra checksum.
@@ -236,11 +241,12 @@ cũ: nhập mật khẩu OpenEMS hiện có, xác thực API trong `Preflight` t
 triển khai release. Sai password dừng ngay; API cũ chưa sẵn sàng sẽ fail sau
 thời gian chờ giới hạn, không deploy rồi mới rollback. Target mới chưa có config
 bỏ qua bước xác thực cũ. Profile `demo`/`real` cũng được kiểm tra tại `Preflight`;
-đổi demo sang real phải thêm `--deploy-option real --migrate-profile demo-to-real`.
+khi đổi profile, truyền cặp `--deploy-option` và `--migrate-profile` tương ứng với hướng chuyển.
 
 Máy build truyền đường dẫn file secret riêng qua `MAXIEMS_MANAGEMENT_PASSWORD_FILE`
-khi chạy `build-bms-release.sh`. Builder chép file vào gói với quyền `0600`.
-Giữ gói có mật khẩu ở nơi chỉ
+khi chạy `build-bms-release.sh`; builder chép nó vào gói với quyền `0600`, thay
+cho mặc định công khai `admin123`. Mật khẩu tùy chỉnh không được đưa vào source
+hoặc metadata. Giữ gói có secret ở nơi chỉ
 operator được phép đọc; khi copy sang target phải giữ quyền file.
 
 CLI xác nhận fingerprint, hỏi password SSH/sudo và passphrase bằng input ẩn.
@@ -297,17 +303,34 @@ Máy cũ có `openems` home `/var/lib/maxiems` được chấp nhận; installer
 home đó và không mở rộng quyền thư mục để upload. Dữ liệu được giữ khi rollback
 release; schema migration chỉ đi tiến, không tự downgrade/xóa database.
 
-### PostgreSQL R3 trong bản v0.0.37
+### PostgreSQL R3
 
-Payload chứa SQL 001–014 trong `database/bms-schema/`. Khi cài mới hoặc
-nâng cấp database R3 được quản lý, helper áp dụng toàn bộ chuỗi trong một
-transaction bằng role `maxiems_bms` rồi bật `r3Schema=true`. Schema đích là
-v14, gồm 29 bảng, 783 cột và 70 khóa ngoại. Lỗi migration hoàn tác transaction.
+Payload chứa SQL 001–017 trong `database/bms-schema/`. Khi cài mới hoặc
+nâng cấp database R3 được quản lý, helper áp dụng các migration chưa cài
+trong một transaction bằng role `maxiems_bms` rồi bật `r3Schema=true`. Lỗi
+migration hoàn tác transaction. Migration 017 thêm `deleted_at` cho tài khoản
+để giữ liên kết lịch sử sau khi xóa. Nếu cần quay về backend yêu cầu schema
+cũ hơn, khôi phục cơ sở dữ liệu từ bản sao có phiên bản tương ứng.
 
 Database legacy có `bms.schema_version` cần chuyển dữ liệu sang R3 trước khi
 triển khai bản này. Helper báo lỗi khi gặp schema legacy và giữ dữ liệu hiện có.
 Với bản cài mới, tài khoản BMS đầu tiên dùng `admin/admin`. Với database R3
 đã có tài khoản, bước nâng cấp giữ mật khẩu và dữ liệu tài khoản đã lưu.
+
+### Modbus Server và RRD4J khi cài hoặc cập nhật
+
+`install.sh` tự kiểm tra Modbus Server trước khi khởi động Edge. Nếu cấu
+hình hiện hành sử dụng được, installer giữ nguyên thông số. Nếu chỉ có một
+cấu hình legacy sử dụng được, installer chuyển nó sang
+`Controller.Bms.ModbusServer`. Nếu thiếu cấu hình hoặc không thể chọn một
+cấu hình đáng tin cậy do xung đột, installer tạo mới ở trạng thái tắt.
+
+Installer sao lưu cấu hình của hai factory trong giao dịch và khôi phục bản
+sao nếu rollback. Khi chỉnh cấu hình đã lưu, installer giữ thêm một bản sao
+riêng tại `/var/lib/maxiems/state/deployments/modbus-backup.*` để phục hồi sau
+khi cài lại. Installer bỏ qua `rrd4j0` đã bị xóa trong Felix. Nếu
+`rrd4j0` vẫn tồn tại, installer tắt component và chỉ khôi phục trạng thái
+bật/tắt trước cập nhật khi cần rollback.
 
 ## Kiểm tra và truy cập
 
@@ -458,21 +481,38 @@ sudo ./install.sh local --deploy-option real --migrate-profile demo-to-real --ki
 
 Installer local chuyển nguyên flag sang CLI. Nếu deploy qua SSH, thêm cùng cặp `--deploy-option real --migrate-profile demo-to-real` vào lệnh `maxiems-deployer deploy` hiện có. `--deploy-option real` đơn lẻ vẫn bị chặn nếu marker đang là `demo`. Không xóa hay sửa tay `/var/lib/maxiems/state/bms/deployment-profile` để vượt kiểm tra.
 
-Trước khi đổi file, helper kiểm tra marker, credential state được quản lý và toàn bộ ba bridge `modbus0..2`. Mỗi ID phải có đúng một config thuộc factory legacy `Bridge.Modbus.Serial` hoặc factory batch `Bridge.BmsModbus.Serial`; PID/factory/ID phải khớp. Thiếu bridge, duplicate, symlink, port demo sai index hoặc cấu hình demo ngoài ownership đều dừng trước khi ghi.
+Trước khi đổi file, helper kiểm tra marker, credential state được quản lý và các bridge `modbus0..2`. Bắt buộc có `modbus0` và `modbus1`. Mỗi ID hiện có phải có đúng một config thuộc factory legacy `Bridge.Modbus.Serial` hoặc factory batch `Bridge.BmsModbus.Serial`; PID/factory/ID phải khớp. Thiếu bridge bắt buộc, trùng ID, symlink, port demo sai index hoặc cấu hình demo ngoài ownership đều dừng trước khi ghi.
 
 | Bridge | Port demo được chuyển | Port thật mặc định |
 |---|---|---|
 | `modbus0` | `/dev/ttyBMS1` | `/dev/ttyS1` |
 | `modbus1` | `/dev/ttyBMS3` | `/dev/ttyS7` |
-| `modbus2` | `/dev/ttyBMS5` | `/dev/ttyS9` |
+| `modbus2` | Cổng trống, `/dev/ttyBMS5` ở bản demo cũ, hoặc chưa tạo | `/dev/ttyS9` |
 
-Port vật lý custom dạng `/dev/ttyS<N>`, `/dev/ttyUSB<N>` hoặc `/dev/ttyACM<N>` được giữ nguyên. Path khác, bao gồm alias serial không thuộc allowlist, được từ chối để người vận hành xác minh. Migration không kiểm tra dây nối, danh tính module hay xác nhận dữ liệu thực tế; sau cài đặt phải kiểm tra port và batch acquisition trên target.
+Nếu đã chuyển từ real, helper lấy đường dẫn cổng thật đã lưu và khôi phục trạng thái bật/tắt của `modbus2`. Khi demo được cài mới và chưa có `modbus2`, helper tạo bridge này khi chuyển sang real. Port vật lý custom dạng `/dev/ttyS<N>`, `/dev/ttyUSB<N>` hoặc `/dev/ttyACM<N>` được giữ nguyên. Path khác, bao gồm alias serial không thuộc allowlist, được từ chối để người vận hành xác minh. Migration không kiểm tra dây nối, danh tính module hay xác nhận dữ liệu thực tế; sau cài đặt phải kiểm tra port và batch acquisition trên target.
 
-Bridge ID, baud/parity/timing/log mode hiện có, strings, tài khoản và mật khẩu BMS UI/PostgreSQL được giữ. Mật khẩu quản trị OpenEMS được đặt theo file deploy khi chọn chế độ managed password như mô tả ở trên. Factory legacy được chuyển sang batch bằng migration factory hiện hành. Marker chỉ ghi `real` sau khi tất cả port đã được ghi atomic thành công. Chạy lại flag trên profile `real` là idempotent nếu cả ba bridge đã dùng port vật lý hợp lệ. Chuyển `real` sang `demo` và marker không rõ nguồn không được hỗ trợ.
+Bridge ID, baud/parity/timing/log mode hiện có, strings, tài khoản và mật khẩu BMS UI/PostgreSQL được giữ. Mật khẩu quản trị OpenEMS được đặt theo file deploy khi chọn chế độ managed password như mô tả ở trên. Factory legacy được chuyển sang batch bằng migration factory hiện hành. Marker chỉ ghi `real` sau khi tất cả port đã được ghi atomic thành công. Chạy lại flag trên profile `real` là idempotent nếu cả ba bridge đã dùng port vật lý hợp lệ. Marker không rõ nguồn cần được xác minh trước khi chuyển.
 
 Simulator PTY là process ngoài quyền quản lý của deployer; migration ngắt toàn bộ bridge được quản lý khỏi PTY bằng cách đổi port. Simulator đó có thể vẫn chạy nhưng không cấp dữ liệu cho ba bridge thật. Nếu còn component BMS demo/simulator chạy bên trong OpenEMS, migration từ chối và yêu cầu disable component trước; không âm thầm xóa config.
 
 Transaction deploy snapshot cả profile marker và config bridge legacy/batch trước mutation. Nếu ghi dở thất bại, helper phục hồi các file đã chụp; nếu bước sau của deploy thất bại, transaction ngoài phục hồi marker/config cùng release cũ. PostgreSQL và credentials không bị xóa. Rollback release/config không đồng nghĩa rollback schema PostgreSQL hoặc xóa dữ liệu đo đã ghi sau nâng cấp; downgrade schema cần kế hoạch và backup database riêng.
+
+## Chuyển cài đặt real sang demo hai cổng
+
+Trên target, mở thư mục gói BMS có hỗ trợ migration hai chiều rồi chạy:
+
+```bash
+sudo ./install.sh local --deploy-option demo --migrate-profile real-to-demo --kiosk preserve
+```
+
+Khi deploy qua SSH, thêm `--deploy-option demo --migrate-profile real-to-demo` vào lệnh deploy. Deployer dừng Edge lúc đổi file cấu hình, giữ nguyên database, tài khoản, ID bridge và thiết lập baud/parity/timing. Bridge `modbus2` được tắt và bỏ đường dẫn cổng trong chế độ demo. Nếu Modbus RTU Server hoặc I/O Module đang bật và giữ cổng, hãy tắt ở UI trước khi chuyển profile.
+
+| String demo | Bridge BMS | Cổng BMS đọc | Cổng simulator |
+|---|---|---|---|
+| 1 | `modbus0` | `/dev/ttyBMS1` | `/dev/ttyBMS2` |
+| 2 | `modbus1` | `/dev/ttyBMS3` | `/dev/ttyBMS4` |
+
+Sau khi chuyển thành công, chạy `sudo ./install.sh` **trong thư mục gói simulator CSV** để cài và khởi động `bms-csv-demo.service`. Service tạo hai cặp PTY và mở lại chúng sau reboot. Khi simulator đã được cài, có thể kiểm tra bằng `systemctl status bms-csv-demo.service` và `ls -l /dev/ttyBMS{1,2,3,4}`. Để nhận số đo, cấu hình hai battery string dùng lần lượt `modbus0` và `modbus1` với baud/parity khớp simulator.
 
 ## Release được đánh số và quản lý migration thế nào?
 
@@ -487,7 +527,7 @@ Transaction deploy snapshot cả profile marker và config bridge legacy/batch t
 | `bms.schema_version` | Phiên bản schema PostgreSQL, do migration backend quản lý riêng. Không lấy ngày release hoặc hash để chạy SQL. |
 | `deployment-profile` | Trạng thái cấu hình appliance `demo`/`real`. Chỉ đổi bằng migration profile được operator chọn rõ. |
 
-Hiện có ba lớp migration: (1) backend nâng schema database theo version/migration feature; (2) deployer chuyển config được quản lý, ví dụ legacy bridge factory hoặc manifest component, theo trạng thái config thực tế; (3) chuyển profile bằng operation đóng `demo-to-real`. Không duyệt tất cả release theo thứ tự timestamp và không cần cài lần lượt từng bản trung gian. Mỗi migration phải xác định precondition, ownership, snapshot, idempotence và đường rollback; cấu hình không rõ nguồn bị chặn thay vì đoán.
+Hiện có ba lớp migration: (1) backend nâng schema database theo version/migration feature; (2) deployer chuyển config được quản lý, ví dụ legacy bridge factory hoặc manifest component, theo trạng thái config thực tế; (3) chuyển profile theo hướng chỉ định bởi `demo-to-real` hoặc `real-to-demo`. Không duyệt tất cả release theo thứ tự timestamp và không cần cài lần lượt từng bản trung gian. Mỗi migration phải xác định precondition, ownership, snapshot, idempotence và đường rollback; cấu hình không rõ nguồn bị chặn thay vì đoán.
 
 Deployment report ghi phase và kết quả, còn snapshot transaction giữ marker/config trước thay đổi để phục hồi. Đây là lịch sử deployment, không phải ledger migration schema. Xem báo cáo CLI in ở cuối lần deploy và đọc bản đang active trên target:
 
@@ -531,6 +571,19 @@ input type:touch {
 
 Không thêm một block trùng trong file chính. Apply/upgrade giữ include, không
 thay cấu hình cá nhân không thuộc ownership của MAXiEMS; preserve không sửa nó.
+
+### Cài logo khởi động
+
+```bash
+sudo ./install.sh local --deploy-option real --kiosk managed --install-boot-logos
+```
+
+Tùy chọn `--install-boot-logos` cũng dùng được với `install.sh ssh`. Deployer
+chép `logo.bmp` và `logo_kernel.bmp` từ payload đã xác minh vào phân vùng đang
+mount tại `/boot/firmware`. Tùy chọn này hoạt động độc lập với chế độ kiosk.
+Logo được ghi trong giao dịch deploy sau khi kiểm tra ứng dụng đã sẵn sàng.
+Rollback trả lại file cũ nếu giao dịch thất bại. Thiết bị đọc logo khi khởi
+động lần sau.
 
 ### Tùy chọn cài Chromium còn thiếu
 
@@ -582,8 +635,8 @@ pipeline local/SSH hiện có. Không cần thêm hai cờ install riêng:
    cần Internet cho APT repositories hiện có và Snap Store.
 3. Đảm bảo unit kiosk, autologin tty1, launcher Sway và include touch do MAXiEMS
    quản lý. Thành phần thiếu được tạo lại; cấu hình đã đúng không bị ghi lại
-   hoặc restart kiosk thừa. File custom không nhận diện hoặc symlink gây xung
-   đột vẫn bị từ chối, không bị ghi đè.
+   trong bước chuẩn bị. File custom không nhận diện hoặc symlink gây xung đột
+   vẫn bị từ chối.
 
 Mặc định vẫn là `--kiosk managed` để giữ tương thích; `preserve` vẫn giữ nguyên
 kiosk. `auto` được ghi đúng trong report nhưng dùng protocol `managed` hiện có
@@ -606,10 +659,11 @@ Gói chứa ảnh gốc `logoAT_1280x800.png` tại
 `fit` và nền trắng, giữ trọn logo ở các độ phân giải mà không crop. `swaybg`
 được cài từ cache ARM64 cùng Sway khi chọn `--install-sway` hoặc `--kiosk auto`.
 
-Khi áp dụng cấu hình managed, helper reload phiên Sway đang chạy của user
-`admin` qua IPC socket hợp lệ, không restart compositor hay browser chỉ để đổi
-hình nền. Nếu chưa có phiên Sway, hình nền xuất hiện khi phiên bắt đầu.
-`--kiosk preserve` không thay hình nền/cấu hình. Rollback khôi phục symlink và
-include cũ rồi thử reload; lỗi reload không được ngăn việc restore dịch vụ khác.
+Với `--kiosk managed` hoặc `--kiosk auto`, sau khi ứng dụng mới sẵn sàng,
+deployer reload cấu hình của phiên Sway đang chạy qua IPC của user `admin`
+và khởi động lại Chromium kiosk để nạp giao diện mới. Nếu chưa có phiên Sway,
+Chromium kiosk chờ phiên đồ họa. `--kiosk preserve` giữ nguyên phiên, cấu hình
+và dịch vụ kiosk. Khi rollback, helper khôi phục symlink và include cũ rồi thử
+reload Sway. Các dịch vụ khác vẫn được khôi phục nếu bước reload thất bại.
 Gói kiosk-only chỉ mang ảnh khi full payload nguồn có cấu hình tham chiếu ảnh;
 đường dẫn được đổi sang release standalone để không phụ thuộc full current.

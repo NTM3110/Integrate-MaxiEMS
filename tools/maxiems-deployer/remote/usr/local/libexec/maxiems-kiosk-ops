@@ -4,7 +4,6 @@ readonly COMMON='/usr/local/libexec/maxiems-helper-common'
 # shellcheck source=/dev/null
 source "$COMMON"
 require_root
-require_arg_count 0 "$#"
 
 readonly source='/opt/maxiems/current/remote'
 readonly unit='/etc/systemd/system/maxiems-kiosk.service'
@@ -121,6 +120,24 @@ is_known_system_unit() {
 		/usr/bin/grep -Fqx 'WantedBy=multi-user.target' "$unit" && \
 		! /usr/bin/grep -Fqx 'User=root' "$unit"
 }
+
+# Refresh only the exact managed system unit from the currently active release.
+# The supervisor waits for Wayland (and Xwayland, for Snap) before opening Chromium.
+if [[ "$#" == 1 && "$1" == --refresh ]]; then
+    is_known_system_unit && /usr/bin/cmp -s -- "$source/etc/systemd/system/maxiems-kiosk.service" "$unit" || {
+        echo 'Cannot refresh an unrecognized managed kiosk service' >&2
+        exit 65
+    }
+    reload_managed_sway
+    /usr/bin/systemctl restart maxiems-kiosk.service
+    /usr/bin/systemctl is-active --quiet maxiems-kiosk.service || {
+        echo 'The managed Chromium kiosk service did not start' >&2
+        exit 66
+    }
+    echo 'Managed Chromium kiosk service restarted'
+    exit 0
+fi
+require_arg_count 0 "$#"
 
 stop_legacy_user_service() {
     user_systemctl stop maxiems-kiosk.service >/dev/null 2>&1 || true
@@ -318,8 +335,7 @@ if [[ ! -f "$sway_config" ]]; then
     /usr/bin/printf 'include %s\n%s\n' "$sway_defaults" "$include_line" > "$sway_config"
     /usr/bin/chown admin:"$user_group" "$sway_config"
     /usr/bin/chmod 0644 "$sway_config"
-elif ! /usr/bin/grep -Fqx "$include_line" "$sway_config" && \
-    ! /usr/bin/grep -Eq '^[[:space:]]*include[[:space:]]+.*config\.d/\*' "$sway_config"; then
+elif ! /usr/bin/grep -Eq '^[[:space:]]*include[[:space:]]+([~]/\.config/sway/|/home/admin/\.config/sway/|\./)?config\.d/(maxiems-kiosk\.conf|\*(\.conf)?)([[:space:]]+#.*)?[[:space:]]*$' "$sway_config"; then
     /usr/bin/printf '\n%s\n' "$include_line" >> "$sway_config"
 fi
 

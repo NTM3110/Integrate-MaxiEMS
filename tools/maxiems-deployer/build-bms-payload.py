@@ -126,9 +126,11 @@ def build(jar, ui, packages, architectures, output, revision, source_timestamp, 
     with zipfile.ZipFile(jar) as archive:
         required = {'jar/io.openems.core.logger.jar', 'jar/io.openems.edge.bms.bridge.modbus.jar',
                     'jar/io.openems.edge.bms.service.jar', 'jar/io.openems.edge.bms.api.jar',
-                    'jar/io.openems.edge.shared.postgresql.jar', 'jar/io.openems.edge.controller.api.rest.jar'}
+                    'jar/io.openems.edge.shared.postgresql.jar', 'jar/io.openems.edge.controller.api.rest.jar',
+                    'jar/io.openems.edge.controller.modbus.server.jar',
+                    'jar/io.openems.edge.controller.iec104.server.jar'}
         if not required.issubset(archive.namelist()):
-            raise ValueError('Export BMSApp again: required BMS/database/management REST bundles missing')
+            raise ValueError('Export BMSApp again: required BMS, database, REST or protocol server bundles missing')
         with zipfile.ZipFile(io.BytesIO(archive.read('jar/io.openems.edge.bms.api.jar'))) as api:
             api_classes = {'io/openems/edge/bms/endpoints/time/BmsTimeJsonApi.class',
                            'io/openems/edge/bms/endpoints/tcp/BmsTcpBridgeJsonApi.class',
@@ -178,6 +180,14 @@ def build(jar, ui, packages, architectures, output, revision, source_timestamp, 
         'helpers/maxiems-keyboard-controller': keyboard_controller,
         'helpers/wvkbd-mobintl': keyboard_binary,
     }
+    for name in ('logo.bmp', 'logo_kernel.bmp'):
+        asset = ROOT / 'payload/boot-logos' / name
+        if not asset.is_file() or asset.is_symlink():
+            raise ValueError(f'Missing boot logo asset: {asset}')
+        with asset.open('rb') as stream:
+            if asset.stat().st_size < 14 or stream.read(2) != b'BM':
+                raise ValueError(f'Invalid BMP boot logo: {asset}')
+        files[f'boot-logos/{name}'] = asset
     if 'arm64' in architectures:
         validate_arm64_binary(keyboard_gesture, 'MAXIEMS_KEYBOARD_GESTURE_BINARY')
         files['helpers/maxiems-keyboard-gesture'] = keyboard_gesture
@@ -271,6 +281,7 @@ def main():
         subprocess.run(['bash', './gradlew', ':io.openems.core.logger:jar', ':io.openems.edge.bms.bridge.modbus:jar',
                         ':io.openems.edge.bms.service:jar',
                         ':io.openems.edge.bms.api:jar', ':io.openems.edge.controller.bms:jar',
+                        ':io.openems.edge.controller.modbus.server:jar', ':io.openems.edge.controller.iec104.server:jar',
                         '--rerun-tasks', '--offline', '--console=plain'], cwd=REPO, check=True)
         for task in ('resolve.BMSApp', 'export.BMSApp'):
             subprocess.run(['bash', './gradlew', task, '--rerun', '--offline', '--console=plain'], cwd=REPO, check=True)

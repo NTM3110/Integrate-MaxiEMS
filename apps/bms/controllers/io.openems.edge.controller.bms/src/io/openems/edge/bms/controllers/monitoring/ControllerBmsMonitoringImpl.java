@@ -19,7 +19,6 @@ import io.openems.edge.bms.service.calculation.contracts.BmsStringCalculator;
 import io.openems.edge.bms.service.monitoring.model.ActiveCalibrationContext;
 import io.openems.edge.bms.service.monitoring.contracts.ActiveCalibrationContextProvider;
 import io.openems.edge.bms.service.monitoring.contracts.AlarmPolicyService;
-import io.openems.edge.bms.service.monitoring.model.BmsCurrentDirectionMapping;
 import io.openems.edge.bms.service.monitoring.contracts.BmsMonitoringSnapshotProvider;
 import io.openems.edge.bms.service.calculation.model.BmsCalculationSnapshot;
 import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot;
@@ -134,9 +133,8 @@ public class ControllerBmsMonitoringImpl extends AbstractOpenemsComponent
 		if (cached != null) {
 			policy = policy.with(cached.policy(), cached.ratedCapacityAh());
 		}
-		var direction = BmsCurrentDirectionMapping.parse(this.config.dischargeCurrentDirection());
 		var frame = this.publisher.evaluate(this.config.stringKey(), snapshot, baseline, activeContext,
-				policy, direction, nowMillis, cached != null && cached.usesApprovedTestReference(),
+				policy, nowMillis, cached != null && cached.usesApprovedTestReference(),
 				cached == null ? null : cached.testReference(), cached == null ? Double.NaN : cached.configuredFloatVoltageV(), acquisitionAttempted);
 		if (frame == null) {
 			this.clearPublishedFrame();
@@ -184,7 +182,6 @@ public class ControllerBmsMonitoringImpl extends AbstractOpenemsComponent
 				|| config.modeStableSeconds() < 0) {
 			throw new IllegalArgumentException("Invalid BMS monitoring thresholds");
 		}
-		BmsCurrentDirectionMapping.parse(config.dischargeCurrentDirection());
 		this.config = config;
 		this.latestFrame = null;
 		this.publisher.reset();

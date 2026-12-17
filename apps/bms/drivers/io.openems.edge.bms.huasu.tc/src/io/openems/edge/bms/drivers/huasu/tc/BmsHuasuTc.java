@@ -11,6 +11,9 @@ import io.openems.edge.common.channel.value.Value;
 
 public interface BmsHuasuTc extends OpenemsComponent {
 
+	/** ConfigAdmin value for an unconverted string that still uses its port offset. */
+	int LEGACY_CURRENT_OFFSET = -32768;
+
 	public enum ChannelId implements io.openems.edge.common.channel.ChannelId {
 		/**
 		 * Battery Cell Voltage.
@@ -394,6 +397,14 @@ public interface BmsHuasuTc extends OpenemsComponent {
 
 	public default void _setMinResistanceCellIndex(int index) {
 		this.channel(ChannelId.MIN_RESISTANCE_CELL_INDEX).setNextValue(index);
+	}
+
+	/**
+	 * Returns the configured string offset in signed deciamperes, or null when
+	 * the component predates per-string offset settings.
+	 */
+	public default Integer getTcCurrentOffsetRaw() {
+		return null;
 	}
 
 	public default DoubleReadChannel getAvgResistanceChannel() {

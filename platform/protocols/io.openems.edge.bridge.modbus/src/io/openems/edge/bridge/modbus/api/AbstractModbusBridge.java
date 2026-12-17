@@ -119,6 +119,15 @@ public abstract class AbstractModbusBridge extends AbstractOpenemsComponent
 	}
 
 	/**
+	 * Handles a failed first request before deciding whether to retry.
+	 *
+	 * @param error the request failure
+	 */
+	public void onRequestFailure(Exception error) {
+		this.closeModbusConnection();
+	}
+
+	/**
 	 * Adds the protocol.]]
 	 *
 	 * @param sourceId Component-ID of the source

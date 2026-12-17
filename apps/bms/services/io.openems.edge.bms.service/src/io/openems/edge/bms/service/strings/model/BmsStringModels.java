@@ -11,6 +11,8 @@ import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot;
 /** Value models used only by the controller-tools BMS string feature. */
 public final class BmsStringModels {
 
+	public static final int MAX_CELL_QUANTITY = 300;
+
 	private BmsStringModels() {
 	}
 
@@ -19,7 +21,20 @@ public final class BmsStringModels {
 			double highResistanceThreshold, double highTemperatureThreshold, double lowVoltageThreshold,
 			double highVoltageThreshold, String bridgeId, int startTaUnitId, SocCheckpointPolicy socCheckpointPolicy,
 			DischargeCurrentDirection dischargeCurrentDirection, double floatVoltageToleranceV, double boostVoltageToleranceV,
-			Double nominalCellVoltageV, Integer ratedVoltageV) {
+			Double nominalCellVoltageV, Integer ratedVoltageV, Integer tcCurrentOffsetRaw) {
+
+		public Definition(int stringIndex, String stringName, int cellQty, String cellBrand, String cellModel,
+				double ratedCapacity, double cutoffVoltage, double floatVoltage, double boostVoltage, double rNew,
+				double highResistanceThreshold, double highTemperatureThreshold, double lowVoltageThreshold,
+				double highVoltageThreshold, String bridgeId, int startTaUnitId, SocCheckpointPolicy socCheckpointPolicy,
+				DischargeCurrentDirection dischargeCurrentDirection, double floatVoltageToleranceV,
+				double boostVoltageToleranceV, Double nominalCellVoltageV, Integer ratedVoltageV) {
+			this(stringIndex, stringName, cellQty, cellBrand, cellModel, ratedCapacity, cutoffVoltage, floatVoltage,
+					boostVoltage, rNew, highResistanceThreshold, highTemperatureThreshold, lowVoltageThreshold,
+					highVoltageThreshold, bridgeId, startTaUnitId, socCheckpointPolicy, dischargeCurrentDirection,
+					floatVoltageToleranceV, boostVoltageToleranceV, nominalCellVoltageV, ratedVoltageV, null);
+		}
+
 		public Definition(int stringIndex, String stringName, int cellQty, String cellBrand, String cellModel,
 				double ratedCapacity, double cutoffVoltage, double floatVoltage, double boostVoltage, double rNew,
 				double highResistanceThreshold, double highTemperatureThreshold, double lowVoltageThreshold,
@@ -60,19 +75,28 @@ public final class BmsStringModels {
 					highVoltageThreshold, bridgeId, startTaUnitId, socCheckpointPolicy, null);
 		}
 
-		/** Null in a mutation means preserve on update; lifecycle resolves new strings to POSITIVE. */
+		/** The HUASU live lifecycle uses the fixed negative-discharge convention. */
 		public Definition withCurrentDirection(DischargeCurrentDirection direction) {
 			return new Definition(stringIndex, stringName, cellQty, cellBrand, cellModel, ratedCapacity,
 					cutoffVoltage, floatVoltage, boostVoltage, rNew, highResistanceThreshold, highTemperatureThreshold,
 					lowVoltageThreshold, highVoltageThreshold, bridgeId, startTaUnitId, socCheckpointPolicy, direction,
-					floatVoltageToleranceV, boostVoltageToleranceV, nominalCellVoltageV, ratedVoltageV);
+					floatVoltageToleranceV, boostVoltageToleranceV, nominalCellVoltageV, ratedVoltageV, tcCurrentOffsetRaw);
 		}
 
 		public Definition withNominalVoltages(Double cellVoltage, Integer stringVoltage) {
 			return new Definition(stringIndex, stringName, cellQty, cellBrand, cellModel, ratedCapacity,
 					cutoffVoltage, floatVoltage, boostVoltage, rNew, highResistanceThreshold, highTemperatureThreshold,
 					lowVoltageThreshold, highVoltageThreshold, bridgeId, startTaUnitId, socCheckpointPolicy,
-					dischargeCurrentDirection, floatVoltageToleranceV, boostVoltageToleranceV, cellVoltage, stringVoltage);
+					dischargeCurrentDirection, floatVoltageToleranceV, boostVoltageToleranceV, cellVoltage, stringVoltage,
+					tcCurrentOffsetRaw);
+		}
+
+		public Definition withTcCurrentOffsetRaw(Integer offsetRaw) {
+			return new Definition(stringIndex, stringName, cellQty, cellBrand, cellModel, ratedCapacity,
+					cutoffVoltage, floatVoltage, boostVoltage, rNew, highResistanceThreshold, highTemperatureThreshold,
+					lowVoltageThreshold, highVoltageThreshold, bridgeId, startTaUnitId, socCheckpointPolicy,
+					dischargeCurrentDirection, floatVoltageToleranceV, boostVoltageToleranceV, nominalCellVoltageV,
+					ratedVoltageV, offsetRaw);
 		}
 
 		public BigDecimal chargeCurrentLimitA() {
@@ -82,6 +106,9 @@ public final class BmsStringModels {
 
 		public Definition {
 			socCheckpointPolicy = socCheckpointPolicy == null ? SocCheckpointPolicy.DISABLED : socCheckpointPolicy;
+			if (tcCurrentOffsetRaw != null && (tcCurrentOffsetRaw < -32767 || tcCurrentOffsetRaw > 32767)) {
+				throw new IllegalArgumentException("tcCurrentOffsetA must be between -3276.7 and 3276.7 A");
+			}
 			if ((nominalCellVoltageV == null) != (ratedVoltageV == null)) {
 				throw new IllegalArgumentException("Select both nominalCellVoltageV and ratedVoltageV");
 			}
@@ -118,7 +145,20 @@ public final class BmsStringModels {
 			Double maxVoltage, Integer maxVoltageCellIndex, Double minVoltage, Integer minVoltageCellIndex,
 			Double maxTemperature, Integer maxTemperatureCellIndex, Double minTemperature, Integer minTemperatureCellIndex,
 			Integer maxResistance, Integer maxResistanceCellIndex, Integer minResistance, Integer minResistanceCellIndex,
-			EstimatorProvenance socEstimator, EstimatorProvenance sohEstimator) {
+			EstimatorProvenance socEstimator, EstimatorProvenance sohEstimator, Double tcCurrentA) {
+		public StringData(Double ambientTemperature, Double stringCurrent, Double stringSoC, Double stringSoH,
+				Double stringVoltage, Double midpointVoltage, Double avgVoltage, Double avgTemperature, Double avgResistance,
+				Double maxVoltage, Integer maxVoltageCellIndex, Double minVoltage, Integer minVoltageCellIndex,
+				Double maxTemperature, Integer maxTemperatureCellIndex, Double minTemperature,
+				Integer minTemperatureCellIndex, Integer maxResistance, Integer maxResistanceCellIndex,
+				Integer minResistance, Integer minResistanceCellIndex,
+				EstimatorProvenance socEstimator, EstimatorProvenance sohEstimator) {
+			this(ambientTemperature, stringCurrent, stringSoC, stringSoH, stringVoltage, midpointVoltage, avgVoltage,
+					avgTemperature, avgResistance, maxVoltage, maxVoltageCellIndex, minVoltage, minVoltageCellIndex,
+					maxTemperature, maxTemperatureCellIndex, minTemperature, minTemperatureCellIndex, maxResistance,
+					maxResistanceCellIndex, minResistance, minResistanceCellIndex, socEstimator, sohEstimator, null);
+		}
+
 		public StringData(Double ambientTemperature, Double stringCurrent, Double stringSoC, Double stringSoH,
 				Double stringVoltage, Double midpointVoltage, Double avgVoltage, Double avgTemperature, Double avgResistance,
 				Double maxVoltage, Integer maxVoltageCellIndex, Double minVoltage, Integer minVoltageCellIndex,

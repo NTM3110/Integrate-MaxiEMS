@@ -1,9 +1,12 @@
 package io.openems.edge.bms.controllers.modbus;
 
+import static io.openems.edge.bms.service.modbus.model.BmsModbusServerModels.DEFAULT_BIND_ADDRESS;
+
 import org.osgi.service.metatype.annotations.AttributeDefinition;
 import org.osgi.service.metatype.annotations.ObjectClassDefinition;
 
 import io.openems.edge.bms.service.modbus.model.BmsModbusServerModels.Transport;
+import io.openems.edge.bms.service.monitoring.model.BmsMonitoringModbusMap;
 
 @ObjectClassDefinition(name = "BMS Modbus Server", description = "Exports the compact atomic BMS monitoring register contract over TCP or Serial RTU.")
 @interface Config {
@@ -21,7 +24,7 @@ import io.openems.edge.bms.service.modbus.model.BmsModbusServerModels.Transport;
 	int port() default 1502;
 
 	@AttributeDefinition(name = "TCP bind address", description = "IPv4 or IPv6 literal; hostnames are not accepted.")
-	String bindAddress() default "0.0.0.0";
+	String bindAddress() default DEFAULT_BIND_ADDRESS;
 
 	@AttributeDefinition(name = "Unit-ID")
 	int unitId() default 1;
@@ -46,6 +49,9 @@ import io.openems.edge.bms.service.modbus.model.BmsModbusServerModels.Transport;
 
 	@AttributeDefinition(name = "Serial stop bits")
 	String stopbits() default "ONE";
+
+	@AttributeDefinition(name = "Selected data alarms mask")
+	int dataAlarmMask() default BmsMonitoringModbusMap.ALL_DATA_ALARM_MASK;
 
 	String webconsole_configurationFactory_nameHint() default "BMS Modbus Server [{id}]";
 }

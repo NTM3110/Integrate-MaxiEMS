@@ -3,12 +3,14 @@ package io.openems.edge.bms.service.alarms.implement;
 import java.util.EnumMap;
 import java.util.Map;
 
+import io.openems.edge.bms.service.monitoring.model.AlarmProcessorSettings;
+import io.openems.edge.bms.service.monitoring.model.AlarmProcessorSettings.Margin;
 import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot.Alarm;
 
 /** Versioned lifecycle policy applied after instantaneous alarm evaluation. */
 public final class AlarmLifecyclePolicy {
 
-	public static final int VERSION = 2;
+	public static final int VERSION = 3;
 
 	public enum HysteresisUnit {
 		ABSOLUTE, THRESHOLD_FRACTION
@@ -20,9 +22,7 @@ public final class AlarmLifecyclePolicy {
 			if (raiseSamples < 1 || clearSamples < 1) {
 				throw new IllegalArgumentException("Alarm debounce samples must be positive");
 			}
-			if (!Double.isFinite(hysteresis) || hysteresis < 0) {
-				throw new IllegalArgumentException("Alarm hysteresis must be finite and non-negative");
-			}
+			validateHysteresis(hysteresis);
 		}
 	}
 
@@ -36,25 +36,51 @@ public final class AlarmLifecyclePolicy {
 	}
 
 	public static AlarmLifecyclePolicy defaults() {
+		return create(1, Map.of());
+	}
+
+	static AlarmProcessorSettings settings(AlarmConfig config) {
+		return new AlarmProcessorSettings(config.enabled(), config.pollSeconds(), config.clearSamples(), Map.ofEntries(
+				Map.entry(Margin.LOW_CELL_VOLTAGE, config.lowCellVoltageClearHysteresisPct()),
+				Map.entry(Margin.HIGH_CELL_VOLTAGE, config.highCellVoltageClearHysteresisPct()),
+				Map.entry(Margin.BATTERY_VOLTAGE_LOW, config.batteryVoltageLowClearHysteresisV()),
+				Map.entry(Margin.BATTERY_VOLTAGE_HIGH, config.batteryVoltageHighClearHysteresisV()),
+				Map.entry(Margin.CELL_RESISTANCE, config.cellResistanceClearHysteresisPct()),
+				Map.entry(Margin.CELL_TEMPERATURE, config.cellTemperatureClearHysteresisC()),
+				Map.entry(Margin.FLOAT_CHARGE_OVERCURRENT, config.floatChargeOvercurrentClearHysteresisPct()),
+				Map.entry(Margin.CHARGE_OVERCURRENT, config.chargeOvercurrentClearHysteresisPct()),
+				Map.entry(Margin.LOW_SOC, config.lowSocClearHysteresisPercentagePoints()),
+				Map.entry(Margin.HIGH_AMBIENT_TEMPERATURE, config.highAmbientTemperatureClearHysteresisC()),
+				Map.entry(Margin.MIDPOINT_VOLTAGE, config.midpointVoltageClearHysteresisV())));
+	}
+
+	static AlarmLifecyclePolicy fromSettings(AlarmProcessorSettings settings) {
+		var margins = new EnumMap<Alarm, Double>(Alarm.class);
+		settings.recoveryMargins().forEach((margin, value) -> margins.put(margin.alarm(), value));
+		return create(settings.clearSamples(), margins);
+	}
+
+	private static AlarmLifecyclePolicy create(int clearSamples, Map<Alarm, Double> margins) {
 		var rules = new EnumMap<Alarm, Rule>(Alarm.class);
-		put(rules, Alarm.LOW_CELL_VOLTAGE, 3, 3, 0.01, HysteresisUnit.THRESHOLD_FRACTION, false);
-		put(rules, Alarm.HIGH_CELL_VOLTAGE, 3, 3, 0.01, HysteresisUnit.THRESHOLD_FRACTION, false);
-		put(rules, Alarm.BATTERY_VOLTAGE_LOW, 3, 3, 2.0, HysteresisUnit.ABSOLUTE, false);
-		put(rules, Alarm.BATTERY_VOLTAGE_HIGH, 3, 3, 2.0, HysteresisUnit.ABSOLUTE, false);
-		put(rules, Alarm.CELL_RESISTANCE, 3, 3, 0.05, HysteresisUnit.THRESHOLD_FRACTION, false);
-		put(rules, Alarm.CELL_TEMPERATURE, 3, 3, 1.0, HysteresisUnit.ABSOLUTE, false);
-		put(rules, Alarm.FLOAT_CHARGE_OVERCURRENT, 3, 3, 0.05, HysteresisUnit.THRESHOLD_FRACTION, false);
-		put(rules, Alarm.CHARGE_OVERCURRENT, 3, 3, 0.05, HysteresisUnit.THRESHOLD_FRACTION, false);
-		put(rules, Alarm.LOW_SOC, 3, 3, 2.0, HysteresisUnit.ABSOLUTE, false);
-		put(rules, Alarm.HIGH_AMBIENT_TEMPERATURE, 3, 3, 2.0, HysteresisUnit.ABSOLUTE, false);
-		put(rules, Alarm.MIDPOINT_VOLTAGE, 3, 3, 0.5, HysteresisUnit.ABSOLUTE, false);
-		put(rules, Alarm.SENSOR_MODULE_FAILURE, 1, 3, 0, HysteresisUnit.ABSOLUTE, false);
+		for (var alarm : Alarm.values()) {
+			var unit = switch (alarm) {
+			case LOW_CELL_VOLTAGE, HIGH_CELL_VOLTAGE, CELL_RESISTANCE,
+					FLOAT_CHARGE_OVERCURRENT, CHARGE_OVERCURRENT -> HysteresisUnit.THRESHOLD_FRACTION;
+			default -> HysteresisUnit.ABSOLUTE;
+			};
+			double margin = margins.getOrDefault(alarm, 0.0);
+			validateHysteresis(margin);
+			double normalized = unit == HysteresisUnit.THRESHOLD_FRACTION ? margin / 100.0 : margin;
+			int raiseSamples = alarm == Alarm.SENSOR_MODULE_FAILURE ? 1 : 3;
+			rules.put(alarm, new Rule(raiseSamples, clearSamples, normalized, unit, false));
+		}
 		return new AlarmLifecyclePolicy(rules);
 	}
 
-	private static void put(EnumMap<Alarm, Rule> rules, Alarm alarm, int raise, int clear,
-			double hysteresis, HysteresisUnit unit, boolean latching) {
-		rules.put(alarm, new Rule(raise, clear, hysteresis, unit, latching));
+	private static void validateHysteresis(double value) {
+		if (!Double.isFinite(value) || value < 0) {
+			throw new IllegalArgumentException("Alarm hysteresis must be finite and non-negative");
+		}
 	}
 
 	public Rule rule(Alarm alarm) {

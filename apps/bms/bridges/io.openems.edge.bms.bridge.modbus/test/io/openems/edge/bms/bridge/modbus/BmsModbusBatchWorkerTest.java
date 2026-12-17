@@ -3,18 +3,22 @@ package io.openems.edge.bms.bridge.modbus;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
+import java.util.stream.IntStream;
 
 import org.junit.Test;
 
@@ -174,7 +178,40 @@ public class BmsModbusBatchWorkerTest {
 	}
 
 	@Test
-	public void nextBatchStartsAfterAcknowledgementWithoutClockAdvancing() throws Exception {
+	public void shrinkingAStringDiscardsTheInProgressBatchAndSkipsRetiredCells() {
+		var ids = IntStream.rangeClosed(1, 110).mapToObj(cell -> "cell%03d".formatted(cell)).toList();
+		var reads = new ArrayList<String>();
+		var runningWorker = new AtomicReference<BmsModbusBatchWorker>();
+		var resize = new AtomicBoolean(true);
+		var routeResets = new AtomicInteger();
+		var worker = new BmsModbusBatchWorker(task -> {
+			reads.add(task.getParent().id());
+			if (resize.getAndSet(false)) {
+				for (var retired : ids.subList(40, 110)) {
+					runningWorker.get().removeProtocol(retired);
+				}
+			}
+			return ExecuteState.OK;
+		}, elements -> {}, () -> 1, System::currentTimeMillis, batch -> {}, batch -> true,
+				routeResets::incrementAndGet);
+		runningWorker.set(worker);
+		worker.setResponseTiming(0, 0);
+		ids.forEach(id -> worker.addProtocol(id, protocol(id)));
+		worker.addProtocol("tc", protocol("tc"));
+
+		assertNull(worker.executeBatch());
+		assertEquals(List.of("cell001"), reads);
+		assertEquals(0, routeResets.get());
+		reads.clear();
+		var expected = new ArrayList<>(ids.subList(0, 40));
+		expected.add("tc");
+		var batch = worker.executeBatch();
+		assertEquals(expected, reads);
+		assertEquals(Set.copyOf(expected), batch.outcomes().keySet());
+	}
+
+	@Test
+	public void nextBatchWaitsForAcknowledgementEvenAfterMembershipChanges() throws Exception {
 		var clock = new AtomicLong(1000);
 		var reads = new AtomicInteger();
 		var completed = new CountDownLatch(1);
@@ -185,17 +222,19 @@ public class BmsModbusBatchWorkerTest {
 		}, elements -> {}, () -> 1, clock::get,
 				batch -> completed.countDown(), batch -> batch.batchId() == 1 && acknowledged.get());
 		worker.addProtocol("a", protocol("a"));
+		worker.addProtocol("b", protocol("b"));
 		worker.start("test");
 		try {
 			assertEquals(true, completed.await(2, TimeUnit.SECONDS));
+			worker.removeProtocol("b");
 			Thread.sleep(250);
-			assertEquals(1, reads.get());
+			assertEquals(2, reads.get());
 			acknowledged.set(true);
 			var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
-			while (reads.get() < 2 && System.nanoTime() < deadline) {
+			while (reads.get() < 3 && System.nanoTime() < deadline) {
 				Thread.sleep(10);
 			}
-			assertEquals(2, reads.get());
+			assertEquals(3, reads.get());
 		} finally {
 			worker.stop();
 		}

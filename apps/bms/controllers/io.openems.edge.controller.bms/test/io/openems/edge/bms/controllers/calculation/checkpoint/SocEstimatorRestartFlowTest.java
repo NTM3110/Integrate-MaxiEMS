@@ -25,7 +25,7 @@ public class SocEstimatorRestartFlowTest {
 	private static final String REFERENCE_IDENTITY = new BaselineSelection(42L,60L,1,java.time.Instant.ofEpochMilli(1)).estimatorKey();
 	private static final BaselineSelection REFERENCE = new BaselineSelection(42L,60L,1,java.time.Instant.ofEpochMilli(1));
 	private static final double MEASURED_CAPACITY_AH = 180d;
-	private static final double DISCHARGE_CURRENT_A = 18d;
+	private static final double DISCHARGE_CURRENT_A = -18d;
 	private static final long STARTED_AT = 1_000L;
 	private static final long AFTER_ONE_HOUR = STARTED_AT + 3_600_000L;
 	private static final long AFTER_RESTART_AND_HALF_HOUR = AFTER_ONE_HOUR + 1_800_000L;

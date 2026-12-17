@@ -21,9 +21,6 @@ import org.osgi.service.metatype.annotations.ObjectClassDefinition;
 			description = "Automatic session expiry is disabled. Kept for configuration compatibility; sessions remain valid until explicit logout/revocation or account disablement.")
 	int sessionLifetimeHours() default 0;
 
-	@AttributeDefinition(name = "Minimum password length")
-	int minimumPasswordLength() default 12;
-
 	@AttributeDefinition(name = "Import legacy OpenMUC administrator",
 			description = "One-time migration. When no MaxiEMS platform user exists, imports account 1 from the configured OpenMUC endpoint and stores only its password hash.")
 	boolean importLegacyOpenmucAdministrator() default false;

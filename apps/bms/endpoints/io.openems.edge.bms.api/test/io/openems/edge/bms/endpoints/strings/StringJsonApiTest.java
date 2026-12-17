@@ -109,19 +109,43 @@ public class StringJsonApiTest {
 		var routes = new JsonApiBuilder();
 		api(Set.of(PlatformRole.PLATFORM_ADMIN), operations).buildJsonApiRoutes(routes);
 		var request = mutationParams(false);
+		request.addProperty("cellQty", 168);
 		request.addProperty("nominalCellVoltageV", 1.2);
 		request.addProperty("ratedVoltageV", 220);
 		request.addProperty("ratedCapacity", 125);
 		request.addProperty("chargeCurrentLimitA", 50);
 		assertTrue(call(routes, StringJsonApi.CREATE, request).has("result"));
+		assertEquals(168, operations.lastCreate.cellQty());
 		assertEquals(1.2, operations.lastCreate.nominalCellVoltageV(), 0);
 		assertEquals(Integer.valueOf(220), operations.lastCreate.ratedVoltageV());
 		operations.listed = operations.lastCreate;
 		var result = call(routes, StringJsonApi.LIST, tokenParams()).getAsJsonObject("result")
 				.getAsJsonArray("strings").get(0).getAsJsonObject();
+		assertEquals(168, result.get("cellQty").getAsInt());
 		assertEquals(1.2, result.get("nominalCellVoltageV").getAsDouble(), 0);
 		assertEquals(220, result.get("ratedVoltageV").getAsInt());
 		assertEquals(12.5, result.get("chargeCurrentLimitA").getAsDouble(), 0);
+	}
+
+	@Test
+	public void cellQuantityRejectsFractionalAndOverflowingInputsBeforeMutation() throws Exception {
+		var operations = new Operations();
+		var routes = new JsonApiBuilder();
+		api(Set.of(PlatformRole.PLATFORM_ADMIN), operations).buildJsonApiRoutes(routes);
+		for (var method : List.of(StringJsonApi.CREATE, StringJsonApi.UPDATE)) {
+			var request = mutationParams(StringJsonApi.UPDATE.equals(method));
+			request.addProperty("cellQty", 168.5);
+			assertErrorContains(call(routes, method, request), "Cell quantity must be a whole number");
+			request.addProperty("cellQty", 4_294_967_464L);
+			assertErrorContains(call(routes, method, request), "Cell quantity must be a whole number");
+		}
+		assertEquals(0, operations.creates);
+		assertEquals(0, operations.updates);
+
+		var update = mutationParams(true);
+		update.addProperty("cellQty", "168");
+		assertTrue(call(routes, StringJsonApi.UPDATE, update).has("result"));
+		assertEquals(168, operations.lastUpdate.cellQty());
 	}
 
 	@Test
@@ -205,7 +229,9 @@ public class StringJsonApiTest {
 		var detail = call(builder, StringJsonApi.GET_DATA, indexParams()).getAsJsonObject("result");
 		assertEquals("str1", detail.get("id").getAsString());
 		assertEquals("DISABLED", detail.get("socCheckpointPolicy").getAsString());
-		assertEquals("POSITIVE", detail.get("dischargeCurrentDirection").getAsString());
+		assertEquals("NEGATIVE", detail.get("dischargeCurrentDirection").getAsString());
+		assertEquals(0.1, detail.getAsJsonObject("stringData").get("stringCurrent").getAsDouble(), 0d);
+		assertEquals(-0.1, detail.getAsJsonObject("stringData").get("tcCurrentA").getAsDouble(), 0d);
 		assertEquals(126.2, detail.getAsJsonObject("stringData").get("midpointVoltage").getAsDouble(), 0.001);
 		assertEquals(126.2, detail.getAsJsonObject("stringData").get("midpointLeftVoltage").getAsDouble(), 0.001);
 		assertEquals(126.8, detail.getAsJsonObject("stringData").get("midpointRightVoltage").getAsDouble(), 0.001);
@@ -287,6 +313,28 @@ public class StringJsonApiTest {
 		call(builder, StringJsonApi.UPDATE, update);
 		assertEquals(io.openems.edge.bms.service.discharge.model.DischargeCurrentDirection.POSITIVE,
 				operations.lastUpdate.dischargeCurrentDirection());
+	}
+
+	@Test
+	public void stringOffsetAcceptsOnlySignedDeciampSteps() throws Exception {
+		var operations = new Operations();
+		var builder = new JsonApiBuilder();
+		api(Set.of(PlatformRole.PLATFORM_ADMIN), operations).buildJsonApiRoutes(builder);
+		var update = mutationParams(true);
+
+		update.addProperty("tcCurrentOffsetA", -0.5);
+		call(builder, StringJsonApi.UPDATE, update);
+		assertEquals(Integer.valueOf(-5), operations.lastUpdate.tcCurrentOffsetRaw());
+
+		update.addProperty("tcCurrentOffsetA", 0);
+		call(builder, StringJsonApi.UPDATE, update);
+		assertEquals(Integer.valueOf(0), operations.lastUpdate.tcCurrentOffsetRaw());
+
+		update.addProperty("tcCurrentOffsetA", 0.05);
+		assertErrorContains(call(builder, StringJsonApi.UPDATE, update), "0.1 A steps");
+		update.addProperty("tcCurrentOffsetA", 3276.8);
+		assertErrorContains(call(builder, StringJsonApi.UPDATE, update), "between -3276.7 and 3276.7 A");
+		assertEquals(2, operations.updates);
 	}
 
 	private static void assertErrorContains(JsonObject response, String expected) {
@@ -386,8 +434,8 @@ public class StringJsonApiTest {
 		var soh = new EstimatorProvenance("AUTHORITATIVE_BASELINE", "PUBLISHED_BASELINE",
 				EstimatorQuality.AUTHORITATIVE, "published", reference);
 		return new Detail(definition(), true, "ACTIVE",
-				new StringData(25d, -0.15, 99d, 90d, 253d, 126.2, 2.3, 25d, 1800d, 2.3, 1,
-						2.3, 1, 25d, 1, 25d, 1, 1800, 1, 1800, 1, soc, soh),
+				new StringData(25d, 0.1, 99d, 90d, 253d, 126.2, 2.3, 25d, 1800d, 2.3, 1,
+						2.3, 1, 25d, 1, 25d, 1, 1800, 1, 1800, 1, soc, soh, -0.1),
 				List.of(new CellData(1, 2.3, 25d, 1800, 99d, 90d, 0.004, "TA warning", soc, soh,
 						9L, 1L, "RETAINED")),
 				new CalculationStatus(true, 1, 1, 1.8, 2.3, 1800, null, 7L, 10L, 0, false,

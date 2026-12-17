@@ -26,5 +26,8 @@ import org.osgi.service.metatype.annotations.ObjectClassDefinition;
 	@AttributeDefinition(name = "Modbus Unit-ID", description = "The Unit-ID of the Modbus device. Range: 1-100")
 	int modbusUnitId() default 1;
 
+	@AttributeDefinition(name = "TC current offset (0.1 A)", description = "Signed offset managed by Battery String Setup. -32768 inherits the legacy port offset.")
+	int tcCurrentOffsetRaw() default BmsHuasuTc.LEGACY_CURRENT_OFFSET;
+
 	String webconsole_configurationFactory_nameHint() default "BMS Huasu TC-module [{id}]";
 }

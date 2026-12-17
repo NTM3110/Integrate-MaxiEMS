@@ -20,7 +20,8 @@ public sealed record OpenEmsManagedCheckpointEntry(
     string? ComponentId,
     string FactoryPid,
     OpenEmsComponentSnapshot? Before,
-    ImmutableArray<string> ManagedProperties);
+    ImmutableArray<string> ManagedProperties,
+    bool AllowRrd4jRemoval = false);
 
 public sealed record OpenEmsManagedCheckpoint(
     ImmutableArray<OpenEmsManagedCheckpointEntry> Entries);

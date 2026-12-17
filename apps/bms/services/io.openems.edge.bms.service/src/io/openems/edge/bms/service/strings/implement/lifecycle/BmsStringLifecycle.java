@@ -1,5 +1,7 @@
 package io.openems.edge.bms.service.strings.implement.lifecycle;
 
+import static io.openems.edge.bms.service.strings.model.BmsStringModels.MAX_CELL_QUANTITY;
+
 import io.openems.edge.bms.service.strings.model.BmsStringModels;
 
 import java.util.ArrayList;
@@ -20,10 +22,14 @@ import org.osgi.service.cm.Configuration;
 import org.osgi.service.cm.ConfigurationAdmin;
 import org.osgi.service.component.annotations.Component;
 import org.osgi.service.component.annotations.Reference;
+import org.osgi.service.component.annotations.ReferenceCardinality;
+import org.osgi.service.component.annotations.ReferencePolicy;
 
 import io.openems.common.utils.ConfigUtils;
+import io.openems.edge.bms.drivers.huasu.tc.BmsHuasuTc;
 import io.openems.edge.bms.service.calculation.model.EstimatorMode;
 import io.openems.edge.bms.service.discharge.model.DischargeCurrentDirection;
+import io.openems.edge.bms.service.maintenance.contracts.TcCurrentOffsetService;
 import io.openems.edge.bms.service.strings.model.BmsStringModels.Definition;
 import io.openems.edge.bms.service.serial.implement.SerialResourceGate;
 
@@ -40,14 +46,18 @@ public class BmsStringLifecycle {
 	private static final String CALCULATOR_FACTORY = "Controller.BmsHuasuTc.BulkCreator";
 	private static final String MONITORING_FACTORY = "Controller.Bms.Monitoring";
 	private static final int TC_UNIT_ID = 206;
+	private static final int MAX_MODBUS_UNIT_ID = 247;
 	private static final String NOMINAL_CELL_VOLTAGE = "maxiems.nominalCellVoltageV";
 	private static final String RATED_VOLTAGE = "maxiems.ratedVoltageV";
+	private static final String TC_CURRENT_OFFSET_RAW = "tcCurrentOffsetRaw";
 	private static final Pattern TC_ID = Pattern.compile("bmsHuasuTc-str(\\d+)");
 
 	@Reference
 	private ConfigurationAdmin configurationAdmin;
 	@Reference
 	private BmsStringReadinessDiagnostics readinessDiagnostics;
+	@Reference(cardinality = ReferenceCardinality.OPTIONAL, policy = ReferencePolicy.DYNAMIC)
+	private volatile TcCurrentOffsetService legacyTcOffsets;
 
 	public synchronized Definition create(Definition request) throws Exception {
 		synchronized (SerialResourceGate.LOCK) {
@@ -59,8 +69,9 @@ public class BmsStringLifecycle {
 		if (request.stringIndex() < 1) {
 			throw new IllegalArgumentException("String ID must use a positive index, for example str1");
 		}
-		var definition = withStringName(request, "str" + request.stringIndex()).withCurrentDirection(
-				request.dischargeCurrentDirection() == null ? DischargeCurrentDirection.POSITIVE : request.dischargeCurrentDirection());
+		var definition = withStringName(request, "str" + request.stringIndex())
+				.withCurrentDirection(DischargeCurrentDirection.NEGATIVE)
+				.withTcCurrentOffsetRaw(request.tcCurrentOffsetRaw() == null ? 0 : request.tcCurrentOffsetRaw());
 		this.validate(definition);
 		this.readinessDiagnostics.start("CREATE", definition, Set.of());
 		return this.createComponents(definition);
@@ -89,7 +100,7 @@ public class BmsStringLifecycle {
 			calculator.update(calculatorProperties(definition));
 			var monitoring = this.configurationAdmin.createFactoryConfiguration(MONITORING_FACTORY, "?");
 			created.add(monitoring);
-			monitoring.update(monitoringProperties(definition, true));
+			monitoring.update(monitoringProperties(definition));
 			this.readinessDiagnostics.configAdminCompleted(definition.stringIndex());
 			return definition;
 		} catch (Exception e) {
@@ -113,8 +124,13 @@ public class BmsStringLifecycle {
 			throw new IllegalArgumentException("String index is required for an update");
 		}
 		var previous = this.get(request.stringIndex());
-		var definition = withStringName(request, previous.stringName()).withCurrentDirection(
-				request.dischargeCurrentDirection() == null ? previous.dischargeCurrentDirection() : request.dischargeCurrentDirection());
+		var definition = withStringName(request, previous.stringName()).withCurrentDirection(DischargeCurrentDirection.NEGATIVE);
+		if (definition.tcCurrentOffsetRaw() == null) {
+			if (previous.tcCurrentOffsetRaw() == null && !Objects.equals(previous.bridgeId(), definition.bridgeId())) {
+				throw new IllegalArgumentException("Set the TC current offset before changing the serial port");
+			}
+			definition = definition.withTcCurrentOffsetRaw(previous.tcCurrentOffsetRaw());
+		}
 		this.validateUpdate(definition);
 		if (definition.startTaUnitId() != previous.startTaUnitId()) {
 			throw new IllegalArgumentException("Changing the TA Modbus start unit ID is not supported");
@@ -138,7 +154,8 @@ public class BmsStringLifecycle {
 				request.boostVoltage(), request.rNew(), request.highResistanceThreshold(),
 				request.highTemperatureThreshold(), request.lowVoltageThreshold(), request.highVoltageThreshold(),
 				request.bridgeId(), request.startTaUnitId(), request.socCheckpointPolicy(), request.dischargeCurrentDirection(),
-				request.floatVoltageToleranceV(), request.boostVoltageToleranceV(), request.nominalCellVoltageV(), request.ratedVoltageV());
+				request.floatVoltageToleranceV(), request.boostVoltageToleranceV(), request.nominalCellVoltageV(), request.ratedVoltageV(),
+				request.tcCurrentOffsetRaw());
 	}
 
 	private ReconciliationPlan reconciliationPlan(Definition definition) throws Exception {
@@ -165,7 +182,6 @@ public class BmsStringLifecycle {
 		desired.put(calculatorId, new DesiredConfiguration(CALCULATOR_FACTORY, calculatorId, null, null, 0, false));
 		var monitoringId = "ctrlBmsMonitoring-" + definition.id();
 		desired.put(monitoringId, new DesiredConfiguration(MONITORING_FACTORY, monitoringId, null, null, 0, false));
-		var dischargeCurrentDirection = definition.dischargeCurrentDirection().name();
 		var estimatorMode = existingEstimatorMode(byId.get(calculatorId));
 
 		var retained = new LinkedHashSet<String>();
@@ -191,12 +207,8 @@ public class BmsStringLifecycle {
 				continue;
 			}
 			retained.add(entry.getKey());
-			var expected = this.desiredProperties(primary, entry.getValue(), definition, false);
-			if (MONITORING_FACTORY.equals(entry.getValue().factoryPid())) {
-				expected.put("dischargeCurrentDirection", dischargeCurrentDirection);
-			}
+			var expected = this.desiredProperties(primary, entry.getValue(), definition);
 			if (CALCULATOR_FACTORY.equals(entry.getValue().factoryPid())) {
-				expected.put("dischargeCurrentDirection", dischargeCurrentDirection);
 				expected.put("estimatorMode", estimatorMode);
 			}
 			var existing = primary.getProperties();
@@ -224,31 +236,6 @@ public class BmsStringLifecycle {
 				Set.copyOf(retained));
 	}
 
-	private static String existingDirection(List<Configuration> monitoringConfigurations,
-			List<Configuration> calculatorConfigurations) {
-		var direction = validDirection(monitoringConfigurations);
-		if (direction == null) {
-			direction = validDirection(calculatorConfigurations);
-		}
-		return direction == null ? DischargeCurrentDirection.POSITIVE.name() : direction;
-	}
-
-	private static String validDirection(List<Configuration> configurations) {
-		if (configurations == null) return null;
-		for (var configuration : configurations) {
-			var properties = configuration.getProperties();
-			if (properties == null) continue;
-			var direction = properties.get("dischargeCurrentDirection");
-			if (direction == null) continue;
-			try {
-				return DischargeCurrentDirection.parse(string(direction)).name();
-			} catch (IllegalArgumentException ignored) {
-				// Missing/obsolete values are repaired to a valid persisted direction.
-			}
-		}
-		return null;
-	}
-
 	private static String existingEstimatorMode(List<Configuration> calculatorConfigurations) {
 		if (calculatorConfigurations != null) {
 			for (var configuration : calculatorConfigurations) {
@@ -265,10 +252,10 @@ public class BmsStringLifecycle {
 	}
 
 	private Dictionary<String, Object> desiredProperties(Configuration configuration, DesiredConfiguration desired,
-			Definition definition, boolean includeMonitoringDirectionDefault) {
+			Definition definition) {
 		if (CALCULATOR_FACTORY.equals(desired.factoryPid())) return calculatorProperties(definition);
 		if (MONITORING_FACTORY.equals(desired.factoryPid())) {
-			return monitoringProperties(definition, includeMonitoringDirectionDefault);
+			return monitoringProperties(definition);
 		}
 		var properties = componentProperties(configuration.getPid(), desired.id(), desired.alias(), desired.bridgeId(),
 				desired.unitId());
@@ -289,7 +276,7 @@ public class BmsStringLifecycle {
 			for (var desired : plan.creates()) {
 				var configuration = this.configurationAdmin.createFactoryConfiguration(desired.factoryPid(), "?");
 				created.add(configuration);
-				configuration.update(this.desiredProperties(configuration, desired, plan.definition(), true));
+				configuration.update(this.desiredProperties(configuration, desired, plan.definition()));
 			}
 			for (var configuration : plan.deletes()) {
 				var snapshot = new DeletedConfiguration(configuration.getFactoryPid(),
@@ -323,9 +310,7 @@ public class BmsStringLifecycle {
 
 	private void validateUpdate(Definition definition) throws Exception {
 		if (definition.stringName() == null || definition.stringName().isBlank()) throw new IllegalArgumentException("String name is required");
-		if (definition.cellQty() < 1 || definition.cellQty() > 200) throw new IllegalArgumentException("Cell quantity must be between 1 and 200");
-		if (definition.bridgeId() == null || definition.bridgeId().isBlank()) throw new IllegalArgumentException("A dedicated Modbus bridge is required");
-		if (definition.startTaUnitId() < 1 || definition.startTaUnitId() + definition.cellQty() - 1 > 247) throw new IllegalArgumentException("TA Modbus unit range is invalid");
+		validateCellConfiguration(definition);
 		this.rejectReservedBridge(definition.bridgeId());
 	}
 
@@ -374,15 +359,25 @@ public class BmsStringLifecycle {
 			var matcher = TC_ID.matcher(string(properties.get("id")));
 			if (matcher.matches()) {
 				var index = Integer.parseInt(matcher.group(1));
-				var owned = List.of(this.stringConfigurations(index));
-				var direction = existingDirection(
-						owned.stream().filter(c -> MONITORING_FACTORY.equals(c.getFactoryPid())).toList(),
-						owned.stream().filter(c -> CALCULATOR_FACTORY.equals(c.getFactoryPid())).toList());
-				result.add(fromProperties(index, properties).withCurrentDirection(DischargeCurrentDirection.parse(direction)));
+				var definition = fromProperties(index, properties).withCurrentDirection(DischargeCurrentDirection.NEGATIVE);
+				result.add(this.withLegacyTcOffset(definition));
 			}
 		}
 		result.sort(java.util.Comparator.comparing(Definition::stringIndex));
 		return result;
+	}
+
+	private Definition withLegacyTcOffset(Definition definition) {
+		var legacy = this.legacyTcOffsets;
+		if (definition.tcCurrentOffsetRaw() != null || legacy == null) {
+			return definition;
+		}
+		try {
+			return definition.withTcCurrentOffsetRaw(legacy.offsetRaw(definition.bridgeId()));
+		} catch (IllegalStateException unavailable) {
+			// ConfigAdmin still lists strings while the legacy database is unreachable.
+			return definition;
+		}
 	}
 
 	public Definition get(int stringIndex) throws Exception {
@@ -412,10 +407,8 @@ public class BmsStringLifecycle {
 		var monitoring = this.configurationAdmin.listConfigurations(monitoringFilter);
 		monitoring = monitoring == null ? new Configuration[0] : monitoring;
 
-		var direction = existingDirection(List.of(monitoring), List.of(calculators));
 		var estimatorMode = existingEstimatorMode(List.of(calculators));
 		var expected = calculatorProperties(definition);
-		expected.put("dischargeCurrentDirection", direction);
 		expected.put("estimatorMode", estimatorMode);
 		if (version != null) expected.put("configVersionId", version);
 		if (calculators.length == 0) {
@@ -435,13 +428,12 @@ public class BmsStringLifecycle {
 				calculators[i].delete();
 			}
 		}
-		this.reconcileMonitoring(definition, direction, monitoring);
+		this.reconcileMonitoring(definition, monitoring);
 	}
 
-	private void reconcileMonitoring(Definition definition, String direction, Configuration[] configurations)
+	private void reconcileMonitoring(Definition definition, Configuration[] configurations)
 			throws Exception {
-		var expected = monitoringProperties(definition, false);
-		expected.put("dischargeCurrentDirection", direction);
+		var expected = monitoringProperties(definition);
 		if (configurations.length == 0) {
 			var monitoring = this.configurationAdmin.createFactoryConfiguration(MONITORING_FACTORY, "?");
 			monitoring.update(expected);
@@ -458,13 +450,31 @@ public class BmsStringLifecycle {
 
 	private void validate(Definition definition) throws Exception {
 		if (definition.stringName() == null || definition.stringName().isBlank()) throw new IllegalArgumentException("String name is required");
-		if (definition.cellQty() < 1 || definition.cellQty() > 200) throw new IllegalArgumentException("Cell quantity must be between 1 and 200");
-		if (definition.bridgeId() == null || definition.bridgeId().isBlank()) throw new IllegalArgumentException("A dedicated Modbus bridge is required");
-		if (definition.startTaUnitId() < 1 || definition.startTaUnitId() + definition.cellQty() - 1 > 247) throw new IllegalArgumentException("TA Modbus unit range is invalid");
+		validateCellConfiguration(definition);
 		if (this.list().stream().anyMatch(value -> value.stringIndex() == definition.stringIndex())) throw new IllegalArgumentException("String ID str" + definition.stringIndex() + " already exists");
 		this.rejectReservedBridge(definition.bridgeId());
 
 		this.validateAllocation(definition, null);
+	}
+
+	private static void validateCellConfiguration(Definition definition) {
+		var cellQty = definition.cellQty();
+		if (cellQty < 1 || cellQty > MAX_CELL_QUANTITY) {
+			throw new IllegalArgumentException("Cell quantity must be between 1 and " + MAX_CELL_QUANTITY);
+		}
+		if (definition.bridgeId() == null || definition.bridgeId().isBlank()) {
+			throw new IllegalArgumentException("A dedicated Modbus bridge is required");
+		}
+		var firstUnit = definition.startTaUnitId();
+		var lastUnit = (long) firstUnit + cellQty - 1;
+		if (firstUnit < 1 || lastUnit > MAX_MODBUS_UNIT_ID) {
+			throw new IllegalArgumentException("TA Modbus unit range " + firstUnit + "–" + lastUnit
+					+ " must fit within 1–" + MAX_MODBUS_UNIT_ID + " on one bridge");
+		}
+		if (firstUnit <= TC_UNIT_ID && lastUnit >= TC_UNIT_ID) {
+			throw new IllegalArgumentException("TA Modbus unit range " + firstUnit + "–" + lastUnit
+					+ " includes fixed TC unit " + TC_UNIT_ID);
+		}
 	}
 
 	private void rejectReservedBridge(String bridgeId) throws Exception {
@@ -558,14 +568,12 @@ public class BmsStringLifecycle {
 		properties.put("cellFloatVoltage", definition.floatVoltage());
 		properties.put("ratedResistanceUohm", Math.max(1, (int) Math.round(definition.rNew())));
 		properties.put("estimatorMode", EstimatorMode.AUTO.name());
-		properties.put("dischargeCurrentDirection", definition.dischargeCurrentDirection() == null
-				? "POSITIVE" : definition.dischargeCurrentDirection().name());
+		properties.put("dischargeCurrentDirection", DischargeCurrentDirection.NEGATIVE.name());
 		properties.put("socCheckpointPolicy", definition.socCheckpointPolicy().name());
 		return properties;
 	}
 
-	private static Dictionary<String, Object> monitoringProperties(Definition definition,
-			boolean includeDirectionDefault) {
+	private static Dictionary<String, Object> monitoringProperties(Definition definition) {
 		Dictionary<String, Object> properties = new Hashtable<>();
 		properties.put("id", "ctrlBmsMonitoring-" + definition.id());
 		properties.put("alias", "BMS monitoring " + definition.id());
@@ -573,8 +581,7 @@ public class BmsStringLifecycle {
 		properties.put("stringKey", definition.id());
 		properties.put("calculatorId", "ctrlBmsHuasuCalc-" + definition.id());
 		properties.put("configuredCellCount", definition.cellQty());
-		if (includeDirectionDefault) properties.put("dischargeCurrentDirection", definition.dischargeCurrentDirection() == null
-				? "POSITIVE" : definition.dischargeCurrentDirection().name());
+		properties.put("dischargeCurrentDirection", DischargeCurrentDirection.NEGATIVE.name());
 		return properties;
 	}
 
@@ -603,6 +610,9 @@ public class BmsStringLifecycle {
 			properties.put(NOMINAL_CELL_VOLTAGE, definition.nominalCellVoltageV());
 			properties.put(RATED_VOLTAGE, definition.ratedVoltageV());
 		}
+		if (definition.tcCurrentOffsetRaw() != null) {
+			properties.put(TC_CURRENT_OFFSET_RAW, definition.tcCurrentOffsetRaw());
+		}
 		properties.put("maxiems.floatVoltageToleranceV", definition.floatVoltageToleranceV());
 		properties.put("maxiems.boostVoltageToleranceV", definition.boostVoltageToleranceV());
 		properties.put("maxiems.stringName", definition.stringName()); properties.put("maxiems.cellQty", definition.cellQty());
@@ -625,7 +635,16 @@ public class BmsStringLifecycle {
 				properties.get("maxiems.floatVoltageToleranceV") == null ? 0.10 : decimal(properties.get("maxiems.floatVoltageToleranceV")),
 				properties.get("maxiems.boostVoltageToleranceV") == null ? 0.10 : decimal(properties.get("maxiems.boostVoltageToleranceV")),
 				properties.get(NOMINAL_CELL_VOLTAGE) == null ? null : decimal(properties.get(NOMINAL_CELL_VOLTAGE)),
-				properties.get(RATED_VOLTAGE) == null ? null : integer(properties.get(RATED_VOLTAGE)));
+				properties.get(RATED_VOLTAGE) == null ? null : integer(properties.get(RATED_VOLTAGE)),
+				readTcCurrentOffset(properties.get(TC_CURRENT_OFFSET_RAW)));
+	}
+
+	private static Integer readTcCurrentOffset(Object value) {
+		if (value == null) {
+			return null;
+		}
+		var raw = integer(value);
+		return raw == BmsHuasuTc.LEGACY_CURRENT_OFFSET ? null : raw;
 	}
 
 	private static String string(Object value) { return string(value, ""); }

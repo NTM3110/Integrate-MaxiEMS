@@ -36,7 +36,7 @@ public class SocEstimatorCheckpointValidatorTest {
 				"str2", 2, IDENTITY, MEASURED_AT + 1_000, 2_000).isEmpty());
 		assertTrue(SocEstimatorCheckpointValidator.restore(checkpoint(Map.of(1, cell(70), 2, cell(80))),
 				"str1", 2, "other", MEASURED_AT + 1_000, 2_000).isEmpty());
-		var wrongVersion = new SocEstimatorCheckpoint(3, "str1", 2, UUID.randomUUID(), 4, MEASURED_AT,
+		var wrongVersion = new SocEstimatorCheckpoint(2, "str1", 2, UUID.randomUUID(), 4, MEASURED_AT,
 				reference(), Map.of(1, cell(70), 2, cell(80)));
 		assertTrue(SocEstimatorCheckpointValidator.restore(wrongVersion,
 				"str1", 2, IDENTITY, MEASURED_AT + 1_000, 2_000).isEmpty());

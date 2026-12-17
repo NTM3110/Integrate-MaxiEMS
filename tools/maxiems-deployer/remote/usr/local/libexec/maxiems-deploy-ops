@@ -7,6 +7,8 @@ source "$COMMON"
 require_root
 
 readonly MANAGED_WEBSOCKET_CONFIG='/var/lib/maxiems/shared/config/Controller/Api/Websocket/maxiems.config'
+readonly MANAGED_CONFIG='/var/lib/maxiems/shared/config'
+readonly BOOT_FIRMWARE='/boot/firmware'
 
 is_legacy_managed_websocket() {
 	local config="$1"
@@ -219,6 +221,176 @@ snapshot_path() {
 	fi
 }
 
+require_boot_firmware_mount() {
+	[[ -d "$BOOT_FIRMWARE" && "$(/usr/bin/realpath -e -- "$BOOT_FIRMWARE")" == "$BOOT_FIRMWARE" ]] \
+		&& /usr/bin/mountpoint --quiet -- "$BOOT_FIRMWARE" \
+		|| die '/boot/firmware must be a mounted boot filesystem at its canonical path'
+}
+
+replace_boot_logo() (
+	local source="$1" destination="$2" temporary
+	temporary="$(/usr/bin/mktemp --tmpdir="$BOOT_FIRMWARE" '.maxiems-boot-logo.XXXXXXXX')" || return
+	trap '/usr/bin/rm -f -- "$temporary"' EXIT
+	# The firmware filesystem can be FAT, with permissions set by its mount options.
+	/usr/bin/cat -- "$source" > "$temporary" || return
+	/usr/bin/mv -fT -- "$temporary" "$destination"
+)
+
+install_boot_logos() (
+	[[ -f "$MAXIEMS_DEPLOY_LOCK/id" ]] || die 'boot logos require an active deployment transaction'
+	local release_id transaction assets logo destination
+	release_id="$(<"$MAXIEMS_DEPLOY_LOCK/id")"
+	require_release_exists "$release_id"
+	transaction="$(transaction_dir "$release_id")"
+	[[ -f "$transaction/status" ]] || die 'deployment transaction does not exist'
+	exec 9>"$transaction/boot-logos.lock"
+	/usr/bin/flock --exclusive 9
+	active_transaction_is "$release_id" && [[ ! -f "$transaction/boot-logos.closed" ]] \
+		|| die 'deployment transaction is not active'
+	[[ "$(/usr/bin/readlink -f -- "$MAXIEMS_ROOT/current")" == "$MAXIEMS_RELEASES/$release_id" ]] \
+		|| die 'current release was not activated'
+	require_boot_firmware_mount
+	assets="$MAXIEMS_RELEASES/$release_id/boot-logos"
+	[[ -d "$assets" && ! -L "$assets" ]] || die 'boot logo assets are missing from the active release'
+	local -a changed=()
+	for logo in logo.bmp logo_kernel.bmp; do
+		require_regular_no_symlink "$assets/$logo"
+		destination="$BOOT_FIRMWARE/$logo"
+		if [[ -e "$destination" || -L "$destination" ]]; then
+			[[ -f "$destination" && ! -L "$destination" ]] || die "unsafe boot logo destination: $destination"
+			if /usr/bin/cmp --silent -- "$assets/$logo" "$destination"; then
+				continue
+			fi
+		fi
+		changed+=("$logo")
+	done
+	(( ${#changed[@]} )) || return 0
+
+	if [[ ! -f "$transaction/boot-logos.snapshot" ]]; then
+		for logo in logo.bmp logo_kernel.bmp; do
+			snapshot_path "$transaction" "boot-$logo" "$BOOT_FIRMWARE/$logo"
+		done
+		/usr/bin/touch -- "$transaction/boot-logos.snapshot"
+		/usr/bin/sync -f -- "$transaction"
+	fi
+	for logo in "${changed[@]}"; do
+		replace_boot_logo "$assets/$logo" "$BOOT_FIRMWARE/$logo"
+	done
+	/usr/bin/sync -f -- "$BOOT_FIRMWARE"
+)
+
+close_boot_logo_installation() (
+	local transaction="$1" restore="${2:-false}" logo destination backup
+	exec 9>"$transaction/boot-logos.lock" || return
+	/usr/bin/flock --exclusive 9 || return
+	/usr/bin/touch -- "$transaction/boot-logos.closed" || return
+	[[ "$restore" == true && -f "$transaction/boot-logos.snapshot" ]] || return 0
+	require_boot_firmware_mount
+	for logo in logo.bmp logo_kernel.bmp; do
+		destination="$BOOT_FIRMWARE/$logo"
+		if [[ -f "$transaction/boot-$logo.present" ]]; then
+			backup="$transaction/boot-$logo.backup"
+			if [[ -L "$destination" ]] || ! /usr/bin/cmp --silent -- "$backup" "$destination"; then
+				replace_boot_logo "$backup" "$destination" || return
+			fi
+		else
+			/usr/bin/rm -f -- "$destination" || return
+		fi
+	done
+	/usr/bin/sync -f -- "$BOOT_FIRMWARE"
+)
+
+check_modbus_config_parents() {
+	local config="$1" path parent
+	parent="${config%/*}"
+	for path in "${parent%/*}" "$parent" "$config" "$config/Controller" "$config/Controller/Bms"; do
+		[[ ! -L "$path" && ( ! -e "$path" || -d "$path" ) ]] || die 'BMS Modbus server config path is unsafe'
+	done
+}
+
+snapshot_modbus_server_configs() {
+	local transaction="$1" config="$2" path
+	check_modbus_config_parents "$config"
+	local base="$config/Controller/Bms" backup="$transaction/bms-modbus-server-configs"
+	/usr/bin/mkdir -- "$backup"
+	# Felix encodes the named factory PID separator `~` on disk.
+	for path in "$base"/Modbus{Tcp,Server}{,.config,%007[eE]*,~*}; do
+		if [[ -e "$path" || -L "$path" ]]; then
+			/usr/bin/cp -a --no-dereference -- "$path" "$backup/"
+		fi
+	done
+}
+
+restore_modbus_server_configs() {
+	local transaction="$1" config="$2" path
+	local base="$config/Controller/Bms" backup="$transaction/bms-modbus-server-configs"
+	[[ -d "$backup" ]] || return 0
+	check_modbus_config_parents "$config"
+	for path in "$base"/Modbus{Tcp,Server}{,.config,%007[eE]*,~*}; do
+		/usr/bin/rm -rf -- "$path"
+	done
+	for path in "$backup"/*; do
+		if [[ -e "$path" || -L "$path" ]]; then
+			if [[ ! -d "$base" ]]; then
+				local owner group parent
+				owner="$(/usr/bin/stat -c %u -- "$path")"
+				group="$(/usr/bin/stat -c %g -- "$path")"
+				for parent in "$config" "$config/Controller" "$base"; do
+					[[ -d "$parent" ]] || /usr/bin/install -d -m 0750 -o "$owner" -g "$group" -- "$parent"
+				done
+			fi
+			/usr/bin/cp -a --no-dereference -- "$path" "$base/"
+		fi
+	done
+}
+
+require_modbus_server_migrated() {
+	local config="$1" path
+	check_modbus_config_parents "$config"
+	local base="$config/Controller/Bms"
+	for path in "$base"/ModbusTcp{,.config,%007[eE]*,~*}; do
+		if [[ -L "$path" || -f "$path" ]] || { [[ -d "$path" ]] &&
+			[[ -n "$(/usr/bin/find "$path" -name '*.config' -print -quit)" ]]; }; then
+			die 'Legacy Modbus server settings still exist after startup; migration incomplete'
+		fi
+	done
+}
+
+archive_modbus_server_snapshot() (
+	local transaction="$1" state="$2" backup path
+	[[ -d "$state" && ! -L "$state" ]] || die 'deployment state path is unsafe'
+	require_root_owned "$state"
+	local -a entries=()
+	shopt -s nullglob
+	for path in "$transaction"/bms-modbus-server-configs/* "$transaction"/{legacy,batch}-bms-serial-*.backup; do
+		entries+=("$path")
+	done
+	[[ "${#entries[@]}" -ne 0 ]] || return 0
+	backup="$(/usr/bin/mktemp --directory -- "$state/modbus-backup.XXXXXXXX")"
+	trap '/usr/bin/rm -rf -- "$backup"' EXIT
+	/usr/bin/cp -a --no-dereference -- "${entries[@]}" "$backup/"
+	/usr/bin/sync -f -- "$backup"
+	trap - EXIT
+	/usr/bin/printf 'Modbus config backup: %s\n' "$backup"
+)
+
+repair_modbus_server_for_transaction() {
+	[[ -f "$MAXIEMS_DEPLOY_LOCK/id" ]] || return 0
+	local release_id transaction repair
+	release_id="$(<"$MAXIEMS_DEPLOY_LOCK/id")"
+	validate_release_id "$release_id"
+	active_transaction_is "$release_id" || die 'deployment transaction is not active'
+	transaction="$(transaction_dir "$release_id")"
+	[[ -d "$transaction/bms-modbus-server-configs" ]] || die 'Modbus server settings were not snapshotted'
+	check_modbus_config_parents "$MANAGED_CONFIG"
+	repair="$(/usr/local/libexec/maxiems-bms-setup modbus-server-repair-needed)"
+	[[ "$repair" == 'yes' ]] || return 0
+	/usr/bin/systemctl stop maxiems-edge.service
+	! /usr/bin/systemctl is-active --quiet maxiems-edge.service || die 'Edge is still active; cannot repair Modbus server settings'
+	archive_modbus_server_snapshot "$transaction" "$MAXIEMS_DEPLOY_STATE"
+	/usr/local/libexec/maxiems-bms-setup repair-modbus-server
+}
+
 snapshot_service() {
 	local transaction="$1"
 	local service="$2"
@@ -312,7 +484,10 @@ begin_transaction() {
 	snapshot_path "$transaction" 'nginx-default' '/etc/nginx/sites-enabled/default'
 	snapshot_path "$transaction" 'legacy-nginx-maxicom' '/etc/nginx/sites-enabled/maxicom'
 	snapshot_path "$transaction" 'bms-deployment-profile' '/var/lib/maxiems/state/bms/deployment-profile'
+	snapshot_path "$transaction" 'bms-demo-real-bridges' '/var/lib/maxiems/state/bms/demo-real-bridge-settings.json'
+	/usr/bin/touch -- "$transaction/bms-demo-real-bridges-snapshotted"
 	snapshot_path "$transaction" 'managed-websocket-config' "$MANAGED_WEBSOCKET_CONFIG"
+	snapshot_modbus_server_configs "$transaction" "$MANAGED_CONFIG"
 	for index in 0 1 2; do
 		snapshot_path "$transaction" "legacy-bms-serial-$index" \
 			"/var/lib/maxiems/shared/config/Bridge/Modbus/Serial/maxiems-modbus${index}.config"
@@ -599,6 +774,8 @@ abort_transaction() {
 	active_transaction_is "$release_id" || die 'deployment transaction is not active'
 	local transaction
 	transaction="$(transaction_dir "$release_id")"
+	local boot_logo_rollback_failed=false
+	close_boot_logo_installation "$transaction" true || boot_logo_rollback_failed=true
 	local kiosk_managed=false
 	[[ -f "$transaction/kiosk-managed" ]] && kiosk_managed=true
 	if [[ "$kiosk_managed" == true ]]; then
@@ -610,6 +787,9 @@ abort_transaction() {
 		! /usr/bin/systemctl is-active --quiet maxiems-edge.service || die 'Edge is still active; cannot restore management credentials'
 	else
 		/usr/bin/systemctl stop maxiems-edge.service >/dev/null 2>&1 || true
+	fi
+	if [[ -d "$transaction/bms-modbus-server-configs" ]]; then
+		! /usr/bin/systemctl is-active --quiet maxiems-edge.service || die 'Edge is still active; cannot restore Modbus server settings'
 	fi
 	if [[ -f "$transaction/previous-release" ]]; then
 		local previous
@@ -677,7 +857,13 @@ abort_transaction() {
 			|| die 'Management credential rollback verification failed'
 	fi
 	restore_path "$transaction" 'bms-deployment-profile' '/var/lib/maxiems/state/bms/deployment-profile'
+	if [[ -f "$transaction/bms-demo-real-bridges-snapshotted" ]]; then
+		restore_path "$transaction" 'bms-demo-real-bridges' '/var/lib/maxiems/state/bms/demo-real-bridge-settings.json'
+	fi
 	restore_path "$transaction" 'managed-websocket-config' "$MANAGED_WEBSOCKET_CONFIG"
+	if [[ -d "$transaction/bms-modbus-server-configs" ]]; then
+		restore_modbus_server_configs "$transaction" "$MANAGED_CONFIG"
+	fi
 	for index in 0 1 2; do
 		restore_path "$transaction" "legacy-bms-serial-$index" \
 			"/var/lib/maxiems/shared/config/Bridge/Modbus/Serial/maxiems-modbus${index}.config"
@@ -701,6 +887,8 @@ abort_transaction() {
 	if [[ -f "$transaction/legacy-openems.present" ]]; then
 		restore_service "$transaction" 'openems.service'
 	fi
+	[[ "$boot_logo_rollback_failed" == false ]] \
+		|| die 'boot logo rollback failed; release and services were restored, retry rollback to restore the boot logos'
 	/usr/bin/printf 'rolled-back\n' > "$transaction/status"
 	/usr/bin/rm -rf -- "$MAXIEMS_DEPLOY_LOCK"
 }
@@ -712,13 +900,22 @@ commit_transaction() {
 	transaction="$(transaction_dir "$release_id")"
 	[[ "$(/usr/bin/readlink -f -- "${MAXIEMS_ROOT}/current")" == "${MAXIEMS_RELEASES}/${release_id}" ]] \
 		|| die 'current release was not activated'
+	require_modbus_server_migrated "$MANAGED_CONFIG"
+	close_boot_logo_installation "$transaction"
 	/usr/bin/touch -- "${MAXIEMS_RELEASES}/${release_id}/.maxiems-known-good"
 	/usr/bin/chmod 0444 -- "${MAXIEMS_RELEASES}/${release_id}/.maxiems-known-good"
+	local previous=''
 	if [[ -f "$transaction/previous-release" ]]; then
-		local previous
 		previous="$(<"$transaction/previous-release")"
-		/usr/bin/ln -sfn -- "${MAXIEMS_RELEASES}/${previous}" "${MAXIEMS_ROOT}/previous.next"
-		/usr/bin/mv -Tf -- "${MAXIEMS_ROOT}/previous.next" "${MAXIEMS_ROOT}/previous"
+		if [[ "$previous" == "$release_id" ]]; then
+			# An in-place profile migration keeps the existing rollback release.
+			local retained_previous
+			retained_previous="$(/usr/bin/readlink -f -- "${MAXIEMS_ROOT}/previous")"
+			previous="${retained_previous##*/}"
+		else
+			/usr/bin/ln -sfn -- "${MAXIEMS_RELEASES}/${previous}" "${MAXIEMS_ROOT}/previous.next"
+			/usr/bin/mv -Tf -- "${MAXIEMS_ROOT}/previous.next" "${MAXIEMS_ROOT}/previous"
+		fi
 	else
 		/usr/bin/rm -f -- "${MAXIEMS_ROOT}/previous"
 	fi
@@ -727,7 +924,7 @@ commit_transaction() {
 		[[ -d "$path" && ! -L "$path" ]] || continue
 		release="${path##*/}"
 		[[ "$release" == "$release_id" ]] && continue
-		[[ -f "$transaction/previous-release" && "$release" == "$(<"$transaction/previous-release")" ]] && continue
+		[[ "$release" == "$previous" ]] && continue
 		/usr/bin/rm -rf -- "$path"
 	done
 	/usr/bin/printf 'committed\n' > "$transaction/status"
@@ -851,10 +1048,17 @@ tailscale_action() {
 	esac
 }
 
+if [[ "$1" == bms-setup || "$1" == bms-migrate-demo-to-real || "$1" == bms-migrate-real-to-demo ]]; then
+	# Management bootstrap must run before a missing Modbus config can be seeded.
+	repair_modbus_server_for_transaction
+fi
+
 case "$1" in
 	install-prerequisites) install_prerequisites ;;
 	install-sway) /usr/local/libexec/maxiems-prerequisite-ops --install-sway ;;
 	install-chromium) /usr/local/libexec/maxiems-prerequisite-ops --install-chromium ;;
+	install-boot-logos) install_boot_logos ;;
+	kiosk-refresh) /usr/local/libexec/maxiems-kiosk-ops --refresh ;;
 	runtime-config)
 		/usr/local/libexec/maxiems-runtime-config-ops
 		if [[ "$2" == 'managed' ]]; then
@@ -864,6 +1068,7 @@ case "$1" in
 		;;
 	bms-setup) /usr/local/libexec/maxiems-bms-setup setup "$2" ;;
 	bms-migrate-demo-to-real) /usr/local/libexec/maxiems-bms-setup migrate-demo-to-real ;;
+	bms-migrate-real-to-demo) /usr/local/libexec/maxiems-bms-setup migrate-real-to-demo ;;
 	bms-ready) /usr/local/libexec/maxiems-bms-setup ready ;;
 	bootstrap-status) bootstrap_status ;;
 	current-release)

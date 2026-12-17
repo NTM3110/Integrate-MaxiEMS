@@ -38,16 +38,18 @@ internal static class InstalledDeploymentPreflight
         {
             throw new InvalidOperationException("Installed bridges have no deployment profile marker. Resolve the legacy profile before deployment; no changes were made.");
         }
-        if (migration == DeploymentProfileMigration.DemoToReal)
+        switch (migration)
         {
-            if (targetProfile != DeploymentTargetProfile.Real || profile is null)
-            {
+            case DeploymentProfileMigration.DemoToReal when targetProfile != DeploymentTargetProfile.Real || profile is null:
                 throw new InvalidOperationException("demo-to-real migration requires an installed demo/real profile and target real; no changes were made.");
-            }
-        }
-        else if (profile is not null && !profile.Equals(targetProfile.ToString(), StringComparison.OrdinalIgnoreCase))
-        {
-            throw new InvalidOperationException("Deployment profile differs from the installed profile. For demo to real, use --deploy-option real --migrate-profile demo-to-real. No changes were made.");
+            case DeploymentProfileMigration.RealToDemo when targetProfile != DeploymentTargetProfile.Demo || profile is null:
+                throw new InvalidOperationException("real-to-demo migration requires an installed real/demo profile and target demo; no changes were made.");
+            case DeploymentProfileMigration.None when profile is not null
+                && !profile.Equals(targetProfile.ToString(), StringComparison.OrdinalIgnoreCase):
+                var options = targetProfile == DeploymentTargetProfile.Real
+                    ? "--deploy-option real --migrate-profile demo-to-real"
+                    : "--deploy-option demo --migrate-profile real-to-demo";
+                throw new InvalidOperationException($"Deployment profile differs from the installed profile. Use {options}. No changes were made.");
         }
         if (configured && !resetAdministrator)
         {

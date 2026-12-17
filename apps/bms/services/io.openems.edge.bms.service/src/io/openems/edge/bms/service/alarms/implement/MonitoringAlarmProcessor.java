@@ -1,6 +1,7 @@
 package io.openems.edge.bms.service.alarms.implement;
 
 import io.openems.edge.bms.service.alarms.implement.persistence.MonitoringAlarmStore;
+import io.openems.edge.bms.service.alarms.implement.persistence.MonitoringAlarmStore.EvaluationTrace;
 
 import java.sql.SQLException;
 import java.nio.charset.StandardCharsets;
@@ -29,21 +30,26 @@ import org.slf4j.LoggerFactory;
 
 import io.openems.edge.bms.service.monitoring.contracts.BmsMonitoringSnapshotProvider;
 import io.openems.edge.bms.service.monitoring.contracts.MonitoringAlarmService;
+import io.openems.edge.bms.service.monitoring.model.AlarmProcessorSettings;
 import io.openems.edge.bms.service.persistence.implement.BmsDatabase;
 import io.openems.edge.bms.service.alarms.implement.persistence.MonitoringAlarmStore.SensorOutputState;
 
 /** Asynchronous alarm consumer; never runs JDBC on the OpenEMS scheduler. */
 @Designate(ocd = AlarmConfig.class)
-@Component(name = "Bms.Monitoring.Alarms", immediate = true, service = MonitoringAlarmService.class)
-public class MonitoringAlarmProcessor implements MonitoringAlarmService {
+@Component(name = AlarmConfig.PID, immediate = true,
+		service = { MonitoringAlarmService.class, AlarmProcessorRuntime.class })
+public class MonitoringAlarmProcessor implements MonitoringAlarmService, AlarmProcessorRuntime {
 
+	private static final long DEBUG_INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(10);
 	private final Logger log = LoggerFactory.getLogger(MonitoringAlarmProcessor.class);
 	private final CopyOnWriteArrayList<BmsMonitoringSnapshotProvider> providers = new CopyOnWriteArrayList<>();
 	private final Map<String, SourceIdentity> lastPolled = new ConcurrentHashMap<>();
 	private final Map<String, OutputSync> lastOutputSync = new ConcurrentHashMap<>();
 	private final Map<String, OutputSync> lastOutputFailure = new ConcurrentHashMap<>();
+	private final Map<String, Long> lastEvaluationLog = new ConcurrentHashMap<>();
+	private final Map<String, Long> lastHealthLog = new ConcurrentHashMap<>();
 	private long lastUnconfiguredCheckNanos;
-	private final AlarmLifecyclePolicy policy = AlarmLifecyclePolicy.defaults();
+	private volatile AppliedConfiguration appliedConfiguration;
 
 	@Reference
 	private BmsDatabase database;
@@ -61,6 +67,8 @@ public class MonitoringAlarmProcessor implements MonitoringAlarmService {
 		this.lastPolled.remove(provider.stringKey());
 		this.lastOutputSync.remove(provider.stringKey());
 		this.lastOutputFailure.remove(provider.stringKey());
+		this.lastEvaluationLog.remove(provider.stringKey());
+		this.lastHealthLog.remove(provider.stringKey());
 	}
 
 	@Activate
@@ -80,6 +88,15 @@ public class MonitoringAlarmProcessor implements MonitoringAlarmService {
 	@Deactivate
 	protected synchronized void deactivate() {
 		this.stop();
+		this.appliedConfiguration = null;
+	}
+
+	@Override
+	public AlarmProcessorRuntime.State runtimeState() {
+		var active = this.appliedConfiguration;
+		if (active == null) return null;
+		return new AlarmProcessorRuntime.State(active.settings(), active.debugLoggingEnabled(), active.running(),
+				this.database.isAvailable(), this.providers.size());
 	}
 
 	@Override
@@ -112,44 +129,91 @@ public class MonitoringAlarmProcessor implements MonitoringAlarmService {
 	}
 
 	private void apply(AlarmConfig config) {
-		if (!config.enabled()) {
-			if (!this.stop()) this.log.error("Monitoring alarm processor did not stop after it was disabled");
-			this.lastPolled.clear();
-			this.lastOutputSync.clear();
-			this.lastOutputFailure.clear();
-			this.lastUnconfiguredCheckNanos = 0;
+		var previous = this.appliedConfiguration;
+		AlarmProcessorSettings settings;
+		try {
+			settings = AlarmLifecyclePolicy.settings(config);
+		} catch (IllegalArgumentException e) {
+			if (config.enabled()) throw e;
+			// An explicit disable still takes effect when another setting is invalid.
+			this.log.warn("Disabling BMS monitoring alarm processor with invalid settings", e);
+			var lastValid = previous == null ? AlarmProcessorSettings.defaults() : previous.settings();
+			settings = new AlarmProcessorSettings(false, lastValid.pollSeconds(), lastValid.clearSamples(),
+					lastValid.recoveryMargins());
+		}
+		boolean debug = config.debugLoggingEnabled();
+		if (previous != null && settings.equals(previous.settings()) && settings.enabled() == previous.running()) {
+			if (debug != previous.debugLoggingEnabled()) this.clearDebugLogTimers();
+			this.appliedConfiguration = new AppliedConfiguration(settings, debug, previous.running());
 			return;
 		}
-		if (config.pollSeconds() < 1) throw new IllegalArgumentException("Alarm poll interval must be positive");
+		var policy = AlarmLifecyclePolicy.fromSettings(settings);
 		if (!this.stop()) {
 			this.log.error("Monitoring alarm processor did not stop; refusing to overlap executors");
+			if (previous != null) {
+				this.appliedConfiguration = new AppliedConfiguration(previous.settings(), previous.debugLoggingEnabled(), false);
+			}
 			return;
 		}
 		this.lastPolled.clear();
 		this.lastOutputSync.clear();
 		this.lastOutputFailure.clear();
+		this.clearDebugLogTimers();
 		this.lastUnconfiguredCheckNanos = 0;
+		if (!settings.enabled()) {
+			this.appliedConfiguration = new AppliedConfiguration(settings, debug, false);
+			return;
+		}
 		this.executor = Executors.newSingleThreadScheduledExecutor(runnable -> {
 			var thread = new Thread(runnable, "bms-monitoring-alarm-processor");
 			thread.setDaemon(true);
 			return thread;
 		});
-		this.executor.scheduleWithFixedDelay(this::pollSafely, 0, config.pollSeconds(), TimeUnit.SECONDS);
+		this.executor.scheduleWithFixedDelay(() -> this.pollSafely(policy), 0, settings.pollSeconds(), TimeUnit.SECONDS);
+		this.appliedConfiguration = new AppliedConfiguration(settings, debug, true);
 	}
 
-	private void pollSafely() {
-		if (!this.database.isAvailable()) return;
+	private void pollSafely(AlarmLifecyclePolicy policy) {
+		boolean databaseAvailable = this.database.isAvailable();
+		if (this.debugEnabled() && (!databaseAvailable || this.providers.isEmpty())
+				&& logDue(this.lastHealthLog, "*")) {
+			this.log.info("BMS alarm debug processor databaseAvailable={} providers={}",
+					databaseAvailable, this.providers.size());
+		}
+		if (!databaseAvailable) return;
 		var store = new MonitoringAlarmStore(this.database);
 		for (var provider : this.providers) {
+			var stringKey = provider.stringKey();
 			try {
 				var frame = provider.latestFrame();
-				if (frame == null) continue;
-				if (!frame.stringKey().equals(provider.stringKey())) continue;
+				if (frame == null || !frame.stringKey().equals(stringKey)) {
+					if (this.debugEnabled() && logDue(this.lastHealthLog, stringKey)) {
+						this.log.info("BMS alarm debug string={} result={}", stringKey,
+								frame == null ? "WAITING_FOR_FRAME" : "FRAME_STRING_MISMATCH");
+					}
+					continue;
+				}
 				var identity = new SourceIdentity(frame.publicationGeneration(), frame.publicationRevision());
-				var result = identity.equals(this.lastPolled.get(frame.stringKey()))
+				boolean duplicate = identity.equals(this.lastPolled.get(stringKey));
+				var trace = this.debugEnabled() && !duplicate && logDue(this.lastEvaluationLog, stringKey)
+						? new EvaluationTrace() : null;
+				var result = duplicate
 						? MonitoringAlarmStore.ProcessResult.DUPLICATE
-						: store.process(frame, this.policy, Instant.now(), provider.currentDeadbandA(),
-								provider.snapshotFreshnessSeconds());
+						: store.process(frame, policy, Instant.now(), provider.currentDeadbandA(),
+								provider.snapshotFreshnessSeconds(), trace);
+				if (this.debugEnabled() && (trace != null || (duplicate && logDue(this.lastHealthLog, stringKey)))) {
+					this.log.info("BMS alarm debug string={} result={} source={}/{} publication={}/{} capturedAt={}"
+							+ " stale={} currentQuality={} qualityWarning={} policyVersion={} voltage={}"
+							+ " highVoltageThreshold={} lowVoltageThreshold={} evaluations={} {}",
+							stringKey, result, frame.snapshotGeneration(), frame.snapshotSequence(),
+							frame.publicationGeneration(), frame.publicationRevision(), frame.capturedAt(),
+							frame.stale(), frame.currentQuality(), frame.qualityWarning(),
+							frame.thresholds() == null ? null : frame.thresholds().policyVersion(),
+							frame.string() == null ? null : frame.string().batteryVoltageV(),
+							frame.thresholds() == null ? null : frame.thresholds().batteryVoltageHighV(),
+							frame.thresholds() == null ? null : frame.thresholds().batteryVoltageLowV(),
+							frame.alarmEvaluations(), trace == null ? "" : trace);
+				}
 				if (result == MonitoringAlarmStore.ProcessResult.WAITING_FOR_SOURCE) continue;
 				if (result != MonitoringAlarmStore.ProcessResult.STRING_NOT_FOUND) {
 					this.lastPolled.put(frame.stringKey(), identity);
@@ -161,7 +225,7 @@ public class MonitoringAlarmProcessor implements MonitoringAlarmService {
 					this.log.warn("Skipping monitoring alarms for unknown BMS string [{}]", frame.stringKey());
 				}
 			} catch (Exception e) {
-				this.log.warn("Unable to process BMS monitoring alarms for [{}]", provider.stringKey(), e);
+				this.log.warn("Unable to process BMS monitoring alarms for [{}]", stringKey, e);
 			}
 		}
 		// Outputs are fixed to string IDs, not to provider order. A string that
@@ -181,6 +245,24 @@ public class MonitoringAlarmProcessor implements MonitoringAlarmService {
 				}
 			}
 		}
+	}
+
+	private boolean debugEnabled() {
+		var active = this.appliedConfiguration;
+		return active != null && active.debugLoggingEnabled();
+	}
+
+	private void clearDebugLogTimers() {
+		this.lastEvaluationLog.clear();
+		this.lastHealthLog.clear();
+	}
+
+	private static boolean logDue(Map<String, Long> times, String key) {
+		var last = times.get(key);
+		long now = System.nanoTime();
+		if (last != null && now - last < DEBUG_INTERVAL_NANOS) return false;
+		times.put(key, now);
+		return true;
 	}
 
 	private void syncSensorOutput(MonitoringAlarmStore store, String stringKey) throws Exception {
@@ -248,6 +330,9 @@ public class MonitoringAlarmProcessor implements MonitoringAlarmService {
 	}
 
 	private record SourceIdentity(UUID generation, long sequence) {
+	}
+
+	private record AppliedConfiguration(AlarmProcessorSettings settings, boolean debugLoggingEnabled, boolean running) {
 	}
 
 	private record OutputSync(SensorOutputState state, long checkedAtNanos) {

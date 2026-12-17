@@ -8,6 +8,57 @@ namespace Maxiems.Deployer.Infrastructure.Tests.Deployment;
 public sealed class BootstrapPayloadAssetsTests
 {
     [TestMethod]
+    [DataRow("repair_modbus_server_for_transaction", true)]
+    [DataRow("# repair_modbus_server_for_transaction", false)]
+    public void SameReleaseUsesTransactionWhenBundledRuntimeRepairsModbusConfig(string command, bool expected)
+    {
+        using var payload = CreatePayload(ProfileAwareSudoers);
+        Assert.IsFalse(BootstrapPayloadAssets.SupportsModbusConfigRepair(payload.Path));
+        const string helper = "remote/usr/local/libexec/maxiems-deploy-ops";
+        using (var archive = ZipFile.Open(payload.Path, ZipArchiveMode.Update))
+        {
+            archive.GetEntry(helper)!.Delete();
+            using var writer = new StreamWriter(archive.CreateEntry(helper).Open());
+            writer.WriteLine(command);
+        }
+        var supported = BootstrapPayloadAssets.SupportsModbusConfigRepair(payload.Path);
+        Assert.AreEqual(expected, supported);
+        Assert.AreEqual(expected, DeploymentEngine.RequiresReleaseTransaction(redeploy: true, quiesceLegacy: false,
+            repairModbusConfig: supported));
+    }
+
+    [TestMethod]
+    public void ProfileProtocolAcceptsBothInternalModbusRepairCommandsWithInstallerHook()
+    {
+        const string reverse = "/usr/local/libexec/maxiems-deploy-helper bms-migrate-real-to-demo\n";
+        using var payload = CreatePayload(ProfileAwareSudoers + reverse, supportRealToDemo: true,
+            supportModbusConfigRepair: true);
+        BootstrapPayloadAssets.ValidateCompatibility(payload.Path, profileMigration: DeploymentProfileMigration.RealToDemo);
+        Assert.IsTrue(BootstrapPayloadAssets.SupportsModbusConfigRepair(payload.Path));
+    }
+
+    [TestMethod]
+    public void BootLogoInstallationRequiresBothBmpAssetsAndExactPermission()
+    {
+        using var older = CreatePayload(ProfileAwareSudoers);
+        BootstrapPayloadAssets.ValidateCompatibility(older.Path);
+        Assert.Throws<InvalidDataException>(
+            () => BootstrapPayloadAssets.ValidateCompatibility(older.Path, installBootLogos: true));
+
+        const string rule = "/usr/local/libexec/maxiems-deploy-helper install-boot-logos";
+        using var complete = CreatePayload(ProfileAwareSudoers + rule + ",\n", supportBootLogos: true);
+        BootstrapPayloadAssets.ValidateCompatibility(complete.Path, installBootLogos: true);
+        using (var archive = ZipFile.Open(complete.Path, ZipArchiveMode.Update))
+            archive.GetEntry("boot-logos/logo_kernel.bmp")!.Delete();
+        Assert.Throws<InvalidDataException>(
+            () => BootstrapPayloadAssets.ValidateCompatibility(complete.Path, installBootLogos: true));
+
+        using var wildcard = CreatePayload(ProfileAwareSudoers + rule + " *,\n", supportBootLogos: true);
+        Assert.Throws<InvalidDataException>(
+            () => BootstrapPayloadAssets.ValidateCompatibility(wildcard.Path, installBootLogos: true));
+    }
+
+    [TestMethod]
     public void PayloadWithoutLocalReadOnlyInspectionVerbIsRejectedBeforeTargetConnection()
     {
         using var payload = CreatePayload(ProfileAwareSudoers, bootstrapHelper: "install-layout only");
@@ -19,6 +70,33 @@ public sealed class BootstrapPayloadAssetsTests
     {
         using var payload = CreatePayload(ProfileAwareSudoers + "/usr/local/libexec/maxiems-deploy-helper bms-migrate-demo-to-real *\n");
         Assert.Throws<InvalidDataException>(() => BootstrapPayloadAssets.ValidateCompatibility(payload.Path));
+    }
+
+    [TestMethod]
+    public void ForwardOnlyReleaseRemainsCompatibleWithDemoToReal()
+    {
+        using var payload = CreatePayload(ProfileAwareSudoers);
+        BootstrapPayloadAssets.ValidateCompatibility(payload.Path, profileMigration: DeploymentProfileMigration.DemoToReal);
+        var error = Assert.Throws<InvalidDataException>(() => BootstrapPayloadAssets.ValidateCompatibility(payload.Path,
+            profileMigration: DeploymentProfileMigration.RealToDemo));
+        StringAssert.Contains(error.Message, "does not support real-to-demo migration");
+    }
+
+    [TestMethod]
+    public void RealToDemoRequiresExactPermissionsAndHelperSupport()
+    {
+        const string reverseSudoers = "/usr/local/libexec/maxiems-deploy-helper bms-migrate-real-to-demo";
+        using var complete = CreatePayload(ProfileAwareSudoers + reverseSudoers + "\n", supportRealToDemo: true);
+        BootstrapPayloadAssets.ValidateCompatibility(complete.Path, profileMigration: DeploymentProfileMigration.RealToDemo);
+        BootstrapPayloadAssets.ValidateCompatibility(complete.Path, profileMigration: DeploymentProfileMigration.DemoToReal);
+
+        using var forwardOnlyHelpers = CreatePayload(ProfileAwareSudoers + reverseSudoers + "\n");
+        Assert.Throws<InvalidDataException>(() => BootstrapPayloadAssets.ValidateCompatibility(forwardOnlyHelpers.Path,
+            profileMigration: DeploymentProfileMigration.RealToDemo));
+
+        using var wildcard = CreatePayload(ProfileAwareSudoers + reverseSudoers + " *\n", supportRealToDemo: true);
+        Assert.Throws<InvalidDataException>(() => BootstrapPayloadAssets.ValidateCompatibility(wildcard.Path,
+            profileMigration: DeploymentProfileMigration.RealToDemo));
     }
 
     [TestMethod]
@@ -334,7 +412,9 @@ public sealed class BootstrapPayloadAssetsTests
     private static TemporaryPayload CreatePayload(
         string sudoers, string? deployHelper = null, bool includeKiosk = true,
         string? kioskUnit = null, string? kioskProfile = null,
-        string? kioskSway = null, string? keyboardController = null, string? bootstrapHelper = null, bool supportSway = false, bool supportChromium = false)
+        string? kioskSway = null, string? keyboardController = null, string? bootstrapHelper = null,
+        bool supportSway = false, bool supportChromium = false, bool supportRealToDemo = false,
+        bool supportBootLogos = false, bool supportModbusConfigRepair = false)
     {
         var payload = new TemporaryPayload();
         using var archive = ZipFile.Open(payload.Path, ZipArchiveMode.Create);
@@ -345,7 +425,7 @@ public sealed class BootstrapPayloadAssetsTests
                 exit
             fi
             """);
-        Add(archive, "remote/usr/local/libexec/maxiems-deploy-helper", deployHelper ?? """
+        var defaultDeployHelper = """
             install-prerequisites|install-sway|install-chromium)
                 require_arg_count 1 "$#"
                 ;;
@@ -366,20 +446,40 @@ public sealed class BootstrapPayloadAssetsTests
             status|diagnostics)
                 require_arg_count 1 "$#"
                 ;;
-            """);
+            """;
+        if (supportRealToDemo)
+            defaultDeployHelper = defaultDeployHelper.Replace("bms-ready|bms-migrate-demo-to-real)",
+                "bms-ready|bms-migrate-demo-to-real|bms-migrate-real-to-demo)", StringComparison.Ordinal);
+        if (supportBootLogos)
+        {
+            defaultDeployHelper += "\ninstall-boot-logos)\n    require_arg_count 1 \"$#\"\n    ;;\n";
+            Add(archive, "boot-logos/logo.bmp", "BMlogo fixture");
+            Add(archive, "boot-logos/logo_kernel.bmp", "BMkernel logo fixture");
+        }
+        Add(archive, "remote/usr/local/libexec/maxiems-deploy-helper", deployHelper ?? defaultDeployHelper);
         Add(archive, "remote/usr/local/libexec/maxiems-deploy-ops",
+            (supportModbusConfigRepair ? "repair_modbus_server_for_transaction\n" : string.Empty) +
             "bootstrap-admin-password) install_bootstrap_config \"$2\" \"$3\" true ;;\n" +
             "if [[ \"$2\" == 'managed' ]]; then\n" +
             "bms-setup) /usr/local/libexec/maxiems-bms-setup setup \"$2\" ;;\n" +
             "bms-migrate-demo-to-real) /usr/local/libexec/maxiems-bms-setup migrate-demo-to-real ;;\n" +
             "diagnostics)\n  diagnostics\n  ;;\n" +
+            (supportRealToDemo ? "bms-migrate-real-to-demo) /usr/local/libexec/maxiems-bms-setup migrate-real-to-demo ;;\n" : string.Empty) +
             (supportSway ? "install-sway) /usr/local/libexec/maxiems-prerequisite-ops --install-sway ;;\n" : string.Empty) +
-            (supportChromium ? "install-chromium) /usr/local/libexec/maxiems-prerequisite-ops --install-chromium ;;\n" : string.Empty));
+            (supportChromium ? "install-chromium) /usr/local/libexec/maxiems-prerequisite-ops --install-chromium ;;\n" : string.Empty) +
+            (supportBootLogos ? "install-boot-logos) install_boot_logos ;;\n" : string.Empty));
         if (supportSway)
             foreach (var package in new[] { "sway", "swaybg", "xwayland", "dbus-user-session", "fonts-dejavu-core" })
                 Add(archive, $"prerequisites/ubuntu-24.04/arm64/{package}_1_arm64.deb", "fixture");
-        Add(archive, "remote/usr/local/libexec/maxiems-bms-setup",
-            "if os.geteuid() != 0 or (sys.argv[1:] not in (['setup', 'real'], ['setup', 'demo'], ['ready'], ['migrate-demo-to-real'])):\n");
+        var bmsSetupGate = "if os.geteuid() != 0 or (sys.argv[1:] not in (['setup', 'real'], ['setup', 'demo'], ['ready'], ['migrate-demo-to-real'])):\n";
+        if (supportRealToDemo)
+            bmsSetupGate = "if os.geteuid() != 0 or sys.argv[1:] not in (\n" +
+                "    ['setup', 'real'], ['setup', 'demo'], ['ready'], ['migrate-demo-to-real'], ['migrate-real-to-demo']):\n";
+        if (supportModbusConfigRepair)
+            bmsSetupGate = bmsSetupGate.Replace("['migrate-real-to-demo']):\n",
+                "['migrate-real-to-demo'],\n    ['modbus-server-repair-needed'], ['repair-modbus-server']):\n",
+                StringComparison.Ordinal);
+        Add(archive, "remote/usr/local/libexec/maxiems-bms-setup", bmsSetupGate);
         Add(archive, "remote/etc/systemd/system/maxiems-edge.service",
             "LogNamespace=maxiems-edge\n");
         Add(archive, "remote/usr/local/sbin/maxiems-journal-helper",

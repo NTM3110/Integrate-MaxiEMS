@@ -1,26 +1,25 @@
 # BMS Modbus Server
 
-`Controller.Bms.ModbusTcp` exports contract v5 as FC4 input registers from one
-immutable `BmsMonitoringSnapshot` per request. It does not expose per-cell
-registers, poll TA/TC, or create BMS components. `transport` selects `TCP` or
-`SERIAL_RTU`; missing transport remains TCP for compatibility and the persisted
-TCP properties are `bindAddress` (IP literal, default `0.0.0.0`) and compatibility
-property `port` (default `1502`). Serial device settings are copied
-server-side from managed Port 1/2/3 after the bridge is safely reserved.
+`Controller.Bms.ModbusTcp` phục vụ thanh ghi FC4 theo phiên bản 8. Mỗi request
+đọc từ một `BmsMonitoringSnapshot` bất biến. `transport` chọn `TCP` hoặc
+`SERIAL_RTU`. TCP mặc định lắng nghe trên `0.0.0.0:1502`. Khi dùng RTU,
+server lấy cấu hình serial từ cổng được chọn trong PORT1–PORT3.
 
-Workbook addresses are one-based and the Modbus protocol offset is
-`workbookAddress - 1`. For string ID `n`, `base = n * 1000`; therefore String 1
-uses `1001..1038`, String 2 uses `2001..2038`, and String 10 uses
-`10001..10038`. Only those 38 addresses are mapped.
+Địa chỉ trong bảng bắt đầu từ 1. Offset FC4 bằng địa chỉ trừ 1. Với String
+`n`, địa chỉ bằng `n * 1000 + địa chỉ tương đối`.
 
-Relative addresses `1..34` contain 17 signed 32-bit measurements in network
-word order. Relative address `35` is the unsigned 16-bit Alarm Active Mask and
-relative address `36` is the unsigned 16-bit Alarm Validity Mask. Relative
-addresses `37..38` contain the signed 32-bit midpoint-right voltage; midpoint
-left remains at `3..4`. Bits `0..11`
-follow `BmsMonitoringSnapshot.Alarm` order; bits `12..15` are zero. A validity
-bit is one only when the alarm evaluation is available, and an active bit is one
-only when that alarm is both available and active. A missing frame returns zero
-for both masks. Measurement unavailable remains `0x80000000`. The canonical
-address, alarm bit, label, unit, scale, and type catalog is
-`BmsMonitoringModbusMap`.
+- Địa chỉ tương đối `1..34` chứa 17 phép đo 32-bit có dấu, word cao trước.
+  Giá trị đo không khả dụng dùng `0x80000000`.
+- `35` và `36` là hai mặt nạ U16 cho trạng thái và khả năng đánh giá cảnh báo.
+  Các bit `0..11` theo thứ tự `BmsMonitoringSnapshot.Alarm`. Bit `12` theo dõi
+  lỗi giao tiếp của toàn bộ bộ thu thập. Bit trạng thái bật khi snapshot xác
+  nhận TC và tất cả TA đều lỗi giao tiếp. Một phép đo TC hoặc TA mới đủ để
+  xác nhận vẫn còn giao tiếp. Nếu chưa đủ dữ liệu hoặc snapshot hết hạn,
+  bit khả năng đánh giá bằng 0. Các bit `13..15` được dành riêng.
+- `37..38` là khoảng trống dành riêng. FC4 trả về 0 ở hai vị trí này để hỗ
+  trợ đọc một dải liên tục.
+- `39` chứa số cell đã cấu hình. Các khối dữ liệu cell bắt đầu tại `40`, mỗi
+  cell dùng 7 thanh ghi.
+
+`BmsMonitoringModbusMap` khai báo danh mục địa chỉ, bit, đơn vị và hệ số
+chuyển đổi của Modbus Server.

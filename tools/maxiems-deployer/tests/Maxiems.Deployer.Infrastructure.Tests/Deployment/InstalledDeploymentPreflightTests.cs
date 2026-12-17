@@ -62,23 +62,39 @@ public sealed class InstalledDeploymentPreflightTests
     }
 
     [TestMethod]
-    public async Task ProfileMismatchFailsBeforeAuthentication()
+    [DataRow("demo", DeploymentTargetProfile.Real, "--migrate-profile demo-to-real")]
+    [DataRow("real", DeploymentTargetProfile.Demo, "--migrate-profile real-to-demo")]
+    public async Task ProfileMismatchFailsBeforeAuthentication(string installedProfile, DeploymentTargetProfile target,
+        string expectedOption)
     {
         var error = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
-            InstalledDeploymentPreflight.VerifyAsync(State(true, "demo", true), DeploymentTargetProfile.Real,
+            InstalledDeploymentPreflight.VerifyAsync(State(true, installedProfile, true), target,
                 DeploymentProfileMigration.None, _ => throw new AssertFailedException("Check profile first"), CancellationToken.None));
-        StringAssert.Contains(error.Message, "--migrate-profile demo-to-real");
+        StringAssert.Contains(error.Message, expectedOption);
     }
 
     [TestMethod]
-    [DataRow("demo")]
-    [DataRow("real")]
-    public async Task ExplicitMigrationAuthenticatesBeforeProceeding(string profile)
+    [DataRow("demo", DeploymentTargetProfile.Real, DeploymentProfileMigration.DemoToReal)]
+    [DataRow("real", DeploymentTargetProfile.Real, DeploymentProfileMigration.DemoToReal)]
+    [DataRow("real", DeploymentTargetProfile.Demo, DeploymentProfileMigration.RealToDemo)]
+    [DataRow("demo", DeploymentTargetProfile.Demo, DeploymentProfileMigration.RealToDemo)]
+    public async Task ExplicitMigrationAuthenticatesBeforeProceeding(string profile, DeploymentTargetProfile target,
+        DeploymentProfileMigration migration)
     {
         var authenticated = false;
-        await InstalledDeploymentPreflight.VerifyAsync(State(true, profile, true), DeploymentTargetProfile.Real,
-            DeploymentProfileMigration.DemoToReal, _ => { authenticated = true; return Task.CompletedTask; }, CancellationToken.None);
+        await InstalledDeploymentPreflight.VerifyAsync(State(true, profile, true), target,
+            migration, _ => { authenticated = true; return Task.CompletedTask; }, CancellationToken.None);
         Assert.IsTrue(authenticated);
+    }
+
+    [TestMethod]
+    public async Task RealToDemoRequiresAnInstalledProfile()
+    {
+        var error = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
+            InstalledDeploymentPreflight.VerifyAsync(State(false, null, false), DeploymentTargetProfile.Demo,
+                DeploymentProfileMigration.RealToDemo, _ => throw new AssertFailedException("Check profile first"),
+                CancellationToken.None));
+        StringAssert.Contains(error.Message, "real-to-demo migration requires an installed");
     }
 
     [TestMethod]

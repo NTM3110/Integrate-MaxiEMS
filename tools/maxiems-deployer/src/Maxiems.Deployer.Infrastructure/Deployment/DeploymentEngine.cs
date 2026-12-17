@@ -381,7 +381,9 @@ public sealed class DeploymentEngine(
         {
             if (!RequiresReleaseTransaction(redeploy, quiesceLegacy,
                 request.ProfileMigration != DeploymentProfileMigration.None,
-                request.ManagementPasswordMode == OpenEmsManagementPasswordMode.ResetAdministrator))
+                request.ManagementPasswordMode == OpenEmsManagementPasswordMode.ResetAdministrator,
+                request.InstallBootLogos,
+                redeploy && BootstrapPayloadAssets.SupportsModbusConfigRepair(request.PayloadPath)))
             {
                 return;
             }
@@ -465,13 +467,14 @@ public sealed class DeploymentEngine(
                     request.ManagementPasswordMode == OpenEmsManagementPasswordMode.ResetAdministrator, cancellationToken))
                 .ConfigureAwait(false);
 
-            if (request.ProfileMigration == DeploymentProfileMigration.DemoToReal)
+            if (request.ProfileMigration != DeploymentProfileMigration.None)
             {
                 // ConfigAdmin must not republish stale port settings during on-disk migration.
                 await run.TaskAsync(DeploymentPhase.ActivateRelease, "stop-edge", "Stop Edge before changing on-disk configuration",
                     () => operations.RunAsync("service", ["stop"], cancellationToken)).ConfigureAwait(false);
-                await run.TaskAsync(DeploymentPhase.ActivateRelease, "bms-profile", "[4/4] Migrate BMS demo profile to real devices",
-                    () => operations.RunAsync("bms-migrate-demo-to-real", [], cancellationToken)).ConfigureAwait(false);
+                var direction = request.ProfileMigration == DeploymentProfileMigration.RealToDemo ? "real-to-demo" : "demo-to-real";
+                await run.TaskAsync(DeploymentPhase.ActivateRelease, "bms-profile", $"[4/4] Migrate BMS profile ({direction})",
+                    () => operations.RunAsync($"bms-migrate-{direction}", [], cancellationToken)).ConfigureAwait(false);
             }
             else
             {
@@ -503,10 +506,35 @@ public sealed class DeploymentEngine(
             await run.TaskAsync(DeploymentPhase.HealthCheck, "verify-runtime", "Verify service listeners, database and BMS/OpenEMS API readiness",
                 () => VerifyRuntimeAsync(manifest, verifyDefaultLogin: true, state, cancellationToken)).ConfigureAwait(false);
 
+            if (request.InstallBootLogos)
+            {
+                await run.TaskAsync(DeploymentPhase.HealthCheck, "install-boot-logos",
+                    "Install boot logos on /boot/firmware",
+                    () => state.RequireOperations().RunAsync("install-boot-logos",
+                        cancellationToken: cancellationToken)).ConfigureAwait(false);
+            }
+
             if (request.RequireRebootAcceptance)
             {
                 await run.TaskAsync(DeploymentPhase.HealthCheck, "reboot-verify", "Reboot target and verify readiness after reconnect",
                     () => RebootAndVerifyAsync(request, run, state, cancellationToken)).ConfigureAwait(false);
+            }
+
+            if (request.EffectiveKioskMode == DeploymentKioskMode.Managed)
+            {
+                if (BootstrapPayloadAssets.SupportsKioskRefresh(request.PayloadPath))
+                {
+                    var refresh = await run.TaskAsync(DeploymentPhase.HealthCheck, "kiosk-refresh",
+                        "Reload managed Sway and restart the Chromium kiosk",
+                        () => state.RequireOperations().RunAsync("kiosk-refresh", cancellationToken: cancellationToken))
+                        .ConfigureAwait(false);
+                    run.AddCheck("kiosk-refresh", true, refresh);
+                }
+                else
+                {
+                    run.TaskProgress(DeploymentPhase.HealthCheck, new("kiosk-refresh", DeploymentPhaseOutcome.Skipped,
+                        "Managed kiosk refresh: Skipped (payload predates live refresh)"));
+                }
             }
 
             if (state.TransactionActive)
@@ -805,15 +833,18 @@ public sealed class DeploymentEngine(
             throw new ArgumentException("Invalid OpenEMS management password mode.");
         if (!Enum.IsDefined(request.ProfileMigration)
             || request.ProfileMigration == DeploymentProfileMigration.DemoToReal
-                && request.TargetProfile != DeploymentTargetProfile.Real)
-            throw new ArgumentException("Profile migration requires demo-to-real with target real.");
+                && request.TargetProfile != DeploymentTargetProfile.Real
+            || request.ProfileMigration == DeploymentProfileMigration.RealToDemo
+                && request.TargetProfile != DeploymentTargetProfile.Demo)
+            throw new ArgumentException("Profile migration requires target real for demo-to-real or target demo for real-to-demo.");
         if (!File.Exists(request.PrivateKeyPath) || !File.Exists(request.PrivateKeyPath + ".pub"))
         {
             throw new FileNotFoundException("SSH private/public key pair was not found.");
         }
         OpenEmsManagementPassword.RequireNonEmpty(request.AdministratorPassword.Span,
             nameof(request.AdministratorPassword));
-        BootstrapPayloadAssets.ValidateCompatibility(request.PayloadPath, request.EffectiveInstallSway, request.EffectiveInstallChromium);
+        BootstrapPayloadAssets.ValidateCompatibility(request.PayloadPath, request.EffectiveInstallSway,
+            request.EffectiveInstallChromium, request.ProfileMigration, request.InstallBootLogos);
         return PayloadComponentManifestResolver.Resolve(request.PayloadPath, request.ComponentManifestPath);
     }
 
@@ -860,8 +891,9 @@ public sealed class DeploymentEngine(
 
     internal static bool ShouldQuiesceLegacy(bool active, bool enabled) => active || enabled;
 
-    internal static bool RequiresReleaseTransaction(bool redeploy, bool quiesceLegacy, bool profileMigration = false, bool resetAdministrator = false) =>
-        !redeploy || quiesceLegacy || profileMigration || resetAdministrator;
+    internal static bool RequiresReleaseTransaction(bool redeploy, bool quiesceLegacy, bool profileMigration = false,
+        bool resetAdministrator = false, bool installBootLogos = false, bool repairModbusConfig = false) =>
+        !redeploy || quiesceLegacy || profileMigration || resetAdministrator || installBootLogos || repairModbusConfig;
 
     internal static bool RequiresRecoveryConnection(
         bool transactionActive,

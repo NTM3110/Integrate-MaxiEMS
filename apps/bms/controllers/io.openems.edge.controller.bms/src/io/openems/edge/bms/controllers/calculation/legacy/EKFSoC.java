@@ -11,7 +11,9 @@ import org.slf4j.LoggerFactory;
  * Two-state EKF for SoC estimation:
  *   State: x = [ SoC, Vp ]
  *   OCV(SoC,T) = Vcut + SoC*(Vmax - Vcut) + alpha_T*(T - 25)
- *   Measurement: U = OCV - Vp - I*R0
+ *   HUASU TC current I is positive for charging and negative for discharging.
+ *   Vp is the polarization voltage drop, positive during discharge.
+ *   Measurement: U = OCV - Vp + I*R0
  *
  * step(U_meas, I, T, R0) -> Result(SoC, Vp, y_pred, innovation, R0_used)
  */
@@ -108,8 +110,8 @@ public class EKFSoC {
         // logger.info("SoC: {}, Vp: {}", SoC, Vp);
 
         // ---------- Predict ----------
-        double SoC_pred = SoC - (I * dt) / Qn_As;
-        double Vp_pred = Vp + dt * (-Vp / (R1 * C1) + I / C1);
+        double SoC_pred = SoC + (I * dt) / Qn_As;
+        double Vp_pred = Vp + dt * (-Vp / (R1 * C1) - I / C1);
 
         // logger.info("SoC_pred: {}", SoC_pred);
 
@@ -128,7 +130,7 @@ public class EKFSoC {
 
         // ---------- Measurement prediction ----------
         double OCV_pred = Vcut + SoC_pred * DeltaV + alphaTemp * (T - 25.0);
-        double y_pred = OCV_pred - Vp_pred - I * R0;
+        double y_pred = OCV_pred - Vp_pred + I * R0;
 
         
 //        logger.info("SoC_pred: {}", y_pred);

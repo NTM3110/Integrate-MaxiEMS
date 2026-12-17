@@ -95,7 +95,7 @@ public class IrScanResultsTest {
 				"modbus1".equals(args[0]) ? second : first);
 		var server = proxy(BmsModbusServerService.class, (self, method, args) ->
 				new ServerState(false, Transport.TCP, 1, "0.0.0.0", 1502, null,
-						RuntimeState.DISABLED, null, List.of()));
+						RuntimeState.DISABLED, null, List.of(), List.of()));
 		setReference(service, "componentManager", manager);
 		setReference(service, "modbusServer", server);
 		try {
@@ -196,7 +196,7 @@ public class IrScanResultsTest {
 					"modbus1".equals(args[0]) ? second.bridge : first.bridge);
 			var server = proxy(BmsModbusServerService.class, (self, method, args) ->
 					new ServerState(false, Transport.TCP, 1, "0.0.0.0", 1502, null,
-							RuntimeState.DISABLED, null, List.of()));
+							RuntimeState.DISABLED, null, List.of(), List.of()));
 			setReference(service, "componentManager", manager);
 			setReference(service, "modbusServer", server);
 			try {

@@ -100,6 +100,7 @@ public sealed class SshBootstrapAuthenticationTests
         Assert.IsFalse(DeploymentEngine.RequiresReleaseTransaction(redeploy: true, quiesceLegacy: false));
         Assert.IsTrue(DeploymentEngine.RequiresReleaseTransaction(redeploy: false, quiesceLegacy: false));
         Assert.IsTrue(DeploymentEngine.RequiresReleaseTransaction(redeploy: true, quiesceLegacy: false, profileMigration: true));
+        Assert.IsTrue(DeploymentEngine.RequiresReleaseTransaction(redeploy: true, quiesceLegacy: false, installBootLogos: true));
     }
 
     [TestMethod]

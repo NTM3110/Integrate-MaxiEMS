@@ -6,7 +6,8 @@ import java.util.Deque;
 public class R0Estimator {
     /**
      * Online R0 estimator using sliding-window least-squares on deltas:
-     *   R0 = - sum(dU*dI) / sum(dI^2), over the last W samples where |dI| > minDI
+     *   R0 = sum(dU*dI) / sum(dI^2), over the last W samples where |dI| > minDI
+     * Current I follows the HUASU TC sign: positive charge, negative discharge.
      * Then smoothed with EMA and rate-limited to avoid jitter.
      */
     private final int window;
@@ -89,7 +90,7 @@ public class R0Estimator {
         }
 
         if (valid >= 3 && denom > 1e-12) {
-            double r0New = -numer / denom;
+            double r0New = numer / denom;
             if (Double.isFinite(r0New) && r0New >= r0Min && r0New <= r0Max) {
                 // EMA smoothing
                 double r0Smooth = alpha * r0New + (1.0 - alpha) * r0;

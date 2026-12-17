@@ -9,6 +9,7 @@ import org.slf4j.LoggerFactory;
 //import org.apache.commons.math3.linear.RealMatrix;
 
 
+/** Legacy SoC estimator using HUASU TC current: positive charge, negative discharge. */
 public class SoCEngine {
     private double C_NOMINAL_AH = 100; // Ah
     private double C_NOMINAL_AS = C_NOMINAL_AH * 3600;
@@ -59,7 +60,7 @@ public class SoCEngine {
     	// logger.info("------------------ Updating SOC ----------------");
         double deltaSoC = (current * deltaTimeSeconds) / (C_NOMINAL_AH * 3600);
         // logger.info("Updating SOC: Last SoC = {} ------------> deltaSoC: {}", lastSoC, deltaSoC);
-        double newSoC = lastSoC - deltaSoC;
+        double newSoC = lastSoC + deltaSoC;
         if (newSoC > 100.0) {
             return 100.0;
         } else if (newSoC < 0.0) {

@@ -24,7 +24,6 @@ import com.ghgande.j2mod.modbus.io.ModbusSerialTransaction;
 import com.ghgande.j2mod.modbus.io.ModbusSerialTransport;
 import com.ghgande.j2mod.modbus.io.ModbusTransaction;
 import com.ghgande.j2mod.modbus.net.AbstractSerialConnection;
-import com.ghgande.j2mod.modbus.net.SerialConnection;
 import com.ghgande.j2mod.modbus.io.AbstractSerialTransportListener;
 import com.ghgande.j2mod.modbus.util.SerialParameters;
 
@@ -57,7 +56,7 @@ public class BridgeBmsModbusSerialImpl extends AbstractModbusBridge implements B
 	private volatile Parity parity;
 	private volatile int responseTimeoutMs = 100;
 	private volatile boolean configuredEnabled;
-	private SerialConnection connection;
+	private BmsSerialConnection connection;
 	@Reference(cardinality = ReferenceCardinality.OPTIONAL, policy = ReferencePolicy.DYNAMIC)
 	private volatile BmsFirstFullBatchStore firstFullBatchStore;
 	private final BmsModbusBatchWorker batchWorker = new BmsModbusBatchWorker(
@@ -262,6 +261,13 @@ public class BridgeBmsModbusSerialImpl extends AbstractModbusBridge implements B
 	}
 
 	@Override
+	public synchronized void onRequestFailure(Exception error) {
+		if (this.connection != null && this.connection.requiresReconnect(error)) {
+			this.closeModbusConnection();
+		}
+	}
+
+	@Override
 	public synchronized void closeModbusConnection() {
 		if (this.connection != null) {
 			this.connection.close();
@@ -280,7 +286,7 @@ public class BridgeBmsModbusSerialImpl extends AbstractModbusBridge implements B
 		return transaction;
 	}
 
-	private synchronized SerialConnection getModbusConnection() throws OpenemsException {
+	private synchronized BmsSerialConnection getModbusConnection() throws OpenemsException {
 		if (this.connection == null) {
 			var parameters = new SerialParameters();
 			parameters.setPortName(this.portName);
@@ -291,7 +297,7 @@ public class BridgeBmsModbusSerialImpl extends AbstractModbusBridge implements B
 			parameters.setEncoding(Modbus.SERIAL_ENCODING_RTU);
 			parameters.setEcho(false);
 			parameters.disableRs485Control();
-			this.connection = new SerialConnection(parameters);
+			this.connection = new BmsSerialConnection(parameters);
 		}
 		if (!this.connection.isOpen()) {
 			try {

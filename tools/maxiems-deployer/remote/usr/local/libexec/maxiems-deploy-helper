@@ -12,11 +12,17 @@ case "$operation" in
 	install-prerequisites|install-sway|install-chromium)
 		require_arg_count 1 "$#"
 		;;
+	install-boot-logos)
+		require_arg_count 1 "$#"
+		;;
+	kiosk-refresh)
+		require_arg_count 1 "$#"
+		;;
 	runtime-config)
 		require_arg_count 2 "$#"
 		[[ "$2" == 'managed' || "$2" == 'preserve' ]] || die 'invalid kiosk mode'
 		;;
-	bms-ready|bms-migrate-demo-to-real)
+	bms-ready|bms-migrate-demo-to-real|bms-migrate-real-to-demo)
 		require_arg_count 1 "$#"
 		;;
 	bms-setup)

@@ -92,20 +92,61 @@ public static class BootstrapPayloadAssets
         return result.ToImmutable();
     }
 
-    public static void ValidateCompatibility(string payloadPath, bool installSway = false, bool installChromium = false)
+    public static void ValidateCompatibility(string payloadPath, bool installSway = false, bool installChromium = false,
+        DeploymentProfileMigration profileMigration = DeploymentProfileMigration.None, bool installBootLogos = false)
     {
         using var archive = ZipFile.OpenRead(payloadPath);
         ValidateDeploymentProfileProtocol(
-            archive.Entries.ToDictionary(entry => entry.FullName, StringComparer.Ordinal), installSway, installChromium);
+            archive.Entries.ToDictionary(entry => entry.FullName, StringComparer.Ordinal),
+            installSway, installChromium, profileMigration, installBootLogos);
+    }
+
+    internal static bool SupportsKioskRefresh(string payloadPath)
+    {
+        using var archive = ZipFile.OpenRead(payloadPath);
+        var entries = archive.Entries.ToDictionary(entry => entry.FullName, StringComparer.Ordinal);
+        return ValidateKioskRefreshProtocol(ReadText(entries, SudoersEntry),
+            ReadText(entries, DeployHelperEntry), ReadText(entries, DeployOpsEntry));
+    }
+
+    internal static bool SupportsModbusConfigRepair(string payloadPath)
+    {
+        using var archive = ZipFile.OpenRead(payloadPath);
+        var entry = archive.GetEntry(DeployOpsEntry);
+        if (entry is null)
+            return false;
+        using var reader = new StreamReader(entry.Open(), Encoding.UTF8, true);
+        return ContainsExecutableLine(reader.ReadToEnd(), "repair_modbus_server_for_transaction");
+    }
+
+    private static bool ValidateKioskRefreshProtocol(string sudoers, string deployHelper, string deployOps)
+    {
+        const string command = "/usr/local/libexec/maxiems-deploy-helper kiosk-refresh";
+        var rules = sudoers.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .Where(line => line.StartsWith(command, StringComparison.Ordinal))
+            .Select(line => line.TrimEnd('\\').TrimEnd().TrimEnd(','))
+            .ToArray();
+        var dispatch = ContainsExecutableLine(deployHelper, "kiosk-refresh)");
+        var operation = ContainsExecutableLine(deployOps,
+            "kiosk-refresh) /usr/local/libexec/maxiems-kiosk-ops --refresh ;;");
+        if (rules.Length == 0 && !dispatch && !operation)
+            return false;
+        if (rules is not [command] || !dispatch || !operation)
+            throw new InvalidDataException("Payload has an incomplete kiosk refresh protocol; build a new full release.");
+        return true;
     }
 
     private static void ValidateDeploymentProfileProtocol(
-        Dictionary<string, ZipArchiveEntry> entries, bool installSway = false, bool installChromium = false)
+        Dictionary<string, ZipArchiveEntry> entries, bool installSway = false, bool installChromium = false,
+        DeploymentProfileMigration profileMigration = DeploymentProfileMigration.None, bool installBootLogos = false)
     {
         var sudoers = ReadText(entries, SudoersEntry);
         var bootstrapHelper = ReadText(entries, BootstrapHelperEntry);
         var deployHelper = ReadText(entries, DeployHelperEntry);
         var deployOps = ReadText(entries, DeployOpsEntry);
+        ValidateKioskRefreshProtocol(sudoers, deployHelper, deployOps);
+        if (installBootLogos || ContainsExecutableLine(deployHelper, "install-boot-logos)"))
+            ValidateBootLogoProtocol(entries, sudoers, deployHelper, deployOps);
         var bmsSetup = ReadText(entries, BmsSetupEntry);
         var kioskUnit = ReadText(entries, KioskUnitEntry);
         var kioskSway = ReadText(entries, KioskSwayEntry);
@@ -143,8 +184,27 @@ public static class BootstrapPayloadAssets
         var migrationSudoCommands = sudoers.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
             .Where(line => line.StartsWith("/usr/local/libexec/maxiems-deploy-helper bms-migrate", StringComparison.Ordinal))
             .Select(line => line.TrimEnd('\\').TrimEnd().TrimEnd(',')).ToArray();
-        var migrationSudoers = migrationSudoCommands.SequenceEqual(
-            new[] { "/usr/local/libexec/maxiems-deploy-helper bms-migrate-demo-to-real" }, StringComparer.Ordinal);
+        const string forwardMigrationSudoCommand = "/usr/local/libexec/maxiems-deploy-helper bms-migrate-demo-to-real";
+        const string reverseMigrationSudoCommand = "/usr/local/libexec/maxiems-deploy-helper bms-migrate-real-to-demo";
+        var legacyMigration = migrationSudoCommands is [forwardMigrationSudoCommand]
+            && ContainsExecutableLine(deployHelper, "bms-ready|bms-migrate-demo-to-real)")
+            && ContainsExecutableLine(bmsSetup,
+                "if os.geteuid() != 0 or (sys.argv[1:] not in (['setup', 'real'], ['setup', 'demo'], ['ready'], ['migrate-demo-to-real'])):");
+        const string profileCommands =
+            "['setup', 'real'], ['setup', 'demo'], ['ready'], ['migrate-demo-to-real'], ['migrate-real-to-demo']";
+        var profileCommandGate = ContainsExecutableLine(bmsSetup, profileCommands + "):")
+            || (ContainsExecutableLine(deployOps, "repair_modbus_server_for_transaction")
+                && ContainsExecutableLine(bmsSetup, profileCommands + ",")
+                && ContainsExecutableLine(bmsSetup, "['modbus-server-repair-needed'], ['repair-modbus-server']):"));
+        var bidirectionalMigration = migrationSudoCommands.Length == 2
+            && migrationSudoCommands.Contains(forwardMigrationSudoCommand, StringComparer.Ordinal)
+            && migrationSudoCommands.Contains(reverseMigrationSudoCommand, StringComparer.Ordinal)
+            && ContainsExecutableLine(deployHelper, "bms-ready|bms-migrate-demo-to-real|bms-migrate-real-to-demo)")
+            && ContainsExecutableLine(deployOps,
+                "bms-migrate-real-to-demo) /usr/local/libexec/maxiems-bms-setup migrate-real-to-demo ;;")
+            && ContainsExecutableLine(bmsSetup,
+                "if os.geteuid() != 0 or sys.argv[1:] not in (")
+            && profileCommandGate;
         var diagnosticsSudoers = sudoers
             .Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
             .Select(line => line.TrimEnd('\\').TrimEnd().TrimEnd(','))
@@ -231,8 +291,7 @@ public static class BootstrapPayloadAssets
                 "[[ \"$2\" == 'managed' || \"$2\" == 'preserve' ]] || die 'invalid kiosk mode'")
             && ContainsExecutableLine(deployHelper,
                 "[[ \"$2\" == 'real' || \"$2\" == 'demo' ]] || die 'invalid BMS deployment profile'")
-            && ContainsExecutableLine(deployHelper, "bms-ready|bms-migrate-demo-to-real)")
-            && migrationSudoers
+            && (bidirectionalMigration || legacyMigration)
             && ContainsExecutableLine(deployOps,
                 "bms-migrate-demo-to-real) /usr/local/libexec/maxiems-bms-setup migrate-demo-to-real ;;")
             && ContainsExecutableLine(deployHelper, "status|diagnostics)")
@@ -240,8 +299,6 @@ public static class BootstrapPayloadAssets
                 "bms-setup) /usr/local/libexec/maxiems-bms-setup setup \"$2\" ;;")
             && ContainsExecutableLine(deployOps, "if [[ \"$2\" == 'managed' ]]; then")
             && ContainsExecutableLine(deployOps, "diagnostics)")
-            && ContainsExecutableLine(bmsSetup,
-                "if os.geteuid() != 0 or (sys.argv[1:] not in (['setup', 'real'], ['setup', 'demo'], ['ready'], ['migrate-demo-to-real'])):")
             && ContainsExecutableLine(kioskUnit, "User=admin")
             && ContainsExecutableLine(kioskUnit, "Group=admin")
             && !ContainsExecutableLine(kioskUnit, "User=root")
@@ -288,6 +345,33 @@ public static class BootstrapPayloadAssets
         {
             throw new InvalidDataException(
                 "Payload bootstrap protocol does not support the required deployment profile, kiosk mode, and failure diagnostics; build a new full release. A CLI-only build is insufficient.");
+        }
+        if (profileMigration == DeploymentProfileMigration.RealToDemo && !bidirectionalMigration)
+        {
+            throw new InvalidDataException(
+                "Payload bootstrap protocol does not support real-to-demo migration. Build a new full release containing the updated helpers.");
+        }
+    }
+
+    private static void ValidateBootLogoProtocol(Dictionary<string, ZipArchiveEntry> entries,
+        string sudoers, string deployHelper, string deployOps)
+    {
+        const string command = "/usr/local/libexec/maxiems-deploy-helper install-boot-logos";
+        var rules = sudoers.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .Where(line => line.StartsWith(command, StringComparison.Ordinal))
+            .Select(line => line.TrimEnd('\\').TrimEnd().TrimEnd(','))
+            .ToArray();
+        if (rules is not [command] || !ContainsExecutableLine(deployHelper, "install-boot-logos)")
+            || !ContainsExecutableLine(deployOps, "install-boot-logos) install_boot_logos ;;"))
+            throw new InvalidDataException("Payload does not support --install-boot-logos; build a new full release.");
+
+        foreach (var name in new[] { "logo.bmp", "logo_kernel.bmp" })
+        {
+            if (!entries.TryGetValue("boot-logos/" + name, out var entry) || entry.Length < 14)
+                throw new InvalidDataException($"Payload is missing boot logo '{name}'.");
+            using var stream = entry.Open();
+            if (stream.ReadByte() != 'B' || stream.ReadByte() != 'M')
+                throw new InvalidDataException($"Payload boot logo '{name}' must be a BMP file.");
         }
     }
 

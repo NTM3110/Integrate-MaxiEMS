@@ -4,6 +4,8 @@
 |---|---|
 | `serial/` | `io.openems.edge.shared.serial`: repository cấu hình serial được tách khỏi BMS Core |
 | `tcp/` | Vị trí dành cho dịch vụ cấu hình TCP dùng chung; chưa có dịch vụ riêng để chuyển |
+| `modbus-server/` | `io.openems.edge.controller.modbus.server`: listener Modbus TCP và Serial RTU |
+| `iec-104-server/` | `io.openems.edge.controller.iec104.server`: listener IEC 104 qua TCP |
 | `ethernet/` | `io.openems.edge.shared.network` (NetworkManager của BMS) và `io.openems.edge.network.manager` (backend EMS hiện có) |
 | `lte/` | `io.openems.edge.modem.4g` |
 | `system/` | `io.openems.edge.shared.system` (host reboot) và `io.openems.edge.config.manager` (import/export OSGi config hiện có) |
@@ -12,6 +14,14 @@ Ba bundle mới `shared.serial`, `shared.network`, `shared.system` không phụ 
 vào bundle BMS. Java package cũ `io.openems.edge.bms.core.*` vẫn được export từ
 chính các bundle mới để tương thích. BMS API khai báo phụ thuộc trực tiếp đến
 chúng; app khác có thể dùng cùng các service qua OSGi `@Reference`.
+
+Hai bundle server cung cấp API Java. App sử dụng thêm bundle tương ứng vào
+buildpath và danh sách bundle runtime, rồi quản lý vòng đời listener trong
+controller của app. `ModbusServer` nhận `ProcessImage` của app và mở bằng
+`startTcp(...)` hoặc `startRtu(...)`. `Iec104Server` nhận hàm cung cấp snapshot
+điểm theo Common Address và xử lý General Interrogation. App gọi
+`publishChanges()` khi cần gửi Spontaneous. Bảng thanh ghi, bảng điểm, cấu hình
+và lịch cập nhật riêng của BMS nằm trong các adapter BMS.
 
 Không đổi PID `BMS.Network`, `BMS.System`, API JSON-RPC hay phân quyền hiện có.
 Hai backend Ethernet vẫn tách biệt; việc chuyển thư mục không tự chọn backend,

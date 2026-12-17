@@ -63,6 +63,7 @@ class SwayBackgroundTest(unittest.TestCase):
         (self.runtime / ('sway-ipc.' + self.uid + '.456.sock')).symlink_to(path)
         result = self.reload()
         self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn('Reloaded the managed Sway configuration', result.stdout)
         self.assertEqual('--socket ' + str(path) + ' reload\n', self.log.read_text())
         self.log.unlink()
         self.env['STALE'] = '1'
@@ -70,7 +71,9 @@ class SwayBackgroundTest(unittest.TestCase):
         self.assertFalse(self.log.exists())
 
     def test_missing_session_noop_and_failed_reload_reports_error(self):
-        self.assertEqual(0, self.reload().returncode)
+        result = self.reload()
+        self.assertEqual(0, result.returncode)
+        self.assertIn('No active admin Sway session', result.stdout)
         self.assertFalse(self.log.exists())
         self.ipc(123)
         self.env['RELOAD_EXIT'] = '1'

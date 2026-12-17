@@ -8,9 +8,9 @@ namespace Maxiems.Deployer.Cli;
 public sealed record CliOptions(HostEndpoint Endpoint, string Username, string Payload,
     string Identity, string? Manifest, bool RequireReboot, DeploymentTargetProfile TargetProfile,
     bool KeepFailedReleaseForInspection, DeploymentKioskMode KioskMode, bool LocalBootstrap, DeploymentProfileMigration ProfileMigration = DeploymentProfileMigration.None,
-    string? ManagementPasswordFile = null, bool InstallSway = false, bool InstallChromium = false)
+    string? ManagementPasswordFile = null, bool InstallSway = false, bool InstallChromium = false, bool InstallBootLogos = false)
 {
-    public const string Usage = "maxiems-deployer deploy --host <host> [--port 22] --user <bootstrap-user> --payload <payload.zip> --identity <private-key> [--manifest <components.json>] [--deploy-option real|demo] [--migrate-profile demo-to-real] [--kiosk managed|preserve|auto] [--install-sway] [--install-chromium] [--management-password-file <file>] [--require-reboot] [--keep-failed-release]\nmaxiems-deployer verify-payload <payload.zip>";
+    public const string Usage = "maxiems-deployer deploy --host <host> [--port 22] --user <bootstrap-user> --payload <payload.zip> --identity <private-key> [--manifest <components.json>] [--deploy-option real|demo] [--migrate-profile demo-to-real|real-to-demo] [--kiosk managed|preserve|auto] [--install-sway] [--install-chromium] [--install-boot-logos] [--management-password-file <file>] [--require-reboot] [--keep-failed-release]\nmaxiems-deployer verify-payload <payload.zip>";
 
     public static CliOptions Parse(string[] args)
     {
@@ -25,6 +25,7 @@ public sealed record CliOptions(HostEndpoint Endpoint, string Username, string P
         var localBootstrap = false;
         var installSway = false;
         var installChromium = false;
+        var installBootLogos = false;
         for (var index = 1; index < args.Length; index++)
         {
             var name = args[index];
@@ -50,6 +51,11 @@ public sealed record CliOptions(HostEndpoint Endpoint, string Username, string P
             if (name == "--install-sway" && !installSway)
             {
                 installSway = true;
+                continue;
+            }
+            if (name == "--install-boot-logos" && !installBootLogos)
+            {
+                installBootLogos = true;
                 continue;
             }
             if (name == "--local-bootstrap" && !localBootstrap)
@@ -86,11 +92,14 @@ public sealed record CliOptions(HostEndpoint Endpoint, string Username, string P
         {
             throw new ArgumentException("Deploy option must be real or demo.");
         }
-        var migration = values.GetValueOrDefault("--migrate-profile");
-        if (migration is not (null or "demo-to-real") || migration is not null && targetProfile != "real")
+        var migration = (values.GetValueOrDefault("--migrate-profile"), targetProfile) switch
         {
-            throw new ArgumentException("Profile migration supports only demo-to-real with --deploy-option real.");
-        }
+            (null, _) => DeploymentProfileMigration.None,
+            ("demo-to-real", "real") => DeploymentProfileMigration.DemoToReal,
+            ("real-to-demo", "demo") => DeploymentProfileMigration.RealToDemo,
+            _ => throw new ArgumentException(
+                "Use --deploy-option real with --migrate-profile demo-to-real, or --deploy-option demo with --migrate-profile real-to-demo."),
+        };
         var kioskMode = values.GetValueOrDefault("--kiosk") ?? "managed";
         if (kioskMode is not ("managed" or "preserve" or "auto"))
         {
@@ -106,8 +115,8 @@ public sealed record CliOptions(HostEndpoint Endpoint, string Username, string P
                 "auto" => DeploymentKioskMode.Auto,
                 _ => DeploymentKioskMode.Managed,
             },
-            localBootstrap, migration is null ? DeploymentProfileMigration.None : DeploymentProfileMigration.DemoToReal,
-            values.TryGetValue("--management-password-file", out var passwordFile) ? Path.GetFullPath(passwordFile) : null, installSway, installChromium);
+            localBootstrap, migration,
+            values.TryGetValue("--management-password-file", out var passwordFile) ? Path.GetFullPath(passwordFile) : null, installSway, installChromium, installBootLogos);
     }
 
     internal static bool IsLoopbackLiteral(string host) =>

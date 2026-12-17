@@ -9,6 +9,9 @@ public enum BmsCurrentDirectionMapping {
 	/** A negative raw current means discharge. */
 	NEGATIVE(-1);
 
+	/** HUASU TC convention shared by live BMS calculation and monitoring. */
+	public static final BmsCurrentDirectionMapping HUASU_TC = NEGATIVE;
+
 	private final int multiplier;
 
 	private BmsCurrentDirectionMapping(int multiplier) {

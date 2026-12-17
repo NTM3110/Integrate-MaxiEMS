@@ -23,4 +23,6 @@ public interface PlatformAccountAdminService {
 
 	Account updateAccount(AuthenticatedPrincipal actor, UUID id, boolean enabled, Set<PlatformRole> roles)
 			throws SQLException;
+
+	void deleteAccount(AuthenticatedPrincipal actor, UUID id) throws SQLException;
 }

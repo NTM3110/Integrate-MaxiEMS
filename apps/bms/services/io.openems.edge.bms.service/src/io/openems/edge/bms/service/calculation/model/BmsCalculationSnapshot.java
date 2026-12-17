@@ -12,6 +12,7 @@ import java.util.UUID;
  * The calculator builds this object privately and replaces the published
  * reference only after every configured cell has been processed. API readers
  * therefore never observe a half-cleared or partially rebuilt result map.
+ * {@code rawTcCurrentA} is the signed TC measurement before software offset.
  */
 public record BmsCalculationSnapshot(UUID generation, long sequence, long capturedAt, int configuredCellCount,
 		Double ambientTemperature, Double stringCurrent, Long currentMeasuredAt, CurrentQuality currentQuality,
@@ -21,7 +22,24 @@ public record BmsCalculationSnapshot(UUID generation, long sequence, long captur
 		Double maxTemperature, Integer maxTemperatureCellIndex, Double minTemperature, Integer minTemperatureCellIndex,
 		Integer maxResistance, Integer maxResistanceCellIndex, Integer minResistance, Integer minResistanceCellIndex,
 		Map<Integer, Cell> cells, String stringWarning, EstimatorProvenance socEstimator,
-		EstimatorProvenance sohEstimator, Long configVersionId) {
+		EstimatorProvenance sohEstimator, Long configVersionId, Double rawTcCurrentA) {
+
+	public BmsCalculationSnapshot(UUID generation, long sequence, long capturedAt, int configuredCellCount,
+			Double ambientTemperature, Double stringCurrent, Long currentMeasuredAt, CurrentQuality currentQuality,
+			String currentWarning, Double stringSoc, Double stringSoh, Double stringVoltage, Double midpointVoltage,
+			Double averageVoltage, Double averageTemperature, Double averageResistance, Double maxVoltage,
+			Integer maxVoltageCellIndex, Double minVoltage, Integer minVoltageCellIndex, Double maxTemperature,
+			Integer maxTemperatureCellIndex, Double minTemperature, Integer minTemperatureCellIndex,
+			Integer maxResistance, Integer maxResistanceCellIndex, Integer minResistance, Integer minResistanceCellIndex,
+			Map<Integer, Cell> cells, String stringWarning, EstimatorProvenance socEstimator,
+			EstimatorProvenance sohEstimator, Long configVersionId) {
+		this(generation, sequence, capturedAt, configuredCellCount, ambientTemperature, stringCurrent, currentMeasuredAt,
+				currentQuality, currentWarning, stringSoc, stringSoh, stringVoltage, midpointVoltage, averageVoltage,
+				averageTemperature, averageResistance, maxVoltage, maxVoltageCellIndex, minVoltage, minVoltageCellIndex,
+				maxTemperature, maxTemperatureCellIndex, minTemperature, minTemperatureCellIndex, maxResistance,
+				maxResistanceCellIndex, minResistance, minResistanceCellIndex, cells, stringWarning, socEstimator,
+				sohEstimator, configVersionId, null);
+	}
 
 	public BmsCalculationSnapshot(UUID generation, long sequence, long capturedAt, int configuredCellCount,
 		Double ambientTemperature, Double stringCurrent, Long currentMeasuredAt, CurrentQuality currentQuality,

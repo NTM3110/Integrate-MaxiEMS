@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using Maxiems.Deployer.Core.Transport;
 using Maxiems.Deployer.Infrastructure.Deployment;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -47,6 +48,47 @@ public sealed class KioskAutoTests
         await DeploymentEngine.ConfigureRuntimeAsync(
             new DeploymentRemoteOperations(transport, TimeSpan.FromMinutes(5)), Request(DeploymentKioskMode.Preserve));
         CollectionAssert.AreEqual(PreserveOrder, transport.Calls.ToArray());
+    }
+
+    [TestMethod]
+    [DataRow("", false, false, false, false)]
+    [DataRow("# /usr/local/libexec/maxiems-deploy-helper kiosk-refresh", false, false, false, false)]
+    [DataRow(" /usr/local/libexec/maxiems-deploy-helper kiosk-refresh, \\", true, true, true, false)]
+    [DataRow("/usr/local/libexec/maxiems-deploy-helper kiosk-refresh *", true, true, false, true)]
+    [DataRow("/usr/local/libexec/maxiems-deploy-helper kiosk-refresh", true, false, false, true)]
+    [DataRow("/usr/local/libexec/maxiems-deploy-helper kiosk-refresh", false, true, false, true)]
+    [DataRow("", true, true, false, true)]
+    public void ValidatesTheOptionalKioskRefreshProtocol(string rule, bool dispatch, bool operation,
+        bool supported, bool rejected)
+    {
+        var payloadPath = Path.GetTempFileName();
+        try
+        {
+            using (var stream = File.OpenWrite(payloadPath))
+            using (var archive = new ZipArchive(stream, ZipArchiveMode.Create))
+            {
+                WriteEntry(archive, "remote/etc/sudoers.d/maxiems-deployer", rule);
+                WriteEntry(archive, "remote/usr/local/libexec/maxiems-deploy-helper",
+                    dispatch ? "kiosk-refresh)\nrequire_arg_count 1 \"$#\"\n;;" : "runtime-config)");
+                WriteEntry(archive, "remote/usr/local/libexec/maxiems-deploy-ops",
+                    operation ? "kiosk-refresh) /usr/local/libexec/maxiems-kiosk-ops --refresh ;;" : "runtime-config)");
+            }
+
+            if (rejected)
+                Assert.Throws<InvalidDataException>(() => BootstrapPayloadAssets.SupportsKioskRefresh(payloadPath));
+            else
+                Assert.AreEqual(supported, BootstrapPayloadAssets.SupportsKioskRefresh(payloadPath));
+        }
+        finally
+        {
+            File.Delete(payloadPath);
+        }
+    }
+
+    private static void WriteEntry(ZipArchive archive, string name, string text)
+    {
+        using var writer = new StreamWriter(archive.CreateEntry(name).Open());
+        writer.WriteLine(text);
     }
 
     private static DeploymentExecutionRequest Request(DeploymentKioskMode mode) =>
