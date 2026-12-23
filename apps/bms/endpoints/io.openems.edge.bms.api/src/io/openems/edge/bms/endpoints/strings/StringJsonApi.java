@@ -1,6 +1,7 @@
 package io.openems.edge.bms.endpoints.strings;
 
 import java.util.Base64;
+import java.util.Objects;
 
 import org.osgi.service.component.annotations.Component;
 import org.osgi.service.component.annotations.Reference;
@@ -16,6 +17,9 @@ import io.openems.edge.bms.service.strings.contracts.StringManagementOperations.
 import io.openems.edge.bms.endpoints.monitoring.BmsMonitoringJsonApi;
 import io.openems.edge.bms.service.auth.model.AuthenticatedPrincipal;
 import io.openems.edge.bms.service.auth.model.PlatformRole;
+import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot;
+import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot.CellMeasurementQuality;
+import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot.CellMeasurements;
 import io.openems.edge.bms.service.strings.model.BmsStringModels.CalculationStatus;
 import io.openems.edge.bms.service.strings.model.BmsStringModels.CellData;
 import io.openems.edge.bms.service.strings.model.BmsStringModels.Definition;
@@ -163,17 +167,26 @@ public class StringJsonApi implements JsonApi {
 		var json = definition(value.definition());
 		json.addProperty("active", value.active());
 		json.addProperty("statusMessage", value.statusMessage());
-		json.add("stringData", stringData(value.stringData()));
+		var frame = value.monitoring();
+		var status = value.calculationStatus();
+		var sourceSequence = status.snapshotSequence();
+		var sourceTimestamp = status.snapshotTimestamp();
+		var measurementFrame = frame != null && value.definition().id().equals(frame.stringKey())
+				&& sourceSequence != null && sourceSequence == frame.sourceSequence()
+				&& sourceTimestamp != null && frame.capturedAt() != null
+				&& sourceTimestamp == frame.capturedAt().toEpochMilli()
+				&& !frame.stale() && !status.snapshotStale() ? frame : null;
+		json.add("stringData", stringData(value.stringData(), measurementFrame));
 		var cells = new JsonArray();
 		value.cellsData().forEach(cell -> cells.add(cell(cell)));
 		json.add("cellsData", cells);
-		json.add("calculationStatus", calculationStatus(value.calculationStatus()));
-		if (value.monitoring() == null) {
+		json.add("calculationStatus", calculationStatus(status));
+		if (frame == null) {
 			json.add("monitoring", JsonNull.INSTANCE);
 		} else {
 			// getData already exposes every cell and string measurement above. Keep the
 			// operational metadata without serializing 110 cell rows twice.
-			var monitoring = BmsMonitoringJsonApi.frame(value.monitoring());
+			var monitoring = BmsMonitoringJsonApi.frame(frame);
 			monitoring.remove("measurements");
 			monitoring.remove("cells");
 			json.add("monitoring", monitoring);
@@ -208,10 +221,15 @@ public class StringJsonApi implements JsonApi {
 		return json;
 	}
 
-	private static JsonObject stringData(StringData value) {
+	private static JsonObject stringData(StringData value, BmsMonitoringSnapshot frame) {
 		var json = new JsonObject();
+		var measurements = frame == null ? null : frame.string();
 		add(json, "ambientTemperature", value.ambientTemperature()); add(json, "stringCurrent", value.stringCurrent());
 		add(json, "tcCurrentA", value.tcCurrentA());
+		add(json, "batteryPowerW", measurements == null ? null : measurements.batteryPowerW());
+		add(json, "remainingDischargeHours", measurements == null ? null : measurements.remainingDischargeHours());
+		add(json, "averageCellSohPct", frame == null ? null : averageCellSoh(frame));
+		add(json, "minimumCellSohPct", measurements == null ? null : measurements.minimumCellSohPct());
 		add(json, "stringSoC", value.stringSoC()); add(json, "stringSoH", value.stringSoH());
 		add(json, "stringVoltage", value.stringVoltage()); add(json, "midpointVoltage", value.midpointVoltage());
 		add(json, "midpointLeftVoltage", value.midpointVoltage());
@@ -227,6 +245,17 @@ public class StringJsonApi implements JsonApi {
 		json.add("socEstimator", estimator(value.socEstimator()));
 		json.add("sohEstimator", estimator(value.sohEstimator()));
 		return json;
+	}
+
+	private static Double averageCellSoh(BmsMonitoringSnapshot frame) {
+		var average = frame.cells().values().stream()
+				.filter(cell -> cell.quality() == CellMeasurementQuality.FRESH)
+				.map(CellMeasurements::sohPct)
+				.filter(Objects::nonNull)
+				.mapToDouble(Double::doubleValue)
+				.filter(Double::isFinite)
+				.average();
+		return average.isPresent() ? average.getAsDouble() : null;
 	}
 
 	private static Double difference(Double total, Double left) {

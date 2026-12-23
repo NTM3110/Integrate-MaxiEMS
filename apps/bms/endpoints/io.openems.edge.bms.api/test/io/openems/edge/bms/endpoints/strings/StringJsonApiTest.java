@@ -39,6 +39,7 @@ import io.openems.edge.bms.service.calculation.model.BmsCalculationSnapshot.Esti
 import io.openems.edge.bms.service.calculation.model.BmsCalculationSnapshot.EstimatorReferenceIdentity;
 import io.openems.edge.bms.service.calculation.model.BmsCalculationSnapshot.CurrentQuality;
 import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot;
+import io.openems.edge.bms.service.monitoring.model.BmsMonitoringSnapshot.CellMeasurementQuality;
 import io.openems.edge.common.jsonapi.Call;
 import io.openems.edge.common.jsonapi.JsonApiBuilder;
 
@@ -237,6 +238,7 @@ public class StringJsonApiTest {
 		assertEquals(126.8, detail.getAsJsonObject("stringData").get("midpointRightVoltage").getAsDouble(), 0.001);
 		assertEquals(7, detail.getAsJsonObject("calculationStatus").get("snapshotSequence").getAsLong());
 		assertTrue(detail.get("monitoring").isJsonNull());
+		assertDashboardMeasurementsUnavailable(detail.getAsJsonObject("stringData"));
 		assertEquals("TA warning", detail.getAsJsonArray("cellsData").get(0).getAsJsonObject()
 				.get("availabilityWarning").getAsString());
 		assertEquals("RETAINED", detail.getAsJsonArray("cellsData").get(0).getAsJsonObject()
@@ -344,25 +346,23 @@ public class StringJsonApiTest {
 	@Test
 	public void getDataMonitoringProjectionKeepsTheCapturedFrameIdentity() throws Exception {
 		var source = detail();
-		var generation = UUID.randomUUID();
-		var frame = new BmsMonitoringSnapshot("str1", generation, 7, Instant.ofEpochMilli(10), 10L,
-				CurrentQuality.FRESH, false, null,
-				new BmsMonitoringSnapshot.StringMeasurements(253d, 126.2, null, null, null, null,
-						null, null, null, null, null, null, null, null, null, null, null),
-				Map.of(1, new BmsMonitoringSnapshot.CellMeasurements(1, 2.3, 500., 25., null, null, null, 600.),
-						2, new BmsMonitoringSnapshot.CellMeasurements(2, 2.3, 500., 25., null, null, null)),
-				null, null, null, BmsCurrentDirectionMapping.POSITIVE, Set.of(), 0,
-				List.of(), null);
-		var withFrame = new Detail(source.definition(), source.active(), source.statusMessage(),
-				source.stringData(), source.cellsData(), source.calculationStatus(), frame);
-		var mapper = StringJsonApi.class.getDeclaredMethod("detail", Detail.class);
-		mapper.setAccessible(true);
-		var json = (JsonObject) mapper.invoke(null, withFrame);
+		var frame = monitoringFrame("str1", 7, false);
+		var operations = new Operations();
+		operations.data = withMonitoringFrame(source, source.calculationStatus(), frame);
+		var routes = new JsonApiBuilder();
+		api(Set.of(PlatformRole.BMS_VIEWER), operations).buildJsonApiRoutes(routes);
+		var json = call(routes, StringJsonApi.GET_DATA, indexParams()).getAsJsonObject("result");
 		var monitoring = json.getAsJsonObject("monitoring");
 		assertEquals(7L, monitoring.get("sourceSequence").getAsLong());
-		assertEquals(generation.toString(), monitoring.get("sourceGeneration").getAsString());
+		assertEquals(frame.sourceGeneration().toString(), monitoring.get("sourceGeneration").getAsString());
 		assertEquals(7L, json.getAsJsonObject("calculationStatus").get("snapshotSequence").getAsLong());
-		assertEquals(253d, json.getAsJsonObject("stringData").get("stringVoltage").getAsDouble(), 0.001);
+		var stringData = json.getAsJsonObject("stringData");
+		assertEquals(253d, stringData.get("stringVoltage").getAsDouble(), 0.001);
+		assertEquals(-101.2, stringData.get("batteryPowerW").getAsDouble(), 0d);
+		assertEquals(1.5, stringData.get("remainingDischargeHours").getAsDouble(), 0d);
+		assertEquals(90d, stringData.get("stringSoH").getAsDouble(), 0d);
+		assertEquals(87d, stringData.get("averageCellSohPct").getAsDouble(), 0d);
+		assertEquals(82.5, stringData.get("minimumCellSohPct").getAsDouble(), 0d);
 		assertTrue(!monitoring.has("measurements"));
 		assertTrue(!monitoring.has("cells"));
 		assertTrue(!monitoring.has("calculationSnapshot"));
@@ -370,6 +370,56 @@ public class StringJsonApiTest {
 		assertEquals("AVAILABLE", monitoring.getAsJsonObject("alarmEvaluations").get("CELL_RESISTANCE").getAsString());
 		assertEquals("AVAILABLE", evaluations.get("1").getAsString());
 		assertEquals("INVALID", evaluations.get("2").getAsString());
+	}
+
+	@Test
+	public void getDataSuppressesMeasurementsFromStaleOrUnmatchedMonitoringFrames() throws Exception {
+		var source = detail();
+		var operations = new Operations();
+		var routes = new JsonApiBuilder();
+		api(Set.of(PlatformRole.BMS_VIEWER), operations).buildJsonApiRoutes(routes);
+
+		for (var frame : List.of(monitoringFrame("str1", 7, true),
+				monitoringFrame("str2", 7, false), monitoringFrame("str1", 6, false))) {
+			operations.data = withMonitoringFrame(source, source.calculationStatus(), frame);
+			var json = call(routes, StringJsonApi.GET_DATA, indexParams()).getAsJsonObject("result");
+			assertDashboardMeasurementsUnavailable(json.getAsJsonObject("stringData"));
+		}
+
+		var frame = monitoringFrame("str1", 7, false);
+		for (var status : List.of(
+				new CalculationStatus(true, 0, 0, null, null, null, null, 7L, 10L, 0, true, 60_000L, List.of(), null),
+				new CalculationStatus(true, 0, 0, null, null, null, null, 7L, 11L, 0, false, 0L, List.of(), null),
+				new CalculationStatus(false, 0, 0, null, null, null, null, null, null, 0, false, null, List.of(), null))) {
+			operations.data = withMonitoringFrame(source, status, frame);
+			var json = call(routes, StringJsonApi.GET_DATA, indexParams()).getAsJsonObject("result");
+			assertDashboardMeasurementsUnavailable(json.getAsJsonObject("stringData"));
+		}
+	}
+
+	private static void assertDashboardMeasurementsUnavailable(JsonObject stringData) {
+		for (var field : List.of("batteryPowerW", "remainingDischargeHours",
+				"averageCellSohPct", "minimumCellSohPct")) {
+			assertTrue(field, stringData.has(field) && stringData.get(field).isJsonNull());
+		}
+	}
+
+	private static BmsMonitoringSnapshot monitoringFrame(String key, long sequence, boolean stale) {
+		return new BmsMonitoringSnapshot(key, UUID.randomUUID(), sequence, Instant.ofEpochMilli(10), 10L,
+				CurrentQuality.FRESH, stale, null,
+				new BmsMonitoringSnapshot.StringMeasurements(253d, 126.2, -0.4, -101.2, 0.4, null,
+						null, null, null, null, null, null, null, null, 1.5, null, 82.5),
+				Map.of(1, new BmsMonitoringSnapshot.CellMeasurements(1, 2.3, 500., 25., null, 82.5, null, 600.),
+						2, new BmsMonitoringSnapshot.CellMeasurements(2, 2.3, 500., 25., null, 91.5, null),
+						3, new BmsMonitoringSnapshot.CellMeasurements(3, 2.3, 500., 25., null, 60d,
+								null, null, null, null, 9L, 1L, CellMeasurementQuality.RETAINED),
+						4, new BmsMonitoringSnapshot.CellMeasurements(4, 2.3, 500., 25., null, Double.NaN, null)),
+				null, null, null, BmsCurrentDirectionMapping.POSITIVE, Set.of(), 0, List.of(), null);
+	}
+
+	private static Detail withMonitoringFrame(Detail source, CalculationStatus status, BmsMonitoringSnapshot frame) {
+		return new Detail(source.definition(), source.active(), source.statusMessage(),
+				source.stringData(), source.cellsData(), status, frame);
 	}
 
 	private static JsonObject call(JsonApiBuilder builder, String method, JsonObject params) throws Exception {
@@ -498,6 +548,7 @@ public class StringJsonApiTest {
 		private Definition lastUpdate;
 		private Definition lastCreate;
 		private Definition listed = definition();
+		private Detail data = detail();
 		private Long version;
 		private Long expectedVersion;
 		private UUID actor;
@@ -516,7 +567,7 @@ public class StringJsonApiTest {
 		@Override public Detail create(Definition request) { this.creates++; this.lastCreate = request; return detail(); }
 		@Override public Detail update(Definition request) { this.updates++; this.lastUpdate = request; return detail(); }
 		@Override public List<Definition> list() { return List.of(this.listed); }
-		@Override public Detail getData(int stringIndex) { return detail(); }
+		@Override public Detail getData(int stringIndex) { return this.data; }
 		@Override public RuntimeHealth runtimeHealth(int stringIndex) {
 			return new RuntimeHealth(110,true,java.util.stream.IntStream.rangeClosed(1,110).boxed().toList(),true,0,"UNAVAILABLE",1L,100L);
 		}
